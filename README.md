@@ -1,82 +1,53 @@
-# �️ Sightline | Local Image Intelligence
+# Sightline
 
-> **"Behold your images."**
+Sightline is a local image search tool. You point it at folders of images, it builds an index on your machine, and you can then search that index with natural language, find text inside images, or find visually similar images. There are no accounts, API keys, or cloud calls; images and queries stay on your computer.
 
-* note: this is 100% vibecoded and just for fun
+This is a personal project written for one Windows machine with an AMD GPU. The backend also runs on CPU, and the Python code itself is portable.
 
-Sightline is a privacy-first, local-only semantic search engine for your photo library. It allows you to search through thousands of images using natural language (e.g., *"a sunset over the sea"*), visual similarity, or even OCR text contained within the images.
+## What it does
 
-[![Vibecoded](https://img.shields.io/badge/Vibe-coded-blueviolet?style=flat-square)](#)
-[![AMD Optimized](https://img.shields.io/badge/AMD-Optimized-red?style=flat-square)](#)
----
+- Indexes folders of images (jpg, jpeg, png, webp, bmp, gif) into a FAISS vector index stored in `backend/index_data/`.
+- Text search: you type a phrase such as "sunset over the sea" and Sightline compares it against CLIP embeddings of your images.
+- Text-in-image search: OCR (RapidOCR) extracts the text from each image, so screenshots, scans, and photos of documents become searchable by their contents. A hybrid mode combines OCR matches with semantic scores.
+- Image search: drop an image anywhere in the window, or use the similar-images action on a result, to find visually close matches.
+- Watches indexed folders and re-indexes when files are added, changed, moved, or deleted.
 
-## ✨ Features
+## How indexing works
 
-- 🧠 **Semantic Search**: Powered by OpenAI's **CLIP** model. Search by description, not just filename.
-- 🖼️ **Visual Similarity**: Find "more like this" by dropping an image or clicking a result.
-- 📝 **Hybrid OCR**: Search for text *inside* images (documents, screenshots, labels) using **RapidOCR**.
-- 🚀 **AMD GPU Acceleration**: Optimized for Windows users with AMD GPUs via **ONNX Runtime** and **DirectML**.
-- ⚡ **Incremental Indexing**: Blazing fast updates. Only processes new or modified files using BLAKE2 hashing.
-- 📂 **Folder Watching**: Automatically updates your index when you add or remove files from watched folders.
-- 🔒 **100% Local**: No API keys, no tracking, no cloud. Your data never leaves your machine.
+- Incremental updates: every file is hashed with BLAKE2b and checked against its modification time, so re-indexing only embeds new or changed images. A moved or duplicated file keeps its existing embedding via the content hash.
+- Embeddings: CLIP (`clip-ViT-L-14`) exported to ONNX and run through ONNX Runtime, using the DirectML provider on AMD GPUs and CPU otherwise. If the model name changes, the index is rebuilt from scratch so embeddings from different models are never mixed.
+- Storage: a flat FAISS index (`IndexFlatIP`, cosine similarity) plus a `metadata.json` holding paths, OCR text, hashes, and EXIF data (dimensions, date taken, camera model). Both files live in `backend/index_data/` and are gitignored.
+- Hybrid ranking: OCR matches are tiered (whole word, word prefix, substring, fuzzy) and fused with the semantic score. Strong text matches count for 70% of the final score, moderate ones for 40%, and anything weaker falls back to the semantic score alone.
 
----
+## Getting started (Windows)
 
-## 🛠️ Tech Stack
+Prerequisites: Python 3.10, [uv](https://github.com/astral-sh/uv), and [pnpm](https://pnpm.io/).
 
-- **Backend**: FastAPI, FAISS (Vector Store), CLIP (Sentence-Transformers), RapidOCR.
-- **Frontend**: React, Vite, Lucide Icons, Sonner.
-- **Acceleration**: ONNX Runtime with `DirectML` (GPU) and `CPU` fallbacks.
-- **Project Style**: Fully **Vibecoded** (built with AI assistance as a "vibing" personal project).
+Run `start.bat`. It opens two windows: the FastAPI backend on port 8000 and the Vite dev server on port 5173. Then open http://localhost:5173.
 
----
+To start the pieces manually:
 
-## 🚀 Getting Started (Windows)
-
-This project is designed to run easily on Windows with an AMD GPU (though it works on any hardware).
-
-### 1. Prerequisites
-- [Python 3.10+](https://www.python.org/)
-- [pnpm](https://pnpm.io/) (for frontend)
-- [uv](https://github.com/astral-sh/uv) (recommended for blistering fast python dependency management)
-
-### 2. Quick Start
-Just run the included batch script:
 ```batch
-start.bat
+cd backend && uv sync && uv run fastapi dev
+cd frontend && pnpm install && pnpm dev
 ```
-This will automatically:
-1. Initialize the backend environment.
-2. Start the FastAPI server (Port 8000).
-3. Start the Vite dev server (Port 5173).
 
----
+## Usage
 
-## 💡 Usage
+1. Enter a folder path in the UI and start indexing. Progress (scanning, hashing, OCR, embedding, saving) is shown live and can be aborted.
+2. Search with a text query. The "Text Search" toggle switches between hybrid OCR+semantic search and semantic-only search.
+3. Drag and drop an image onto the window to search by image, or use the similar-images action on any result.
+4. Results can be filtered to specific indexed folders, and each result has an action to open its location in Windows Explorer.
 
-1. **Pick a Folder**: Type or paste a folder path (e.g., `C:\Users\You\Pictures`).
-2. **Index**: Let Sightline process your images. You'll see real-time progress for OCR and Embedding.
-3. **Search**: 
-   - Type queries like *"workspace with multiple monitors"*
-   - Toggle **"Text Search"** to prioritize OCR matches.
-   - Drag and drop an image onto the UI to find visually similar ones.
+## Project structure
 
----
+- `backend/`: FastAPI app (`main.py`), the indexer (`indexer.py`), the model wrapper (`models.py`), EXIF extraction (`metadata_service.py`), and the folder watcher (`watcher.py`). Python dependencies are managed with uv.
+- `frontend/`: React + Vite single-page UI.
+- `backend/index_data/`: the local index and metadata, not tracked by git.
 
-## 📝 Why Sightline?
+## Limitations
 
-This started as a quest for a local, fast, and modern way to navigate a massive personal image library. It was built for fun, optimized for my own AMD hardware, and refined using AI "Vibe Coding" techniques. It's proof that you don't need the cloud to have high-intelligence search.
-
----
-
-## ⚠️ Privacy & Security
-
-Sightline is a personal project. It runs a local web server (FastAPI). While it's designed for local use, avoid exposing the backend port (8000) to the open internet.
-
----
-
-## Project Structure
-
-- `backend/`: Python logic, indexing, and model serving.
-- `frontend/`: React-based UI.
-- `index_data/`: (Local only) Where your FAISS index and metadata are stored.
+- Windows-oriented: `start.bat`, the DirectML execution provider, and the Explorer integration assume Windows.
+- The FAISS index is flat (exact search), so very large libraries use more memory and search slower than an approximate index would.
+- `backend/pyproject.toml` pins Python to `>=3.10,<3.11`, so Python 3.10 specifically is required.
+- Run via `python main.py` the backend binds to `0.0.0.0:8000`. Keep that port off the network; the app is meant for local use only.
