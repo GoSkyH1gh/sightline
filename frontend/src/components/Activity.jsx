@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import { Activity as ActivityIcon, Pause, Play, Square, FolderPlus, FolderX } from 'lucide-react'
 
 import { EmptyState } from './States'
@@ -36,7 +38,7 @@ function relTime(iso) {
   return new Date(iso).toLocaleDateString()
 }
 
-function JobRow({ job, onPause, onResume, onCancel }) {
+function JobRow({ job, onPause, onResume, onCancel, busy }) {
   const paused = job.status === 'running' && job.phase === 'paused'
   const badge = paused ? 'paused' : job.status
   const badgeLabel = paused ? 'Paused' : STATUS_LABELS[job.status] || job.status
@@ -85,7 +87,7 @@ function JobRow({ job, onPause, onResume, onCancel }) {
 
       {job.status === 'pending' && (
         <div className="progress-meta">
-          <span>Waiting for the indexer to pick this up</span>
+          <span>Waiting for the current job to finish</span>
           <span>job #{job.id}</span>
         </div>
       )}
@@ -95,17 +97,17 @@ function JobRow({ job, onPause, onResume, onCancel }) {
       {(running || job.status === 'pending') && (
         <div className="job-actions">
           {running && !paused && (
-            <button type="button" className="btn btn-sm" onClick={() => onPause(job.id)}>
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onPause(job.id)}>
               <Pause size={12} /> Pause
             </button>
           )}
           {paused && (
-            <button type="button" className="btn btn-sm" onClick={() => onResume(job.id)}>
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onResume(job.id)}>
               <Play size={12} /> Resume
             </button>
           )}
-          <button type="button" className="btn btn-danger btn-sm" onClick={() => onCancel(job.id)}>
-            <Square size={12} /> Stop
+          <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => onCancel(job.id)}>
+            <Square size={12} /> Stop indexing
           </button>
         </div>
       )}
@@ -118,6 +120,20 @@ function JobRow({ job, onPause, onResume, onCancel }) {
  * with progress bars and pause/resume/stop controls. Polled from /api/jobs.
  */
 export default function Activity({ jobs, onPause, onResume, onCancel, onStopAll }) {
+  // per-job in-flight guard so double-clicks don't fire duplicate requests
+  const [pending, setPending] = useState(() => new Set())
+  const [stoppingAll, setStoppingAll] = useState(false)
+  const wrap = (fn, id) => async () => {
+    if (pending.has(id)) return
+    setPending((s) => new Set(s).add(id))
+    try { await fn(id) } finally { setPending((s) => { const n = new Set(s); n.delete(id); return n }) }
+  }
+  const stopAll = async () => {
+    if (stoppingAll) return
+    setStoppingAll(true)
+    try { await onStopAll() } finally { setStoppingAll(false) }
+  }
+
   const list = [...(jobs || [])].sort(
     (a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || b.id - a.id
   )
@@ -129,11 +145,11 @@ export default function Activity({ jobs, onPause, onResume, onCancel, onStopAll 
       <div className="gallery-head">
         <h1 className="gallery-title">Activity</h1>
         <span className="gallery-sub">
-          {active.length > 0 ? `${active.length} active` : 'nothing running'}
+          {active.length > 0 ? `${active.length} active` : 'Nothing running'}
         </span>
         {active.length > 0 && (
-          <button type="button" className="btn btn-danger btn-sm" onClick={onStopAll} style={{ marginLeft: 'auto' }}>
-            Stop all
+          <button type="button" className="btn btn-danger btn-sm" onClick={stopAll} disabled={stoppingAll} style={{ marginLeft: 'auto' }}>
+            Stop all indexing
           </button>
         )}
       </div>
@@ -155,7 +171,7 @@ export default function Activity({ jobs, onPause, onResume, onCancel, onStopAll 
           <h2 className="activity-section">Active</h2>
           <div className="activity-list">
             {active.map((j) => (
-              <JobRow key={j.id} job={j} onPause={onPause} onResume={onResume} onCancel={onCancel} />
+              <JobRow key={j.id} job={j} busy={pending.has(j.id)} onPause={wrap(onPause, j.id)} onResume={wrap(onResume, j.id)} onCancel={wrap(onCancel, j.id)} />
             ))}
           </div>
         </section>
@@ -166,7 +182,7 @@ export default function Activity({ jobs, onPause, onResume, onCancel, onStopAll 
           <h2 className="activity-section">Recent</h2>
           <div className="activity-list">
             {history.map((j) => (
-              <JobRow key={j.id} job={j} onPause={onPause} onResume={onResume} onCancel={onCancel} />
+              <JobRow key={j.id} job={j} busy={pending.has(j.id)} onPause={wrap(onPause, j.id)} onResume={wrap(onResume, j.id)} onCancel={wrap(onCancel, j.id)} />
             ))}
           </div>
         </section>

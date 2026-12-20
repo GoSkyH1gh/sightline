@@ -96,7 +96,6 @@ export async function api(path, { method = 'GET', body, params, signal } = {}) {
 // --- endpoints -----------------------------------------------------------
 
 export const getStatus = (signal) => api('/status', { signal })
-export const getProgress = (signal) => api('/progress', { signal })
 export const getJobs = (signal) => api('/api/jobs', { signal })
 export const search = (query, { topK = 100, useHybrid = true, folderPaths = null, signal } = {}) =>
   api('/search', { method: 'POST', body: { query, top_k: topK, use_hybrid: useHybrid, folder_paths: folderPaths }, signal })
@@ -124,9 +123,11 @@ export const resumeJob = (jobId) => api(`/api/jobs/${jobId}/resume`, { method: '
 export const cancelJob = (jobId) => api(`/api/jobs/${jobId}/cancel`, { method: 'POST' })
 export const listFiles = ({ folder = null, tag = null, month = null, limit = 200, offset = 0, cluster = null, kind = null, signal } = {}) =>
   api('/api/files', { params: { folder, tag, month, limit, offset, cluster, kind }, signal })
+
+// full row incl. OCR text (list/search payloads omit it to stay small)
+export const getFile = (path, signal) => api('/api/file', { params: { path }, signal })
 export const getTimeline = (signal) => api('/api/timeline', { signal })
 export const getLocations = (signal) => api('/api/locations', { signal })
-export const getTags = (signal) => api('/api/tags', { signal })
 // threshold null/undefined -> the backend's near_dup_threshold setting is used
 export const getDuplicates = (threshold = null, signal) => api('/api/duplicates', { params: { threshold }, signal })
 export const trashFiles = (paths) => api('/api/trash', { method: 'POST', body: { paths } })
@@ -147,25 +148,56 @@ export const compactIndex = () => api('/api/compact', { method: 'POST' })
 
 // --- media (auth header required, so fetch as blob and hand out object URLs) --
 
-const blobCache = new Map() // path -> object URL
+// keyed by endpoint|path so a thumbnail and the full image never collide;
+// re-inserted on every hit so eviction is LRU, not FIFO (a visible thumbnail
+// must never be the one evicted)
+const blobCache = new Map() // key -> object URL
 const BLOB_CACHE_MAX = 600
 
-async function blobUrl(path, endpoint, signal) {
-  if (blobCache.has(path)) return blobCache.get(path)
-  const url = new URL(`${API_URL}${endpoint}`)
-  url.searchParams.set('path', path)
-  const res = await authedFetch(url, { signal })
-  if (!res.ok) throw new ApiError(res.status, 'Media not found')
-  const blob = await res.blob()
-  const objUrl = URL.createObjectURL(blob)
-  blobCache.set(path, objUrl)
-  if (blobCache.size > BLOB_CACHE_MAX) {
-    const oldest = blobCache.keys().next().value
-    const old = blobCache.get(oldest)
-    URL.revokeObjectURL(old)
-    blobCache.delete(oldest)
+// cap concurrent media fetches: a 300-result grid mounting at once must not
+// fire 300 blob requests simultaneously
+let inFlight = 0
+const waiting = []
+const MAX_INFLIGHT = 8
+function acquire() {
+  if (inFlight < MAX_INFLIGHT) {
+    inFlight += 1
+    return Promise.resolve()
   }
-  return objUrl
+  return new Promise((resolve) => waiting.push(resolve))
+}
+function release() {
+  const next = waiting.shift()
+  if (next) next()
+  else inFlight -= 1
+}
+
+async function blobUrl(path, endpoint, signal) {
+  const key = `${endpoint}|${path}`
+  if (blobCache.has(key)) {
+    const hit = blobCache.get(key)
+    blobCache.delete(key)
+    blobCache.set(key, hit)
+    return hit
+  }
+  await acquire()
+  try {
+    const url = new URL(`${API_URL}${endpoint}`)
+    url.searchParams.set('path', path)
+    const res = await authedFetch(url, { signal })
+    if (!res.ok) throw new ApiError(res.status, 'Media not found')
+    const blob = await res.blob()
+    const objUrl = URL.createObjectURL(blob)
+    blobCache.set(key, objUrl)
+    if (blobCache.size > BLOB_CACHE_MAX) {
+      const oldest = blobCache.keys().next().value
+      URL.revokeObjectURL(blobCache.get(oldest))
+      blobCache.delete(oldest)
+    }
+    return objUrl
+  } finally {
+    release()
+  }
 }
 
 export const thumbUrl = (path, signal) => blobUrl(path, '/api/thumb', signal)

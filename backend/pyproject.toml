@@ -28,6 +28,13 @@ dependencies = [
     "pypdfium2>=4.30",
 ]
 
+# onnxruntime-directml provides the `onnxruntime` module WITH the DirectML
+# provider; plain onnxruntime must not be installed alongside it (both wheels
+# write the same package dir and the CPU build would win, silently disabling
+# GPU). rapidocr-onnxruntime still lists onnxruntime as a dep, so exclude it.
+[tool.uv]
+exclude-dependencies = ["onnxruntime"]
+
 [dependency-groups]
 dev = [
     "pytest>=8",

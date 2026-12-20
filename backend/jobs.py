@@ -14,12 +14,16 @@ from db import Database, utcnow
 
 
 class JobQueue:
+    # job types where a second enqueue for the same payload is a no-op
+    DEDUPE_TYPES = {"index_folder", "remove_folder", "switch_model"}
+
     def __init__(self, db: Database):
         self.db = db
         self.handlers: dict[str, Callable[[dict, "JobQueue"], None]] = {}
         self.current_job_id: Optional[int] = None
         self._cancel_requested = False
         self._wake = threading.Event()
+        self._resume = threading.Event()  # signaled by resume endpoints
         self._stop = False
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -48,6 +52,20 @@ class JobQueue:
     # --- public API -----------------------------------------------------------
 
     def enqueue(self, type_: str, payload: dict) -> int:
+        # atomic dedupe: an API call and a watcher burst for the same folder
+        # must not stack duplicate jobs
+        if type_ in self.DEDUPE_TYPES:
+            existing = self.db.query(
+                "SELECT id, payload FROM jobs WHERE type = ? AND status IN ('pending', 'running')",
+                (type_,),
+            )
+            import json as _json
+            for r in existing:
+                try:
+                    if _json.loads(r["payload"]) == payload:
+                        return int(r["id"])
+                except (ValueError, TypeError):
+                    continue
         job_id = self.db.enqueue_job(type_, payload)
         print(f"[jobs] Enqueued job #{job_id} ({type_})")
         self._wake.set()
@@ -72,14 +90,16 @@ class JobQueue:
             self._cancel_requested = False
 
     def wait_if_paused(self, job_id: int) -> None:
-        """Block while this job is paused; returns once it runs again or leaves 'running'."""
+        """Block while this job is paused; woken by the resume endpoint instead
+        of polling the DB every 200 ms."""
         while True:
             row = self.db.query_one("SELECT status, phase FROM jobs WHERE id = ?", (job_id,))
             if not row or row["status"] != "running" or row["phase"] != "paused":
                 return
             if self.cancel_requested:
                 return
-            time.sleep(0.2)
+            self._resume.clear()
+            self._resume.wait(timeout=0.5)
 
     def snapshot(self) -> dict:
         """Current progress for the /progress endpoint."""

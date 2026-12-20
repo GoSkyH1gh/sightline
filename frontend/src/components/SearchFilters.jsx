@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
+import Select from './Select'
+
 import { SlidersHorizontal } from 'lucide-react'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
@@ -11,10 +13,10 @@ function monthLabel(ym) {
 }
 
 /**
- * Search filter popover: folder scope, type, tag, month, sort order, and a
+ * Search filter popover: folder scope, type, month, sort order, and a
  * minimum match threshold. The button shows how many filters are active.
  */
-export default function SearchFilters({ folders, tags, months, value, onChange }) {
+export default function SearchFilters({ folders, months, value, onChange }) {
   const [open, setOpen] = useState(false)
   const wrapRef = useRef(null)
 
@@ -32,7 +34,6 @@ export default function SearchFilters({ folders, tags, months, value, onChange }
 
   const activeCount = [
     value.folder,
-    value.tag,
     value.month,
     value.kind,
     value.sort !== 'relevance' ? 1 : 0,
@@ -58,46 +59,43 @@ export default function SearchFilters({ folders, tags, months, value, onChange }
       {open && (
         <div className="filters-pop" role="dialog" aria-label="Search filters">
           <div className="filter-field">
-            <label htmlFor="f-folder">Folder</label>
-            <select id="f-folder" value={value.folder} onChange={(e) => set({ folder: e.target.value })}>
-              <option value="">All folders</option>
-              {folders.map((f) => (
-                <option key={f} value={f}>{f.split(/[\\/]/).filter(Boolean).pop() || f}</option>
-              ))}
-            </select>
+            <span className="filter-label">Folder</span>
+            <Select
+              ariaLabel="Folder"
+              value={value.folder}
+              options={[{ value: '', label: 'All folders' }, ...folders.map((f) => ({ value: f, label: f.split(/[\\/]/).filter(Boolean).pop() || f }))]}
+              onChange={(v) => set({ folder: v })}
+            />
           </div>
 
           <div className="filter-field">
-            <label htmlFor="f-kind">Type</label>
-            <select id="f-kind" value={value.kind} onChange={(e) => set({ kind: e.target.value })}>
-              <option value="">All types</option>
-              <option value="image">Images</option>
-              <option value="doc">Documents</option>
-            </select>
+            <span className="filter-label">Type</span>
+            <Select
+              ariaLabel="Type"
+              value={value.kind}
+              options={[{ value: '', label: 'All types' }, { value: 'image', label: 'Images' }, { value: 'doc', label: 'Documents' }]}
+              onChange={(v) => set({ kind: v })}
+            />
           </div>
 
           <div className="filter-field">
-            <label htmlFor="f-tag">Tag</label>
-            <select id="f-tag" value={value.tag} onChange={(e) => set({ tag: e.target.value })}>
-              <option value="">All tags</option>
-              {tags.map((t) => <option key={t.name} value={t.name}>{t.name} ({t.count})</option>)}
-            </select>
+            <span className="filter-label">Month</span>
+            <Select
+              ariaLabel="Month"
+              value={value.month}
+              options={[{ value: '', label: 'All months' }, ...months.map((ym) => ({ value: ym, label: monthLabel(ym) }))]}
+              onChange={(v) => set({ month: v })}
+            />
           </div>
 
           <div className="filter-field">
-            <label htmlFor="f-month">Month</label>
-            <select id="f-month" value={value.month} onChange={(e) => set({ month: e.target.value })}>
-              <option value="">All months</option>
-              {months.map((ym) => <option key={ym} value={ym}>{monthLabel(ym)}</option>)}
-            </select>
-          </div>
-
-          <div className="filter-field">
-            <label htmlFor="f-sort">Sort</label>
-            <select id="f-sort" value={value.sort} onChange={(e) => set({ sort: e.target.value })}>
-              <option value="relevance">Best match first</option>
-              <option value="date">Newest first</option>
-            </select>
+            <span className="filter-label">Sort</span>
+            <Select
+              ariaLabel="Sort"
+              value={value.sort}
+              options={[{ value: 'relevance', label: 'Best match first' }, { value: 'date', label: 'Newest first' }]}
+              onChange={(v) => set({ sort: v })}
+            />
           </div>
 
           <div className="filter-field">
@@ -117,7 +115,7 @@ export default function SearchFilters({ folders, tags, months, value, onChange }
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => set({ folder: '', tag: '', month: '', kind: '', sort: 'relevance', min: 0 })}
+              onClick={() => set({ folder: '', month: '', kind: '', sort: 'relevance', min: 0 })}
             >
               Reset filters
             </button>

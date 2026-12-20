@@ -12,8 +12,8 @@ import hashlib
 import os
 import re
 import threading
+import time
 from datetime import datetime
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
@@ -21,7 +21,7 @@ import faiss
 import numpy as np
 from PIL import Image
 
-from db import Database, utcnow
+from db import Database, utcnow, path_prefix_pattern
 from metadata_service import MetadataService
 from models import EmbeddingModel
 from tags import TagClassifier
@@ -57,7 +57,9 @@ class ImageIndexer:
         self.model = model
         self.db = db
         self.queue = queue
-        self.lock = threading.Lock()
+        # RLock: compound operations (remove_vector_ids -> compact, reset) re-enter;
+        # every FAISS index access and every DB+index mutation pair happens under it
+        self.lock = threading.RLock()
 
         self.index_dir = Path(index_dir)
         self.index_dir.mkdir(exist_ok=True)
@@ -93,6 +95,14 @@ class ImageIndexer:
         if self.queue is not None and job_id is not None:
             self.queue.progress(job_id, **kw)
 
+    def _progress_throttled(self, job_id, min_interval=0.25, **kw):
+        """Progress writes are fsync'd commits on the shared connection; at 100k
+        files a write per file would stall the API, so throttle to ~4 Hz."""
+        now = time.monotonic()
+        if now - getattr(self, "_last_progress", 0) >= min_interval:
+            self._last_progress = now
+            self._progress(job_id, **kw)
+
     def _check_cancel(self, queue, job_id):
         if queue is None:
             return
@@ -119,50 +129,58 @@ class ImageIndexer:
 
     def remove_vector_ids(self, ids: list[int]) -> None:
         """Tombstone vectors (HNSW can't delete); compacts when they pile up."""
-        ids = [i for i in ids if i not in self.tombstones]
-        if not ids:
-            return
-        self.tombstones.update(ids)
-        self.db.executemany(
-            "INSERT OR IGNORE INTO vector_tombstones(id) VALUES (?)",
-            [(i,) for i in ids],
-        )
-        if len(self.tombstones) > max(1000, self.index.ntotal // 10):
-            self.compact()
+        with self.lock:
+            ids = [i for i in ids if i not in self.tombstones]
+            if not ids:
+                return
+            self.tombstones.update(ids)
+            self.db.executemany(
+                "INSERT OR IGNORE INTO vector_tombstones(id) VALUES (?)",
+                [(i,) for i in ids],
+            )
+            if len(self.tombstones) > max(1000, self.index.ntotal // 5):
+                self.compact()
 
     def compact(self) -> None:
         """Rebuild the FAISS index without tombstoned vectors."""
-        if not self.tombstones:
-            return
-        dim = self.index.d
-        new_index = self._new_index(dim)
-        rows = self.db.query("SELECT id FROM files")
-        ids = [r["id"] for r in rows]
-        chunk = 1000
-        for start in range(0, len(ids), chunk):
-            batch = []
-            vecs = []
-            for i in ids[start:start + chunk]:
-                v = self._reconstruct_or_none(i)
-                if v is not None:
-                    batch.append(i)
-                    vecs.append(v)
-            if batch:
-                new_index.add_with_ids(np.stack(vecs).astype(np.float32), np.asarray(batch, dtype=np.int64))
-        self.index = new_index
-        self.tombstones.clear()
-        self.db.execute("DELETE FROM vector_tombstones")
-        self._save_index()
-        print(f"[index] Compacted vector index: {new_index.ntotal} live vectors")
+        with self.lock:
+            if not self.tombstones or self.index is None:
+                return
+            dim = self.index.d
+            new_index = self._new_index(dim)
+            rows = self.db.query("SELECT id FROM files")
+            ids = [r["id"] for r in rows]
+            chunk = 1000
+            for start in range(0, len(ids), chunk):
+                batch = []
+                vecs = []
+                for i in ids[start:start + chunk]:
+                    v = self._reconstruct_or_none(i)
+                    if v is not None:
+                        batch.append(i)
+                        vecs.append(v)
+                if batch:
+                    new_index.add_with_ids(np.stack(vecs).astype(np.float32), np.asarray(batch, dtype=np.int64))
+            self.index = new_index
+            self.tombstones.clear()
+            self.db.execute("DELETE FROM vector_tombstones")
+            self._save_index()
+            print(f"[index] Compacted vector index: {new_index.ntotal} live vectors")
 
     def _load_index(self):
         dim = self.model.embedding_dim
         saved_model = self.db.get_setting("model_name")
         if saved_model and saved_model != self.model.model_name:
             print(f"[!] Model changed ({saved_model} -> {self.model.model_name}); wiping index")
-            self.db.execute("DELETE FROM files")
-            self.db.execute("DELETE FROM file_tags")
-            self.db.set_setting("model_name", self.model.model_name)
+            # tombstones must go too: without AUTOINCREMENT-history the new rows
+            # would reuse ids that sit in the stale tombstone set and become
+            # invisible to search
+            with self.db.transaction():
+                self.db.execute("DELETE FROM files", commit=False)
+                self.db.execute("DELETE FROM file_tags", commit=False)
+                self.db.execute("DELETE FROM vector_tombstones", commit=False)
+                self.db.set_setting("model_name", self.model.model_name, commit=False)
+            self.tombstones = set()
             if self.index_path.exists():
                 self.index_path.unlink()
             self.index = None
@@ -185,6 +203,8 @@ class ImageIndexer:
                 print("[!] DB has files but no vector index; clearing metadata (will re-index)")
                 self.db.execute("DELETE FROM files")
                 self.db.execute("DELETE FROM file_tags")
+                self.db.execute("DELETE FROM vector_tombstones")
+                self.tombstones = set()
             self.index = self._new_index(dim)
             self.db.set_setting("model_name", self.model.model_name)
 
@@ -203,7 +223,9 @@ class ImageIndexer:
             self.db.delete_file_ids(missing)
 
     def _save_index(self):
-        faiss.write_index(self.index, str(self.index_path))
+        with self.lock:
+            if self.index is not None:
+                faiss.write_index(self.index, str(self.index_path))
 
     # ------------------------------------------------------------- indexing
 
@@ -238,8 +260,8 @@ class ImageIndexer:
 
         # 2. Existing rows owned by this folder
         owned_rows = self.db.query(
-            "SELECT * FROM files WHERE folder = ? OR path LIKE ?",
-            (folder_str, folder_str.rstrip("\\/") + "/" + "%"),
+            "SELECT * FROM files WHERE folder = ? OR path LIKE ? ESCAPE '\\'",
+            (folder_str, path_prefix_pattern(folder_str)),
         )
         owned_by_path = {r["path"]: r for r in owned_rows}
 
@@ -256,7 +278,8 @@ class ImageIndexer:
         for path_str, mtime in current_disk.items():
             self._check_cancel(queue, job_id)
             processed += 1
-            self._progress(job_id, processed=processed)
+            if processed % 50 == 0 or processed == len(current_disk):
+                self._progress(job_id, processed=processed)
             row = owned_by_path.get(path_str)
             if row is not None and abs(mtime - row["mtime"]) < 0.1:
                 keep_ids.append(row["id"])
@@ -288,17 +311,24 @@ class ImageIndexer:
             src = self.db.get_file(src_id)
             if src is None:
                 continue
-            vec = self.index.reconstruct(src_id)
-            row = {
-                "path": new_path, "folder": folder_str, "hash": img_hash, "mtime": mtime,
-                "size_bytes": src["size_bytes"], "width": src["width"], "height": src["height"],
-                "date_taken": src["date_taken"], "camera_model": src["camera_model"],
-                "gps_lat": src["gps_lat"], "gps_lon": src["gps_lon"],
-                "ocr_text": src["ocr_text"], "thumb": src["thumb"], "indexed_at": utcnow(),
-                "kind": src["kind"], "pages": src["pages"],
-            }
-            new_id = self.db.insert_file(row)
-            self.index.add_with_ids(np.asarray([vec], dtype=np.float32), np.asarray([new_id], dtype=np.int64))
+            with self.lock:
+                vec = self._reconstruct_or_none(src_id)
+                if vec is None:
+                    continue  # source vector vanished (concurrent trash); reprocess from scratch
+                row = {
+                    "path": new_path, "folder": folder_str, "hash": img_hash, "mtime": mtime,
+                    "size_bytes": src["size_bytes"], "width": src["width"], "height": src["height"],
+                    "date_taken": src["date_taken"], "camera_model": src["camera_model"],
+                    "gps_lat": src["gps_lat"], "gps_lon": src["gps_lon"],
+                    "ocr_text": src["ocr_text"], "thumb": src["thumb"], "indexed_at": utcnow(),
+                    "kind": src["kind"], "pages": src["pages"],
+                }
+                try:
+                    new_id = self.db.insert_file(row)
+                except Exception as e:
+                    print(f"[!] Clone insert failed for {new_path}: {e}")
+                    continue
+                self.index.add_with_ids(np.asarray([vec], dtype=np.float32), np.asarray([new_id], dtype=np.int64))
             tags = self.db.tags_for_files([src_id]).get(src_id, [])
             if tags:
                 self.db.add_tags(new_id, [(t["name"], t["score"]) for t in tags])
@@ -326,7 +356,7 @@ class ImageIndexer:
             rows = []
             batch_image_paths: list = []  # parallel to rows: path for image rows (OCR backfill)
             for j, (path_str, img_hash, mtime) in enumerate(batch):
-                if j % 4 == 0:
+                if j % 25 == 0:
                     self._progress(job_id, phase="processing", total=len(to_process), processed=i + j)
                 try:
                     p = Path(path_str)
@@ -392,24 +422,49 @@ class ImageIndexer:
                     embeddings[i] = v
             faiss.normalize_L2(embeddings)
 
+            # zero-norm rows (empty text docs) would become NaN in the index and
+            # poison every score -- drop them instead of adding them
+            norms = np.linalg.norm(embeddings, axis=1)
+            keep = norms > 1e-6
+            if not keep.all():
+                dropped = int((~keep).sum())
+                print(f"[!] Skipping {dropped} file(s) with empty content (no usable vector)")
+                rows = [r for r, k in zip(rows, keep) if k]
+                embeddings = embeddings[keep]
+                batch_image_paths = [p for p, k in zip(batch_image_paths, keep) if k]
+
+            # one transaction per batch, and DB+FAISS mutations happen under the
+            # indexer lock together so reset/trash from the API can't interleave
+            # (a commit per row would also be an fsync per row, stalling reads)
             ids = []
-            for row in rows:
-                ids.append(self.db.insert_file(row))
+            with self.lock:
+                with self.db.transaction():
+                    for row in rows:
+                        try:
+                            ids.append(self.db.insert_file(row, commit=False))
+                        except Exception as e:
+                            print(f"[!] Insert failed for {row['path']}: {e}")
+                    if self.classifier is not None:
+                        tag_lists = self.classifier.classify(embeddings)
+                        for fid, tags in zip(ids, tag_lists):
+                            if tags:
+                                self.db.add_tags(fid, tags, commit=False)
+                if ids:
+                    id_arr = np.asarray(ids, dtype=np.int64)
+                    self.index.add_with_ids(embeddings[:len(ids)], id_arr)
+
             for row_idx, img_path in enumerate(batch_image_paths):
                 if img_path is not None and row_idx < len(ids):
                     ocr_backfill.append((ids[row_idx], img_path))
-            id_arr = np.asarray(ids, dtype=np.int64)
-            self.index.add_with_ids(embeddings, id_arr)
 
-            if self.classifier is not None:
-                tag_lists = self.classifier.classify(embeddings)
-                for fid, tags in zip(ids, tag_lists):
-                    if tags:
-                        self.db.add_tags(fid, tags)
-
-            self._save_index()
-            self._progress(job_id, phase="saving", total=len(to_process), processed=i + len(batch))
-            print(f"[index] Checkpoint: {self.db.count_files()} files, {self.index.ntotal} vectors")
+            # checkpoint the vector index at most every 5 batches / 15 s instead
+            # of rewriting the whole HNSW file after every batch (O(n^2) disk I/O)
+            now = time.monotonic()
+            if i % (self.BATCH_SIZE * 5) == 0 or now - getattr(self, "_last_index_save", 0) > 15:
+                self._last_index_save = now
+                self._save_index()
+                self._progress(job_id, phase="saving", total=len(to_process), processed=i + len(batch))
+                print(f"[index] Checkpoint: {self.db.count_files()} files, {self.index.ntotal} vectors")
 
         self._save_index()
 
@@ -418,16 +473,17 @@ class ImageIndexer:
         #    The FTS trigger on files.ocr_text keeps text search in sync.
         if ocr_enabled and ocr_backfill:
             self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=0)
-            for k, (fid, path_str) in enumerate(ocr_backfill):
-                self._check_cancel(queue, job_id)
-                try:
-                    text = self._extract_text(Path(path_str))
-                    if text:
-                        self.db.update_file(fid, {"ocr_text": text[: self.MAX_DOC_TEXT_CHARS]})
-                except Exception as e:
-                    print(f"[!] OCR backfill failed for {path_str}: {e}")
-                if k % 4 == 0 or k == len(ocr_backfill) - 1:
-                    self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=k + 1)
+            with self.db.transaction():
+                for k, (fid, path_str) in enumerate(ocr_backfill):
+                    self._check_cancel(queue, job_id)
+                    try:
+                        text = self._extract_text(Path(path_str))
+                        if text:
+                            self.db.update_file(fid, {"ocr_text": text[: self.MAX_DOC_TEXT_CHARS]}, commit=False)
+                    except Exception as e:
+                        print(f"[!] OCR backfill failed for {path_str}: {e}")
+                    if k % 25 == 0 or k == len(ocr_backfill) - 1:
+                        self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=k + 1)
 
         self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
         print(f"[index] Done. Total: {self.db.count_files()} files")
@@ -440,17 +496,37 @@ class ImageIndexer:
             if self.classifier is not None:
                 self.classifier = TagClassifier(model)  # rebuild tag embeddings
 
+    def _cleanup_thumbs(self, hashes: list) -> None:
+        """Delete thumbnail files whose content hash is no longer referenced."""
+        if not hashes:
+            return
+        for h in set(hashes):
+            row = self.db.query_one("SELECT COUNT(*) AS c FROM files WHERE hash = ?", (h,))
+            if row and row["c"] == 0:
+                for f in self.thumbs_dir.glob(f"{h}*.jpg"):
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+
     def reset_index(self) -> int:
-        """Drop all indexed files, tags and vectors. Folders stay registered."""
+        """Drop all indexed files, tags, vectors and thumbnails. Folders stay registered."""
         with self.lock:
             removed = self.db.count_files()
-            self.db.execute("DELETE FROM files")
-            self.db.execute("DELETE FROM file_tags")
-            self.db.execute("DELETE FROM vector_tombstones")
+            with self.db.transaction():
+                self.db.execute("DELETE FROM files", commit=False)
+                self.db.execute("DELETE FROM file_tags", commit=False)
+                self.db.execute("DELETE FROM vector_tombstones", commit=False)
+                self.db.set_setting("model_name", self.model.model_name, commit=False)
             self.tombstones.clear()
             self.index = self._new_index(self.model.embedding_dim)
             self._save_index()
-            print(f"[index] Reset: removed {removed} files, vector index cleared")
+            for f in self.thumbs_dir.glob("*.jpg"):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+            print(f"[index] Reset: removed {removed} files, vector index and thumbnails cleared")
             return removed
 
     def remove_folder(self, folder_path: Union[Path, str], queue=None, job_id=None) -> int:
@@ -458,14 +534,15 @@ class ImageIndexer:
         folder_str = str(folder_path)
         with self.lock:
             rows = self.db.query(
-                "SELECT id FROM files WHERE folder = ? OR path LIKE ?",
-                (folder_str, folder_str.rstrip("\\/") + "/" + "%"),
+                "SELECT id, hash FROM files WHERE folder = ? OR path LIKE ? ESCAPE '\\'",
+                (folder_str, path_prefix_pattern(folder_str)),
             )
             ids = [r["id"] for r in rows]
             num = len(ids)
             if ids:
                 self.remove_vector_ids(ids)
                 self.db.delete_file_ids(ids)
+                self._cleanup_thumbs([r["hash"] for r in rows])
             self.db.remove_folder_row(folder_str)
             self._save_index()
         print(f"[index] Removed {num} files for {folder_str}")
@@ -616,7 +693,12 @@ class ImageIndexer:
         ext = path.suffix.lower()
         if ext == ".pdf":
             return self._process_pdf(path, content_hash)
-        text = self._docx_text(path) if ext == ".docx" else path.read_text(encoding="utf-8", errors="ignore")
+        if ext == ".docx":
+            text = self._docx_text(path)
+        else:
+            # read only the first chunk; a multi-GB .txt must not stall the worker
+            with open(path, "rb") as f:
+                text = f.read(self.MAX_DOC_TEXT_CHARS + 1).decode("utf-8", errors="ignore")
         text = text[: self.MAX_DOC_TEXT_CHARS]
         return {
             "text": text,
@@ -648,12 +730,21 @@ class ImageIndexer:
     def _faiss_search(self, query_vec: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
         q = np.asarray(query_vec, dtype=np.float32).reshape(1, -1)
         faiss.normalize_L2(q)
-        ntotal = self.index.ntotal
-        if ntotal == 0:
-            return np.asarray([], dtype=np.float32), np.asarray([], dtype=np.int64)
-        # over-fetch to compensate for tombstoned vectors, then filter them out
-        fetch_k = max(1, min(k + len(self.tombstones), ntotal))
-        scores, ids = self.index.search(q, fetch_k)
+        with self.lock:
+            ntotal = self.index.ntotal
+            if ntotal == 0:
+                return np.asarray([], dtype=np.float32), np.asarray([], dtype=np.int64)
+            # over-fetch to compensate for tombstoned vectors, then filter them out
+            fetch_k = max(1, min(k + len(self.tombstones), ntotal))
+            # HNSW is not safe for concurrent read+write, so reads take the lock
+            # too; efSearch must grow with fetch_k or recall collapses on big k
+            try:
+                base = getattr(self.index, "index", self.index)
+                if hasattr(base, "hnsw"):
+                    base.hnsw.efSearch = max(64, fetch_k)
+            except Exception:
+                pass
+            scores, ids = self.index.search(q, fetch_k)
         keep_s, keep_i = [], []
         for s, i in zip(scores[0], ids[0]):
             if i == -1 or int(i) in self.tombstones:
@@ -668,7 +759,9 @@ class ImageIndexer:
     def _text_tier_score(query_lower: str, ocr_text: str) -> float:
         if not ocr_text:
             return 0.0
-        ocr_lower = ocr_text.lower()
+        # only the head of the text is worth scanning; a full-text fuzzy match
+        # over 200 KB strings per candidate made searches take minutes
+        ocr_lower = ocr_text[:4000].lower()
         try:
             word_pattern = re.compile(r"\b" + re.escape(query_lower) + r"\b", re.IGNORECASE)
         except re.error:
@@ -682,8 +775,7 @@ class ImageIndexer:
                 return 0.9
             length_ratio = len(query_lower) / max(len(ocr_lower), 1)
             return 0.4 + 0.1 * min(length_ratio, 1.0)
-        matcher = SequenceMatcher(None, query_lower, ocr_lower)
-        return matcher.ratio() * 0.3
+        return 0.0
 
     @staticmethod
     def _fuse(semantic_score: float, text_score: float) -> float:
@@ -700,7 +792,6 @@ class ImageIndexer:
             "score": float(score),
             "semantic_score": float(semantic_score),
             "text_score": float(text_score),
-            "ocr_text": row["ocr_text"] or "",
             "thumb": row["thumb"],
             "date_taken": row["date_taken"],
             "indexed_at": row["indexed_at"],
@@ -717,21 +808,23 @@ class ImageIndexer:
             return []
         resolved = self._resolve_filters(folder_filters)
 
-        semantic_k = min(max(top_k * 20, 1000), self.index.ntotal)
+        semantic_k = min(max(top_k * 5, 200), self.index.ntotal)
         sem_scores, sem_ids = self._faiss_search(query_vec, semantic_k)
         sem_map = {int(i): float(s) for i, s in zip(sem_ids, sem_scores) if i != -1}
 
         candidate_ids = set(sem_map)
         fts_map: dict[int, float] = {}
         if use_hybrid and query_text:
-            fts_map = self.db.fts_search(query_text, limit=2000)
+            fts_map = self.db.fts_search(query_text, limit=min(2000, max(top_k * 10, 500)))
             candidate_ids |= set(fts_map)
 
         rows = self.db.files_by_ids(list(candidate_ids))
         query_lower = query_text.lower()
         results = []
         for fid, row in rows.items():
-            if resolved and not any(row["path"].startswith(f) for f in resolved):
+            if resolved and not any(
+                row["folder"] == f or row["path"].startswith(f + os.sep) for f in resolved
+            ):
                 continue
             sem = sem_map.get(fid, 0.0)
             text = self._text_tier_score(query_lower, row["ocr_text"]) if query_lower else 0.0
@@ -811,7 +904,8 @@ class ImageIndexer:
             vecs = np.stack(vec_list).astype(np.float32)
             faiss.normalize_L2(vecs)
             k = min(10, len(ids))
-            scores, nn = self.index.search(vecs, k)
+            with self.lock:
+                scores, nn = self.index.search(vecs, k)
             for row_i, bid in enumerate(batch_ids):
                 for s, nid in zip(scores[row_i], nn[row_i]):
                     if nid == -1 or int(nid) == bid or int(nid) in self.tombstones:
@@ -827,7 +921,11 @@ class ImageIndexer:
         for members in groups.values():
             if len(members) > 1:
                 # skip groups that are already exact-duplicate groups
-                hashes = {self.db.get_file(m)["hash"] for m in members}
+                hashes = set()
+                for m in members:
+                    row = self.db.get_file(m)
+                    if row is not None:
+                        hashes.add(row["hash"])
                 if len(hashes) == 1:
                     continue
                 rows = self.db.files_by_ids(members)
@@ -873,7 +971,7 @@ class ImageIndexer:
                 "id": r["id"], "image_path": r["path"], "thumb": r["thumb"],
                 "date_taken": r["date_taken"], "indexed_at": r["indexed_at"],
                 "width": r["width"], "height": r["height"],
-                "ocr_text": r["ocr_text"], "kind": r["kind"], "pages": r["pages"],
+                "kind": r["kind"], "pages": r["pages"],
                 "gps_lat": r["gps_lat"], "gps_lon": r["gps_lon"],
             } for r in rows],
         }

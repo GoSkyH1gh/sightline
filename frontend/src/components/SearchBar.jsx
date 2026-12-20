@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Search, X } from 'lucide-react'
 
 /** Search field with 300 ms debounce; '/' focuses it from anywhere. */
-export default function SearchBar({ initialQuery = '', disabled, onSearch }) {
+export default function SearchBar({ initialQuery = '', disabled, onSearch, onClear }) {
   const [value, setValue] = useState(initialQuery)
   const timerRef = useRef(null)
   const inputRef = useRef(null)
@@ -55,7 +55,7 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch }) {
             type="button"
             className="search-clear"
             aria-label="Clear search"
-            onClick={() => { setValue(''); clearTimeout(timerRef.current); inputRef.current?.focus() }}
+            onClick={() => { setValue(''); clearTimeout(timerRef.current); onClear?.(); inputRef.current?.focus() }}
           >
             <X size={14} />
           </button>

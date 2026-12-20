@@ -1,12 +1,14 @@
-import { useRef } from 'react'
+import { memo, useRef } from 'react'
+
 import Thumb from './Thumb'
 
 /**
  * Responsive thumbnail grid with arrow-key navigation.
  * While `loading` is true it renders skeleton cells in the same grid, so the
- * layout never jumps when results arrive.
+ * layout never jumps when results arrive. Memoized so the status poll doesn't
+ * re-render hundreds of cells every few seconds.
  */
-export default function Gallery({ items, loading, skeletonCount = 24, onOpen, onSimilar, onReveal, badgeFor }) {
+const Gallery = memo(function Gallery({ items, loading, skeletonCount = 24, onOpen, onSimilar, onReveal, badgeFor, label = 'Images' }) {
   const gridRef = useRef(null)
 
   const columns = () => {
@@ -36,7 +38,7 @@ export default function Gallery({ items, loading, skeletonCount = 24, onOpen, on
   }
 
   return (
-    <div className="grid" ref={gridRef} onKeyDown={onKeyDown} role="list" aria-label="Images">
+    <div className="grid" ref={gridRef} onKeyDown={onKeyDown} role="list" aria-label={label}>
       {loading
         ? Array.from({ length: skeletonCount }, (_, i) => (
             <div key={i} className="skeleton" aria-hidden="true" />
@@ -54,4 +56,6 @@ export default function Gallery({ items, loading, skeletonCount = 24, onOpen, on
           ))}
     </div>
   )
-}
+})
+
+export default Gallery

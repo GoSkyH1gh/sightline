@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Search } from 'lucide-react'
+import { Search, ImagePlus } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import Sidebar from './components/Sidebar'
 import SearchBar from './components/SearchBar'
@@ -18,7 +18,7 @@ import * as api from './api'
 import { getThemePref, setThemePref, resolveTheme } from './theme'
 
 const VIEWS = ['search', 'library', 'timeline', 'duplicates', 'locations', 'activity', 'settings']
-const DEFAULT_FILTERS = { tag: '', month: '', kind: '', sort: 'relevance', min: 0 }
+const DEFAULT_FILTERS = { month: '', kind: '', sort: 'relevance', min: 0 }
 
 function parseHash() {
   const h = window.location.hash.replace(/^#\/?/, '')
@@ -29,11 +29,10 @@ function parseHash() {
     q: p.get('q') || '',
     folder: p.get('folder') || '',
     filters: {
-      tag: p.get('tag') || '',
       month: p.get('month') || '',
       kind: p.get('kind') || '',
       sort: p.get('sort') || 'relevance',
-      min: p.get('min') ? Number(p.get('min')) : 0,
+      min: (() => { const m = Number(p.get('min')); return Number.isFinite(m) && m > 0 ? m : 0 })(),
     },
   }
 }
@@ -42,7 +41,6 @@ function filtersToParams(q, folder, filters) {
   const p = new URLSearchParams()
   if (q) p.set('q', q)
   if (folder) p.set('folder', folder)
-  if (filters.tag) p.set('tag', filters.tag)
   if (filters.month) p.set('month', filters.month)
   if (filters.kind) p.set('kind', filters.kind)
   if (filters.sort !== 'relevance') p.set('sort', filters.sort)
@@ -61,7 +59,6 @@ function Chip({ label, onClear }) {
 
 function applyFilters(results, f) {
   let out = results
-  if (f.tag) out = out.filter((r) => (r.tags || []).includes(f.tag))
   if (f.month) out = out.filter((r) => (r.date_taken || r.indexed_at || '').slice(0, 7) === f.month)
   if (f.kind === 'image') out = out.filter((r) => (r.kind || 'image') === 'image')
   if (f.kind === 'doc') out = out.filter((r) => (r.kind || 'image') !== 'image')
@@ -80,9 +77,7 @@ export default function App() {
   const statusRef = useRef(null)
   useEffect(() => { statusRef.current = status }, [status])
   const [jobs, setJobs] = useState(null)
-  const [tags, setTags] = useState([])
   const [view, setView] = useState(() => parseHash().view)
-  const [activeTag, setActiveTag] = useState(null)
   const [activeFolder, setActiveFolder] = useState('')
   const [filters, setFilters] = useState(DEFAULT_FILTERS)
   const [months, setMonths] = useState([])
@@ -97,6 +92,17 @@ export default function App() {
   const [useHybrid, setUseHybrid] = useState(true)
   const [search, setSearch] = useState({ query: '', results: null, loading: false, error: null })
   const [library, setLibrary] = useState({ files: [], total: 0, loading: false, error: null })
+  const [libRefresh, setLibRefresh] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [backendDown, setBackendDown] = useState(false)
+  const failCountRef = useRef(0)
+  const loadMoreAbortRef = useRef(null)
+  const visualAbortRef = useRef(null)
+  const folderInputRef = useRef(null)
+  const fileInputRef = useRef(null)
+  const dragDepthRef = useRef(0)
+  const [settingsError, setSettingsError] = useState(null)
+  const [settingsRetry, setSettingsRetry] = useState(0)
   const [lightbox, setLightbox] = useState(null) // { items, index }
   const [dupLive, setDupLive] = useState(0)
   const [isDragging, setIsDragging] = useState(false)
@@ -116,7 +122,11 @@ export default function App() {
   useEffect(() => { viewRef.current = view }, [view])
 
   const navigate = useCallback((v) => {
-    if (VIEWS.includes(v)) window.location.hash = `#/${v}`
+    if (!VIEWS.includes(v)) return
+    // keep the current query/folder/filters in the URL so switching views
+    // doesn't wipe them (the hashchange handler re-applies them)
+    const params = filtersToParams(v === 'search' ? queryRef.current : '', folderRef.current, filtersRef.current)
+    window.location.hash = `#/${v}${params.toString() ? `?${params}` : ''}`
   }, [])
 
   useEffect(() => { readyRef.current = ready }, [ready])
@@ -163,16 +173,20 @@ export default function App() {
   useEffect(() => {
     if (!ready) return
     let cancelled = false
-    if (!settingsLoadedRef.current) {
+    // retry a failed settings load whenever the Settings view is open and
+    // we still have nothing to show (e.g. backend restarted mid-session)
+    const wantSettings = !settingsLoadedRef.current || (view === 'settings' && !settingsRef.current)
+    if (wantSettings) {
       api.getSettings()
         .then((s) => {
           if (cancelled) return
           settingsLoadedRef.current = true
+          setSettingsError(null)
           setSettings(s)
           setOcrOnIndex(s.ocr_default)
           setUseHybrid(s.search_hybrid_default)
         })
-        .catch(() => {})
+        .catch((e) => { if (!cancelled) setSettingsError(e) })
     }
     if (view === 'settings') {
       api.getStorage()
@@ -185,37 +199,49 @@ export default function App() {
         .catch(() => {})
     }
     return () => { cancelled = true }
-  }, [ready, view])
+  }, [ready, view, settingsRetry])
 
-  // poll status + jobs (local, cheap); refresh tags when the index size changes.
+  // poll status + jobs; refresh the month list when the index size changes.
+  // Polling is fast (2.5 s) while a job is active and backs off to 15 s when
+  // idle, so an idle app doesn't re-render the whole tree every few seconds.
   // Deps are [ready] only: including `status` re-subscribed every tick and the
-  // cleanup flag cancelled the in-flight tags/timeline fetch before it landed.
+  // cleanup flag cancelled the in-flight timeline fetch before it landed.
+  const jobsRef = useRef(null)
+  useEffect(() => { jobsRef.current = jobs }, [jobs])
   useEffect(() => {
     if (!ready) return
     let cancelled = false
+    let timer = null
+    const schedule = (ms) => { if (!cancelled) timer = setTimeout(tick, ms) }
     const tick = async () => {
       try {
         const [s, j] = await Promise.all([api.getStatus(), api.getJobs()])
         if (cancelled) return
+        failCountRef.current = 0
+        setBackendDown(false)
         setStatus(s)
         setJobs(j)
         setFatal(null)
         if (s.num_images !== lastCountRef.current) {
           try {
-            const [t, tl] = await Promise.all([api.getTags(), api.getTimeline()])
+            const tl = await api.getTimeline()
             if (cancelled) return
-            setTags(t)
             setMonths(tl.map((b) => b.ym))
             lastCountRef.current = s.num_images // only mark as loaded on success
           } catch { /* leave lastCountRef unchanged so the next tick retries */ }
         }
+        const active = (j || []).some((x) => x.status === 'pending' || x.status === 'running')
+        schedule(active ? 2500 : 15000)
       } catch (e) {
-        if (!cancelled && !statusRef.current) setFatal(e)
+        if (cancelled) return
+        failCountRef.current += 1
+        if (!statusRef.current) setFatal(e)
+        else if (failCountRef.current >= 2) setBackendDown(true)
+        schedule(5000) // retry a bit faster while the backend is down
       }
     }
     tick()
-    const iv = setInterval(tick, 2500)
-    return () => { cancelled = true; clearInterval(iv) }
+    return () => { cancelled = true; clearTimeout(timer) }
   }, [ready])
 
   // ------------------------------------------------------------------ search
@@ -224,13 +250,18 @@ export default function App() {
     abortRef.current?.abort()
     const ac = new AbortController()
     abortRef.current = ac
+    const prevQuery = queryRef.current
     queryRef.current = query
     const hybrid = opts.hybrid ?? useHybrid
     const folder = opts.folder !== undefined ? opts.folder : folderRef.current
     const f = opts.filters || filtersRef.current
-    // pushState (not location.hash) so this doesn't re-trigger the hashchange handler
+    // pushState (not location.hash) so this doesn't re-trigger the hashchange
+    // handler; only a genuinely new query gets its own history entry, re-runs
+    // triggered by filter/folder changes replace the current one
     const params = filtersToParams(query, folder, f)
-    window.history.pushState(null, '', `#/search${params.toString() ? `?${params}` : ''}`)
+    const url = `#/search${params.toString() ? `?${params}` : ''}`
+    if (query === prevQuery) window.history.replaceState(null, '', url)
+    else window.history.pushState(null, '', url)
     setView('search')
     setSearch((s) => ({ ...s, query, loading: true, error: null }))
     try {
@@ -259,17 +290,21 @@ export default function App() {
   useEffect(() => { settingsRef.current = settings }, [settings])
 
   const handleVisualSearch = useCallback(async (file) => {
+    visualAbortRef.current?.abort()
+    const ac = new AbortController()
+    visualAbortRef.current = ac
     queryRef.current = ''
     navigate('search')
     setSearch({ query: '', results: null, loading: true, error: null })
     try {
-      const results = await api.searchImageFile(file, { topK: 100 })
+      const results = await api.searchImageFile(file, { topK: 100, signal: ac.signal })
       setSearch({ query: '', results, loading: false, error: null })
       setLiveMsg(`${results.length} visually similar images`)
       toast.success(`Found ${results.length} visually similar image${results.length === 1 ? '' : 's'}`)
     } catch (e) {
+      if (e.name === 'AbortError') return
       setSearch({ query: '', results: null, loading: false, error: e })
-      toast.error(`Visual search failed: ${e.message}`)
+      toast.error(`Couldn't run visual search: ${e.message}. Try a different image.`)
     }
   }, [navigate])
 
@@ -280,16 +315,15 @@ export default function App() {
     try {
       const results = await api.searchSimilar(item.image_path, { topK: 100 })
       setSearch({ query: '', results, loading: false, error: null })
-      setLiveMsg(`${results.length} images similar to ${item.image_path}`)
+      setLiveMsg(`Found ${results.length} similar images`)
     } catch (e) {
       setSearch((s) => ({ ...s, loading: false, error: e }))
-      toast.error(`Similar search failed: ${e.message}`)
+      toast.error(`Couldn't find similar images: ${e.message}`)
     }
   }, [navigate])
 
   // ------------------------------------------------------------------ library
 
-  const libTag = activeTag || filters.tag || null
   const libFolder = activeFolder || null
   const libMonth = filters.month || null
   const libKind = filters.kind || null
@@ -298,20 +332,27 @@ export default function App() {
     if (!ready || view !== 'library') return
     const ac = new AbortController()
     setLibrary((l) => ({ ...l, loading: true, error: null }))
-    api.listFiles({ folder: libFolder, tag: libTag, month: libMonth, kind: libKind, limit: 200, offset: 0, signal: ac.signal })
+    api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: 0, signal: ac.signal })
       .then((r) => setLibrary({ files: r.files, total: r.total, loading: false, error: null }))
       .catch((e) => { if (e.name !== 'AbortError') setLibrary((l) => ({ ...l, loading: false, error: e })) })
     return () => ac.abort()
-  }, [ready, view, libTag, libFolder, libMonth, libKind])
+  }, [ready, view, libFolder, libMonth, libKind, libRefresh])
 
   const loadMore = useCallback(async () => {
+    if (loadingMore) return
+    setLoadingMore(true)
+    loadMoreAbortRef.current?.abort()
+    const ac = new AbortController()
+    loadMoreAbortRef.current = ac
     try {
-      const r = await api.listFiles({ folder: libFolder, tag: libTag, month: libMonth, kind: libKind, limit: 200, offset: library.files.length })
+      const r = await api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: library.files.length, signal: ac.signal })
       setLibrary((l) => ({ ...l, files: [...l.files, ...r.files], total: r.total }))
     } catch (e) {
-      toast.error(`Could not load more: ${e.message}`)
+      if (e.name !== 'AbortError') toast.error(`Could not load more: ${e.message}`)
+    } finally {
+      if (!ac.signal.aborted) setLoadingMore(false)
     }
-  }, [libTag, libFolder, libMonth, libKind, library.files.length])
+  }, [libFolder, libMonth, libKind, library.files.length, loadingMore])
 
   // ------------------------------------------------------------------ actions
 
@@ -331,10 +372,32 @@ export default function App() {
     try {
       await api.removeFolder(folder)
       toast.success('Folder removed from the index')
+      // don't leave the UI scoped to a folder that no longer exists
+      if (folderRef.current === folder) {
+        setActiveFolder('')
+        const params = filtersToParams(viewRef.current === 'search' ? queryRef.current : '', '', filtersRef.current)
+        window.history.replaceState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
+      }
     } catch (e) {
       toast.error(`Could not remove folder: ${e.message}`)
     }
   }, [])
+
+  // Change the folder scope and mirror it into the URL in one history entry.
+  const setFolderScope = useCallback((next) => {
+    setActiveFolder(next)
+    const params = filtersToParams(viewRef.current === 'search' ? queryRef.current : '', next, filtersRef.current)
+    window.history.pushState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
+  }, [])
+
+  const clearSearch = useCallback(() => {
+    abortRef.current?.abort()
+    queryRef.current = ''
+    window.history.pushState(null, '', '#/search')
+    setSearch({ query: '', results: null, loading: false, error: null })
+  }, [])
+
+  const scoreBadge = useCallback((r) => `${Math.round(r.score * 100)}%`, [])
 
   const handlePickFolder = useCallback(async () => {
     try {
@@ -344,6 +407,13 @@ export default function App() {
       toast.error(`Folder picker failed: ${e.message}`)
     }
   }, [handleAddFolder])
+
+  // "Add folder" button: native picker inside Tauri; in browser dev mode
+  // there is no picker, so focus the path input instead of doing nothing.
+  const handleAddClick = useCallback(() => {
+    if (api.isTauri()) void handlePickFolder()
+    else folderInputRef.current?.focus()
+  }, [handlePickFolder])
 
   const refreshJobs = useCallback(async () => {
     try {
@@ -357,7 +427,7 @@ export default function App() {
     try {
       const r = await api.setModel(patch)
       setSettings(r.settings)
-      toast.success('Model switch queued — all folders will be re-indexed with the new model')
+      toast.success('Model switch queued. All folders will be re-indexed with the new model.')
     } catch (e) {
       toast.error(`Could not switch model: ${e.message}`)
       throw e
@@ -429,21 +499,14 @@ export default function App() {
     setDupLive((x) => x + 1)
   }, [])
 
-  const handleTagClick = useCallback((tag) => {
-    setActiveTag(tag)
-    if (tag) navigate('library')
-  }, [navigate])
-
   const handleFolderClick = useCallback((folder) => {
     const next = folderRef.current === folder ? '' : folder
+    // single history entry: write the library URL with the new scope once;
+    // the hashchange handler then applies view + folder together
     setActiveFolder(next)
-    navigate('library')
-    // keep the scope in the URL so it survives reload and is shareable;
-    // pushState after navigate — the queued hashchange then reads this URL
-    const p = new URLSearchParams()
-    if (next) p.set('folder', next)
-    window.history.pushState(null, '', `#/library${p.toString() ? `?${p}` : ''}`)
-  }, [navigate])
+    const params = filtersToParams('', next, filtersRef.current)
+    window.location.hash = `#/library${params.toString() ? `?${params}` : ''}`
+  }, [])
 
   const handleFiltersChange = useCallback((patch) => {
     setFilters((f) => {
@@ -483,9 +546,9 @@ export default function App() {
   const handleCompact = useCallback(async () => {
     try {
       await api.compactIndex()
-      toast.success('Compaction queued')
+      toast.success('Index rebuild queued')
     } catch (e) {
-      toast.error(`Could not queue compaction: ${e.message}`)
+      toast.error(`Could not queue the rebuild: ${e.message}`)
     }
   }, [])
 
@@ -512,16 +575,39 @@ export default function App() {
 
   const indexed = Boolean(status?.indexed)
 
-  const onDragOver = (e) => {
+  // Dragging an image that is already inside the app must not trigger visual
+  // search — that feature is for files dragged in from outside the app.
+  const internalDragRef = useRef(false)
+
+  const onDragStart = () => { internalDragRef.current = true }
+  const onDragEnd = () => { internalDragRef.current = false; dragDepthRef.current = 0; setIsDragging(false) }
+  // dragenter/dragleave fire for every child crossed, so track depth instead
+  // of toggling on leave — otherwise the overlay flickers while dragging over
+  const onDragEnter = (e) => {
     e.preventDefault()
-    if (indexed) setIsDragging(true)
+    if (!indexed || internalDragRef.current) return
+    dragDepthRef.current += 1
+    setIsDragging(true)
+  }
+  const onDragOver = (e) => { e.preventDefault() }
+  const onDragLeave = (e) => {
+    e.preventDefault()
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) setIsDragging(false)
   }
   const onDrop = (e) => {
     e.preventDefault()
+    dragDepthRef.current = 0
     setIsDragging(false)
-    const file = e.dataTransfer.files?.[0]
-    if (file && file.type.startsWith('image/')) handleVisualSearch(file)
-    else if (file) toast.error('Drop an image file to search by image')
+    if (internalDragRef.current) return
+    const files = Array.from(e.dataTransfer.files || [])
+    const file = files.find((f) => f.type.startsWith('image/'))
+    if (!file) {
+      if (files.length > 0) toast.error('Drop an image file to find similar images')
+      return
+    }
+    if (files.length > 1) toast.info('Only the first image was used for visual search')
+    handleVisualSearch(file)
   }
 
   // ------------------------------------------------------------------ render
@@ -568,21 +654,17 @@ export default function App() {
         <OnboardingFlow
           hardware={hardware}
           current={{ model: settings.model, device: settings.device }}
-          onChooseFolders={handlePickFolder}
+          onChooseFolders={handleAddClick}
           onFinish={handleFinishOnboarding}
         />
-      ) : <OnboardingEmpty onChooseFolders={handlePickFolder} />
+      ) : <OnboardingEmpty onChooseFolders={handleAddClick} />
     }
     return (
       <>
         <ErrorBanner error={search.error} onRetry={() => search.query && runSearch(search.query)} onDismiss={() => setSearch((s) => ({ ...s, error: null }))} />
         {search.loading && !search.results && <Gallery items={[]} loading skeletonCount={24} />}
         {!search.loading && search.results && search.results.length === 0 && (
-          <NoResults query={search.query} onClear={() => {
-            queryRef.current = ''
-            window.history.pushState(null, '', '#/search')
-            setSearch({ query: '', results: null, loading: false, error: null })
-          }} />
+          <NoResults query={search.query} onClear={clearSearch} />
         )}
         {search.results && search.results.length > 0 && (
           <Gallery
@@ -591,10 +673,12 @@ export default function App() {
             onOpen={(item) => openItem(search.results, item)}
             onSimilar={handleSimilar}
             onReveal={handleReveal}
-            badgeFor={(r) => `${Math.round(r.score * 100)}%`}
+            badgeFor={scoreBadge}
           />
         )}
-        {!search.loading && !search.results && <SearchIdle />}
+        {!search.loading && !search.results && (
+          <SearchIdle onPickImage={() => fileInputRef.current?.click()} />
+        )}
       </>
     )
   }
@@ -602,42 +686,39 @@ export default function App() {
   const libraryBody = () => (
     <>
       <div className="gallery-head">
-        <h1 className="gallery-title">{activeTag ? `Tagged \u201C${activeTag}\u201D` : 'Library'}</h1>
+        <h1 className="gallery-title">Library</h1>
         <span className="gallery-sub">
           {library.loading && library.files.length === 0 ? 'loading\u2026' : `${library.total.toLocaleString()} files`}
         </span>
         {activeFolder && (
-          <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setActiveFolder('')} />
+          <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setFolderScope('')} />
         )}
-        {activeTag && (
-          <Chip label={activeTag} onClear={() => setActiveTag(null)} />
-        )}
-        {filters.tag && !activeTag && <Chip label={filters.tag} onClear={() => handleFiltersChange({ tag: '' })} />}
         {filters.month && <Chip label={filters.month} onClear={() => handleFiltersChange({ month: '' })} />}
         {filters.kind && (
           <Chip label={filters.kind === 'doc' ? 'Documents' : 'Images'} onClear={() => handleFiltersChange({ kind: '' })} />
         )}
       </div>
-      <ErrorBanner error={library.error} onRetry={() => setActiveTag(activeTag)} onDismiss={() => setLibrary((l) => ({ ...l, error: null }))} />
-      {library.files.length === 0 && !library.loading && !library.error && (libTag || libFolder || libMonth || libKind) && (
+      <ErrorBanner error={library.error} onRetry={() => setLibRefresh((x) => x + 1)} onDismiss={() => setLibrary((l) => ({ ...l, error: null }))} />
+      {library.files.length === 0 && !library.loading && !library.error && (libFolder || libMonth || libKind) && (
         <EmptyState icon={<Search size={26} />} title="No files match these filters">
           Try removing a filter or choosing another folder.
         </EmptyState>
       )}
-      {library.files.length === 0 && !library.loading && !library.error && !libTag && !libFolder && !libMonth && !libKind && (
+      {library.files.length === 0 && !library.loading && !library.error && !libFolder && !libMonth && !libKind && (
         settings && !settings.onboarded ? (
           <OnboardingFlow
             hardware={hardware}
             current={{ model: settings.model, device: settings.device }}
-            onChooseFolders={handlePickFolder}
+            onChooseFolders={handleAddClick}
             onFinish={handleFinishOnboarding}
           />
         ) : (
-          <OnboardingEmpty onChooseFolders={handlePickFolder} />
+          <OnboardingEmpty onChooseFolders={handleAddClick} />
         )
       )}
       <Gallery
         items={library.files}
+        label="Files"
         loading={library.loading && library.files.length === 0}
         skeletonCount={24}
         onOpen={(item) => openItem(library.files, item)}
@@ -646,8 +727,8 @@ export default function App() {
       />
       {library.files.length > 0 && library.files.length < library.total && (
         <div className="load-more-row">
-          <button type="button" className="btn" onClick={loadMore} disabled={library.loading}>
-            {library.loading ? 'Loading\u2026' : `Load more (${library.files.length}/${library.total.toLocaleString()})`}
+          <button type="button" className="btn" onClick={loadMore} disabled={library.loading || loadingMore}>
+            {loadingMore ? 'Loading\u2026' : `Load more (${library.files.length}/${library.total.toLocaleString()})`}
           </button>
         </div>
       )}
@@ -655,8 +736,21 @@ export default function App() {
   )
 
   return (
-    <div className="app" onDragOver={onDragOver} onDragLeave={() => setIsDragging(false)} onDrop={onDrop}>
+    <div className="app" onDragStart={onDragStart} onDragEnd={onDragEnd} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
       <a className="skip-link" href="#main">Skip to content</a>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="visually-hidden"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          if (f) handleVisualSearch(f)
+          e.target.value = ''
+        }}
+      />
 
       <Sidebar
         view={view}
@@ -665,14 +759,13 @@ export default function App() {
         numFolders={folders.length}
         folders={folders}
         onAddFolder={handleAddFolder}
+        onAddClick={handleAddClick}
         onRemoveFolder={handleRemoveFolder}
         folderInput={folderInput}
         setFolderInput={setFolderInput}
+        folderInputRef={folderInputRef}
         ocrOnIndex={ocrOnIndex}
         setOcrOnIndex={setOcrOnIndex}
-        tags={tags}
-        activeTag={activeTag}
-        onTagClick={handleTagClick}
         activeJobs={activeJobs.length}
         activeFolder={activeFolder}
         onFolderClick={handleFolderClick}
@@ -683,47 +776,73 @@ export default function App() {
           initialQuery={search.query}
           disabled={!ready || !indexed}
           onSearch={runSearch}
+          onClear={clearSearch}
         />
-        <SearchFilters
-          key={view} // reset popover state when switching views
-          folders={folders}
-          tags={tags}
-          months={months}
-          value={{ folder: activeFolder, ...filters }}
-          onChange={(patch) => {
-            const { folder, ...rest } = patch
-            if ('folder' in patch) setActiveFolder(folder)
-            if (Object.keys(rest).length > 0) handleFiltersChange(rest)
-          }}
-        />
-        <div className="topbar-right">
-          <label className="switch" title="Also match text found inside images (OCR)">
-            <input
-              type="checkbox"
-              checked={useHybrid}
-              onChange={(e) => {
-                const v = e.target.checked
-                setUseHybrid(v)
-                if (search.query) runSearch(search.query, v)
-              }}
-            />
-            <span className="switch-track" aria-hidden="true" />
-            Text match
-          </label>
-          <div role="status">
+        <div className="topbar-end">
+          <SearchFilters
+            key={view} // reset popover state when switching views
+            folders={folders}
+            months={months}
+            value={{ folder: activeFolder, ...filters }}
+            onChange={(patch) => {
+              const { folder, ...rest } = patch
+              if ('folder' in patch) setFolderScope(folder)
+              if (Object.keys(rest).length > 0) handleFiltersChange(rest)
+            }}
+          />
+          <div className="topbar-right">
             <button
               type="button"
-              className={`index-status ${runningJob ? 'active' : ''}`}
-              onClick={() => navigate('activity')}
-              title="View indexing activity"
+              className="btn btn-sm"
+              title="Search by image: pick a photo to find similar ones"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={!indexed}
             >
-              {statusText}
+              <ImagePlus size={13} />
+              By image
             </button>
+            <label className="switch" title="Also match text found inside images (OCR)">
+              <input
+                type="checkbox"
+                checked={useHybrid}
+                onChange={(e) => {
+                  const v = e.target.checked
+                  setUseHybrid(v)
+                  if (search.query) runSearch(search.query, { hybrid: v })
+                }}
+              />
+              <span className="switch-track" aria-hidden="true" />
+              Text match
+            </label>
+            <div role="status" aria-live="off">
+              <button
+                type="button"
+                className={`index-status ${runningJob ? 'active' : ''}`}
+                onClick={() => navigate('activity')}
+                title="View indexing activity"
+              >
+                {statusText}
+              </button>
+            </div>
           </div>
         </div>
       </header>
 
       <main className="main" id="main" tabIndex={-1}>
+        {backendDown && (
+          <ErrorBanner
+            error={{ message: "The local server isn't responding right now. It may have stopped — indexing and saving pause until it's back." }}
+            onRetry={async () => {
+              try {
+                const s = await api.getStatus()
+                failCountRef.current = 0
+                setBackendDown(false)
+                setStatus(s)
+              } catch { /* still down; the poll keeps retrying */ }
+            }}
+            onDismiss={() => { failCountRef.current = 0; setBackendDown(false) }}
+          />
+        )}
         {isDragging && (
           <div className="drop-overlay">
             <div className="drop-message">Drop an image to find similar ones</div>
@@ -740,14 +859,13 @@ export default function App() {
                   {search.loading ? 'searching\u2026' : `${search.results?.length ?? 0} results`}
                 </span>
                 {activeFolder && (
-                  <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setActiveFolder('')} />
+                  <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setFolderScope('')} />
                 )}
-                {filters.tag && <Chip label={filters.tag} onClear={() => handleFiltersChange({ tag: '' })} />}
                 {filters.month && <Chip label={filters.month} onClear={() => handleFiltersChange({ month: '' })} />}
                 {filters.kind && (
                   <Chip label={filters.kind === 'doc' ? 'Documents' : 'Images'} onClear={() => handleFiltersChange({ kind: '' })} />
                 )}
-                {filters.min > 0 && <Chip label={`match >= ${filters.min}%`} onClear={() => handleFiltersChange({ min: 0 })} />}
+                {filters.min > 0 && <Chip label={`at least ${filters.min}% match`} onClear={() => handleFiltersChange({ min: 0 })} />}
                 {filters.sort === 'date' && <Chip label="newest first" onClear={() => handleFiltersChange({ sort: 'relevance' })} />}
               </div>
             )}
@@ -757,7 +875,7 @@ export default function App() {
         {view === 'library' && libraryBody()}
         {view === 'timeline' && (
           <Timeline
-            onOpen={(item) => openItem([item], item)}
+            onOpen={(items, item) => openItem(items, item)}
             onSimilar={handleSimilar}
             onReveal={handleReveal}
           />
@@ -789,6 +907,8 @@ export default function App() {
         {view === 'settings' && (
           <Settings
             settings={settings}
+            settingsError={settingsError}
+            onRetrySettings={() => setSettingsRetry((x) => x + 1)}
             hardware={hardware}
             onSave={handleSaveSettings}
             onSwitchModel={handleSwitchModel}

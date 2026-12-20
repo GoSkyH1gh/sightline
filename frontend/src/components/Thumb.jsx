@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
+
 import { FolderOpen, Copy } from 'lucide-react'
+
 import { thumbUrl } from '../api'
 
 /**
@@ -7,15 +9,31 @@ import { thumbUrl } from '../api'
  * an auth header) and fades in; the cell box never changes size, so there is
  * no layout shift while scrolling. The cell is a <button>; the action icons
  * are sibling buttons overlaid on top (no nested interactive elements).
+ * Fetches start only when the cell scrolls near the viewport (IntersectionObserver).
  */
-export default function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
+const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
   // `loadedFor` tracks which path the current src belongs to, so switching
   // images never flashes the previous picture (and no sync setState in effects).
   const [src, setSrc] = useState(null)
   const [loadedFor, setLoadedFor] = useState(null)
+  const [visible, setVisible] = useState(() => typeof window === 'undefined' || !('IntersectionObserver' in window))
+  const wrapRef = useRef(null)
 
   useEffect(() => {
-    if (loadedFor === item.image_path) return
+    const el = wrapRef.current
+    if (!el || visible) return
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        setVisible(true)
+        io.disconnect()
+      }
+    }, { rootMargin: '400px 0px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [visible])
+
+  useEffect(() => {
+    if (!visible || loadedFor === item.image_path) return
     let cancelled = false
     let attempts = 0
     const load = () => {
@@ -25,14 +43,14 @@ export default function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
           if (cancelled) return
           attempts += 1
           // transient failures (e.g. backend restarted mid-session) get a
-          // couple of retries before we give up and show "unavailable"
+          // couple of retries before we give up and show the error badge
           if (attempts < 3) setTimeout(load, 800 * attempts)
           else setLoadedFor(item.image_path)
         })
     }
     load()
     return () => { cancelled = true }
-  }, [item.image_path, loadedFor])
+  }, [item.image_path, loadedFor, visible])
 
   const ready = loadedFor === item.image_path
   const failed = ready && !src
@@ -40,7 +58,7 @@ export default function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
   const ext = kind === 'image' ? '' : (item.image_path.split('.').pop() || 'doc').toLowerCase()
 
   return (
-    <div className="thumb-wrap">
+    <div className="thumb-wrap" ref={wrapRef}>
       <button
         type="button"
         className="thumb"
@@ -49,9 +67,9 @@ export default function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
         title={item.image_path}
       >
         {ready && src && (
-          <img src={src} alt="" loading="lazy" decoding="async" className="loaded" />
+          <img src={src} alt="" loading="lazy" decoding="async" className="loaded" draggable={false} />
         )}
-        {failed && <span className="thumb-badge">unavailable</span>}
+        {failed && <span className="thumb-badge">Couldn't load preview</span>}
         {badge != null && <span className="thumb-badge">{badge}</span>}
         {kind !== 'image' && <span className="thumb-kind">{ext}</span>}
       </button>
@@ -83,4 +101,6 @@ export default function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
       )}
     </div>
   )
-}
+})
+
+export default Thumb

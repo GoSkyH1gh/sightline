@@ -9,9 +9,20 @@ import { imageUrl } from '../api'
 export default function Lightbox({ items, index, onClose, onNavigate, onSimilar, onReveal }) {
   const [src, setSrc] = useState(null)
   const [loadedFor, setLoadedFor] = useState(null)
+  const [loadErrorFor, setLoadErrorFor] = useState(null)
   const closeRef = useRef(null)
   const backdropRef = useRef(null)
   const item = items[index]
+  const loadError = item && loadErrorFor === item.image_path
+
+  // remember the trigger so focus can be returned to it on close
+  const triggerRef = useRef(null)
+  useEffect(() => {
+    triggerRef.current = document.activeElement
+    return () => {
+      if (triggerRef.current && document.contains(triggerRef.current)) triggerRef.current.focus()
+    }
+  }, [])
 
   useEffect(() => {
     closeRef.current?.focus()
@@ -19,7 +30,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
     let cancelled = false
     imageUrl(item.image_path)
       .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
-      .catch(() => {})
+      .catch(() => { if (!cancelled) { setLoadErrorFor(item.image_path); setLoadedFor(item.image_path) } })
     return () => { cancelled = true }
   }, [item, index, loadedFor])
 
@@ -50,7 +61,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   const meta = []
   if (item.date_taken) meta.push(new Date(item.date_taken).toLocaleString())
   if (item.width && item.height) meta.push(`${item.width}\u00D7${item.height}`)
-  if (item.score != null) meta.push(`match ${(item.score * 100).toFixed(0)}%`)
+  if (item.score != null) meta.push(`${(item.score * 100).toFixed(0)}% match`)
 
   return (
     <div
@@ -77,8 +88,17 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
       </div>
       <div className="lightbox-stage" onClick={(e) => e.stopPropagation()}>
         {loadedFor === item.image_path && src
-          ? <img src={src} alt={item.image_path} />
-          : <div className="spinner" aria-label="Loading image" />}
+          ? <img src={src} alt={item.image_path} draggable={false} />
+          : loadError
+            ? (
+              <div className="lightbox-load-error" role="alert">
+                <p>Couldn't load the full image.</p>
+                <button type="button" className="btn btn-sm" onClick={() => { setLoadErrorFor(null); setLoadedFor(null); setSrc(null) }}>
+                  Try again
+                </button>
+              </div>
+            )
+            : <div className="spinner" aria-label="Loading image" />}
         {index > 0 && (
           <button type="button" className="lightbox-nav prev" aria-label="Previous image"
             onClick={() => onNavigate(index - 1)}>
@@ -93,7 +113,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
         )}
       </div>
       <div className="lightbox-meta">
-        {index + 1} / {items.length}{meta.length > 0 && ` \u00B7 ${meta.join(' \u00B7 ')}`}
+        {index + 1} of {items.length}{meta.length > 0 && `, ${meta.join(', ')}`}
       </div>
     </div>
   )

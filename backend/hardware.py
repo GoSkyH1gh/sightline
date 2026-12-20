@@ -5,6 +5,7 @@ query fails we simply report what we know (CPU cores / RAM) and recommend the
 safe CPU option. Nothing leaves the machine — the GPU query is a local CIM call.
 """
 
+import base64
 import functools
 import json
 import os
@@ -41,30 +42,52 @@ def _ram_gb() -> float | None:
             return None
 
 
-def _gpu() -> dict | None:
-    """Largest video adapter on Windows via a local CIM query; None elsewhere."""
+def _ps_json(script: str, timeout: int = 10) -> list | None:
+    """Run a PowerShell snippet (base64-encoded to avoid quoting issues)."""
+    enc = base64.b64encode(script.encode("utf-16-le")).decode()
     try:
         out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json"],
-            capture_output=True, text=True, timeout=8,
+            ["powershell", "-NoProfile", "-EncodedCommand", enc],
+            capture_output=True, text=True, timeout=timeout,
         )
         data = json.loads(out.stdout or "null")
-        if isinstance(data, dict):
-            data = [data]
-        best = None
-        for d in data or []:
-            try:
-                ram = int(d.get("AdapterRAM") or 0)
-            except (TypeError, ValueError):
-                ram = 0
-            if best is None or ram > best[1]:
-                best = (d.get("Name") or "GPU", ram)
-        if best and best[1] > 0:
-            return {"name": best[0], "vram_gb": round(best[1] / (1024 ** 3), 1)}
+        return data if isinstance(data, list) else ([data] if data else None)
     except Exception:
-        pass
-    return None
+        return None
+
+
+def _gpu() -> dict | None:
+    """Largest video adapter on Windows; None elsewhere.
+
+    VRAM comes from the driver registry key (HardwareInformation.qwMemorySize,
+    a 64-bit value) because Win32_VideoController.AdapterRAM caps at 4 GB on
+    larger cards. Falls back to the CIM value when the registry key is empty
+    (e.g. some virtualized GPUs).
+    """
+    reg = _ps_json(
+        "$b='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}';"
+        "Get-ChildItem $b -EA SilentlyContinue | ForEach-Object {"
+        "$p=Get-ItemProperty $_.PSPath -EA SilentlyContinue;"
+        "if ($p.DriverDesc -and $p.HardwareInformation.qwMemorySize) {"
+        "[PSCustomObject]@{name=$p.DriverDesc; vram=[math]::Round($p.HardwareInformation.qwMemorySize/1GB,1)} }}"
+        "| ConvertTo-Json"
+    ) or []
+    cim = _ps_json(
+        "Get-CimInstance Win32_VideoController | ForEach-Object {"
+        "[PSCustomObject]@{name=$_.Name; vram=[math]::Round($_.AdapterRAM/1GB,1)} } | ConvertTo-Json"
+    ) or []
+    by_name = {}
+    for d in cim:
+        by_name[d.get("name") or "GPU"] = {"name": d.get("name") or "GPU", "vram_gb": d.get("vram") or 0}
+    for d in reg:  # registry wins: accurate VRAM
+        name = d.get("name") or "GPU"
+        cur = by_name.get(name, {"name": name, "vram_gb": 0})
+        cur["vram_gb"] = max(cur["vram_gb"], d.get("vram") or 0)
+        by_name[name] = cur
+    if not by_name:
+        return None
+    best = max(by_name.values(), key=lambda g: g["vram_gb"])
+    return best if best["vram_gb"] > 0 else None
 
 
 def _directml_available() -> bool:
@@ -134,8 +157,8 @@ def resolve_device(pref: str, hw: dict | None = None) -> str:
 def device_label(resolved: str, hw: dict | None = None) -> str:
     hw = hw or detect()
     if resolved == "directml" and hw.get("gpu"):
-        return f"GPU · {hw['gpu']['name']} (DirectML)"
+        return f"GPU: {hw['gpu']['name']} (DirectML)"
     if resolved == "directml":
-        return "GPU · DirectML"
+        return "GPU: DirectML"
     cores = hw.get("cpu_cores") or 0
-    return f"CPU · {cores} cores"
+    return f"CPU: {cores} cores"

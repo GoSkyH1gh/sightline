@@ -21,7 +21,7 @@ from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 import asyncio
 import io
@@ -83,7 +83,7 @@ if DEV_MODE:
 async def require_token(request: Request, creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
     if request.url.path in PUBLIC_PATHS:
         return
-    if creds is None or creds.credentials != TOKEN:
+    if creds is None or not secrets.compare_digest(creds.credentials, TOKEN):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
@@ -105,7 +105,7 @@ class IndexRequest(BaseModel):
 
 class SearchRequest(BaseModel):
     query: str
-    top_k: int = 20
+    top_k: int = Field(default=20, ge=1, le=1000)
     use_hybrid: bool = True
     folder_paths: Optional[List[str]] = None
 
@@ -116,7 +116,7 @@ class ShowInFolderRequest(BaseModel):
 
 class SimilarSearchRequest(BaseModel):
     image_path: str
-    top_k: int = 100
+    top_k: int = Field(default=100, ge=1, le=1000)
     folder_paths: Optional[List[str]] = None
 
 
@@ -168,24 +168,44 @@ async def startup_event():
         """Swap the embedding model, wipe the index and re-enqueue every folder.
 
         Runs inside the single job worker, so no index job can observe a
-        half-swapped model."""
+        half-swapped model. The model_name marker is written only after the
+        wipe, so a failed switch doesn't make the next boot wipe the library."""
         global model
         name = payload["model"]
         resolved = hardware.resolve_device(payload.get("device", "auto"))
-        if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
-            from testing import FakeModel
-            new_model = FakeModel(name=name)
-        else:
-            new_model = CLIPModel(model_name=name, device=resolved)
-        indexer.set_model(new_model)
-        model = new_model
-        indexer.reset_index()
-        for folder in list(indexer.indexed_folders):
-            q.enqueue("index_folder", {"folder_path": folder})
-        print(f"[model] Switched to {name} on {resolved}; re-indexing {len(indexer.indexed_folders)} folder(s)")
+        old = settings_mod.load_all(db)
+        try:
+            if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
+                from testing import FakeModel
+                new_model = FakeModel(name=name)
+            else:
+                new_model = CLIPModel(model_name=name, device=resolved)
+            indexer.set_model(new_model)
+            model = new_model
+            indexer.reset_index()
+            db.set_setting("model_name", name)
+            for folder in list(indexer.indexed_folders):
+                q.enqueue("index_folder", {"folder_path": folder})
+            print(f"[model] Switched to {name} on {resolved}; re-indexing {len(indexer.indexed_folders)} folder(s)")
+        except Exception:
+            # roll the persisted choice back so a restart doesn't wipe on mismatch
+            settings_mod.save(db, {"model": old.get("model", ACTIVE_MODEL), "device": old.get("device", "auto")})
+            raise
 
     queue.register("switch_model", _switch_model)
     queue.start()
+
+    # if folders are registered but nothing is indexed (model wipe, lost index
+    # file), kick off a rebuild instead of showing an empty library forever
+    if indexer is not None and db.count_files() == 0:
+        folders = indexer.indexed_folders
+        if folders and not any(
+            j["type"] == "index_folder" and j["status"] in ("pending", "running")
+            for j in queue.db.list_jobs(200)
+        ):
+            print(f"[jobs] Index empty but {len(folders)} folder(s) registered; enqueuing re-index")
+            for folder in folders:
+                queue.enqueue("index_folder", {"folder_path": folder})
 
     watcher = FolderWatcher(indexer, queue=queue)
     watcher.start()
@@ -226,6 +246,8 @@ async def index_folder(request: IndexRequest):
     payload = {"folder_path": str(folder)}
     if request.ocr is not None:
         payload["ocr"] = request.ocr
+    if queue.db.has_pending_job("index_folder", "folder_path", str(folder)):
+        return {"status": "already_queued", "job_id": None}
     job_id = queue.enqueue("index_folder", payload)
     if watcher and settings_mod.load_all(db).get("auto_watch", True):
         watcher.add_watch(str(folder))
@@ -282,7 +304,7 @@ async def get_thumb(path: str):
 
 @app.get("/status", dependencies=[Depends(require_token)])
 async def get_status():
-    hw = hardware.detect()
+    hw = await asyncio.to_thread(hardware.detect)
     saved = settings_mod.load_all(db)
     resolved = hardware.resolve_device(saved.get("device", "auto"), hw)
     return {
@@ -358,6 +380,7 @@ async def resume_job(job_id: int):
     if not queue.db.resume_job(job_id):
         raise HTTPException(status_code=409, detail="Job is not paused")
     queue._wake.set()
+    queue._resume.set()
     return {"status": "resumed", "job_id": job_id}
 
 
@@ -384,8 +407,11 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = 100,
                           folder_paths: Optional[List[str]] = None):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
+    MAX_UPLOAD = 25 * 1024 * 1024
     try:
-        content = await file.read()
+        content = await file.read(MAX_UPLOAD + 1)
+        if len(content) > MAX_UPLOAD:
+            raise HTTPException(status_code=413, detail="Image too large (max 25 MB)")
         image = Image.open(io.BytesIO(content)).convert("RGB")
         return await asyncio.to_thread(indexer.search_by_image, image, top_k, folder_paths)
     except Exception as e:
@@ -413,7 +439,24 @@ async def list_files(folder: Optional[str] = None, tag: Optional[str] = None,
                      month: Optional[str] = None, limit: int = 200, offset: int = 0,
                      cluster: Optional[str] = None, kind: Optional[str] = None):
     limit = max(1, min(limit, 1000))
+    if cluster is not None:
+        try:
+            lat_s, lon_s = cluster.split(",")
+            float(lat_s); float(lon_s)
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=400, detail="Invalid cluster parameter")
     return await asyncio.to_thread(indexer.browse, folder, tag, month, limit, offset, cluster, kind)
+
+
+@app.get("/api/file", dependencies=[Depends(require_token)])
+async def get_file(path: str):
+    """Full row for one file, including OCR text (list/search payloads omit it)."""
+    row = db.get_file_by_path(_norm_path(path))
+    if row is None:
+        raise HTTPException(status_code=404, detail="File not indexed")
+    d = dict(row)
+    d["image_path"] = d.pop("path")
+    return d
 
 
 @app.get("/api/render", dependencies=[Depends(require_token)])
@@ -426,18 +469,23 @@ async def render_page(path: str, page: int = 1, width: int = 1200):
     width = max(200, min(width, 2400))
     cache = DATA_DIR / "thumbs" / f"{row['hash']}_p{page}_{width}.jpg"
     if not cache.exists():
-        import pypdfium2 as pdfium
-        doc = pdfium.PdfDocument(_norm_path(path))
         try:
-            p = doc[page - 1]
-            w, _h = p.get_size()
-            zoom = width / max(w, 1)
-            img = p.render(scale=zoom).to_pil().convert("RGB")
-            tmp = cache.with_name(f".{cache.name}.tmp")
-            img.save(tmp, format="JPEG", quality=85)
-            tmp.replace(cache)
-        finally:
-            doc.close()
+            import pypdfium2 as pdfium
+            doc = pdfium.PdfDocument(_norm_path(path))
+            try:
+                p = doc[page - 1]
+                w, _h = p.get_size()
+                zoom = width / max(w, 1)
+                img = p.render(scale=zoom).to_pil().convert("RGB")
+                tmp = cache.with_name(f".{cache.name}.tmp")
+                img.save(tmp, format="JPEG", quality=85)
+                tmp.replace(cache)
+            finally:
+                doc.close()
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail="Source file no longer exists")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Could not render page: {e}")
     return FileResponse(cache, media_type="image/jpeg",
                         headers={"Cache-Control": "public, max-age=3600"})
 
@@ -475,6 +523,9 @@ async def get_settings():
 
 @app.put("/api/settings", dependencies=[Depends(require_token)])
 async def put_settings(request: SettingsPatch):
+    if "model" in request.settings or "device" in request.settings:
+        raise HTTPException(status_code=400,
+                            detail="Use POST /api/model to switch model or device (it re-indexes queued)")
     try:
         merged = settings_mod.save(db, request.settings)
     except ValueError as e:
@@ -502,10 +553,13 @@ async def get_storage():
                     pass
         return total
 
-    thumbs = DATA_DIR / "thumbs"
-    db_bytes = sum((DATA_DIR / n).stat().st_size for n in ("sightline.db", "sightline.db-wal", "sightline.db-shm") if (DATA_DIR / n).exists())
-    faiss_bytes = (DATA_DIR / "faiss.index").stat().st_size if (DATA_DIR / "faiss.index").exists() else 0
-    thumbs_bytes = dir_size(thumbs) if thumbs.exists() else 0
+    def collect():
+        thumbs = DATA_DIR / "thumbs"
+        db_bytes = sum((DATA_DIR / n).stat().st_size for n in ("sightline.db", "sightline.db-wal", "sightline.db-shm") if (DATA_DIR / n).exists())
+        faiss_bytes = (DATA_DIR / "faiss.index").stat().st_size if (DATA_DIR / "faiss.index").exists() else 0
+        thumbs_bytes = dir_size(thumbs) if thumbs.exists() else 0
+        return db_bytes, faiss_bytes, thumbs_bytes
+    db_bytes, faiss_bytes, thumbs_bytes = await asyncio.to_thread(collect)
     return {
         "data_dir": str(DATA_DIR),
         "db_bytes": db_bytes,
@@ -541,18 +595,24 @@ async def compact_index():
 async def trash_files(request: TrashRequest):
     """Move files to the OS recycle bin (fallback: delete)."""
     removed, failed = [], []
+    rows = []
     for p in request.paths:
         path = Path(_norm_path(p))
         try:
             _recycle_or_delete(path)
             row = db.get_file_by_path(str(path))
             if row is not None:
-                indexer.remove_vector_ids([row["id"]])
-                db.delete_file_ids([row["id"]])
+                rows.append(row)
             removed.append(str(path))
         except Exception as e:
             failed.append({"path": str(path), "error": str(e)})
-    indexer._save_index()
+    if rows:
+        with indexer.lock:
+            ids = [r["id"] for r in rows]
+            indexer.remove_vector_ids(ids)
+            db.delete_file_ids(ids)
+            indexer._cleanup_thumbs([r["hash"] for r in rows])
+            indexer._save_index()
     return {"trashed": removed, "failed": failed}
 
 

@@ -111,12 +111,24 @@ input, select { font: inherit; color: inherit; }
 
 .topbar {
   grid-area: header;
-  display: flex;
+  /* 3-column grid keeps the search bar truly centered at any width:
+     flexible empty left column balances the right-side controls */
+  display: grid;
+  grid-template-columns: 1fr minmax(260px, 620px) 1fr;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
   padding: 0 16px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
+  min-width: 0;
+}
+.topbar .search-wrap { grid-column: 2; max-width: none; margin: 0; }
+.topbar-end {
+  grid-column: 3;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -266,7 +278,7 @@ input, select { font: inherit; color: inherit; }
 /* ---------------------------------------------------------------- topbar */
 
 
-.search-wrap { flex: 1; max-width: 640px; margin: 0 auto; min-width: 0; }
+.search-wrap { min-width: 0; }
 
 .search-form { position: relative; display: flex; align-items: center; }
 .search-input {
@@ -307,7 +319,7 @@ input, select { font: inherit; color: inherit; }
 }
 .search-form.has-clear .search-kbd { display: none; }
 
-.topbar-right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.topbar-right { display: flex; align-items: center; gap: 12px; }
 
 .switch {
   display: inline-flex;
@@ -347,6 +359,7 @@ input, select { font: inherit; color: inherit; }
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  white-space: nowrap;
   padding: 7px 14px;
   border-radius: var(--radius-sm);
   font-weight: 600;
@@ -692,7 +705,9 @@ input, select { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- misc */
 
-.folder-add-row { display: flex; gap: 6px; padding: 4px 8px 8px; }
+.folder-add-row { display: flex; gap: 6px; padding: 4px 8px 8px; flex-wrap: wrap; }
+.folder-add-row .btn { flex: none; }
+.folder-add-row .ocr-toggle { flex: none; align-self: center; }
 .folder-add-row input {
   flex: 1;
   min-width: 0;
@@ -866,6 +881,7 @@ input, select { font: inherit; color: inherit; }
   transition: fill-opacity var(--dur) ease;
 }
 .loc-dot:hover { fill-opacity: 0.8; }
+.loc-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .loc-dot.active { fill-opacity: 0.95; stroke-width: 2; }
 .loc-list {
   border: 1px solid var(--border);
@@ -998,7 +1014,10 @@ input, select { font: inherit; color: inherit; }
 @media (max-width: 720px) {
   :root { --sidebar-w: 208px; }
   .topbar { gap: 8px; padding: 0 10px; }
-  .topbar .search-wrap { margin: 0; }
+  /* narrow: fall back to a single wrapping row, search full-width */
+  .topbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px; }
+  .topbar .search-wrap { flex: 1 1 100%; order: -1; }
+  .topbar-end { margin-left: auto; }
   .topbar-right { gap: 8px; }
   .topbar .switch { white-space: nowrap; font-size: 12px; }
   .search-kbd { display: none; }
@@ -1277,3 +1296,125 @@ input, select { font: inherit; color: inherit; }
 
 :root[data-theme='light'] .model-option.selected { background: rgba(154, 107, 0, 0.08); }
 :root[data-theme='light'] .switch-confirm { background: rgba(154, 107, 0, 0.08); }
+
+/* ------------------------------------------- settings two-pane layout + nav */
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 18px;
+  align-items: start;
+}
+.settings-nav {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 6px;
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.settings-nav-item:hover { background: var(--bg-hover); color: var(--text); }
+.settings-nav-item[aria-current='page'] {
+  background: var(--bg-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+.settings-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.settings-content { min-width: 0; }
+
+@media (max-width: 760px) {
+  .settings-layout { grid-template-columns: 1fr; }
+  .settings-nav { position: static; flex-direction: row; flex-wrap: wrap; }
+}
+
+/* ---------------------------------------------------------- custom select */
+
+.select { position: relative; min-width: 170px; }
+.select-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 5px 9px;
+  font-size: 13px;
+  font-family: var(--font-ui);
+  color: var(--text);
+  cursor: pointer;
+}
+.select-btn:hover { border-color: var(--text-3); }
+.select-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.select-btn:disabled { opacity: 0.55; cursor: default; }
+.select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-chevron { flex: none; color: var(--text-3); transition: transform var(--dur) ease; }
+.select-chevron.open { transform: rotate(180deg); }
+.select-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 50;
+  min-width: 100%;
+  max-height: 264px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.select-option.highlight { background: var(--bg-hover); }
+.select-option.selected { font-weight: 600; }
+.select-option.selected.highlight { background: var(--bg-active); }
+.select-check { flex: none; color: var(--accent); }
+:root[data-theme='light'] .select-list { box-shadow: var(--shadow-lg); }
+
+/* filter popover labels (custom Select replaces the raw <select>) */
+.filter-field .filter-label { font-size: 11.5px; color: var(--text-3); font-weight: 600; }
+.filter-field .select { min-width: 0; width: 100%; }
+.filter-field .select-list { left: 0; right: auto; }
+
+/* ------------------------------------------------- lightbox load failure */
+
+.lightbox-load-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-2);
+  font-size: 13.5px;
+}

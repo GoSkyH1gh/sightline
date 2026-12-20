@@ -80,7 +80,7 @@ class CLIPModel(EmbeddingModel):
         embeddings = self.model.encode(
             images,
             batch_size=128,
-            show_progress_bar=True,
+            show_progress_bar=False,
             convert_to_numpy=True,
         )
         return embeddings

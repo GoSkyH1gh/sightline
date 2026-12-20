@@ -1,7 +1,9 @@
 """Folder watcher. File-system events enqueue indexing jobs on the persistent
-queue (coalesced per folder) instead of indexing inline on the watcher thread,
-so the API stays responsive and bursts of changes don't stack up."""
+queue (trailing-edge coalesced per watched root) instead of indexing inline on
+the watcher thread, so the API stays responsive and bursts of changes don't
+stack up -- and files created inside the debounce window are never missed."""
 
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -11,10 +13,11 @@ from watchdog.events import FileSystemEventHandler
 
 
 class FolderWatchHandler(FileSystemEventHandler):
+    """Forwards every supported event immediately; debounce lives in the watcher."""
+
     def __init__(self, on_change: Callable[[Path], None], supported_formats: set):
         self.on_change = on_change
         self.supported_formats = supported_formats
-        self.last_triggered: dict[str, float] = {}
 
     def on_modified(self, event):
         if not event.is_directory:
@@ -35,21 +38,20 @@ class FolderWatchHandler(FileSystemEventHandler):
 
     def _handle_event(self, path_str: str):
         path = Path(path_str)
-        if path.suffix.lower() not in self.supported_formats:
-            return
-        folder = path.parent
-        now = time.time()
-        if now - self.last_triggered.get(str(folder), 0) > 2:
-            self.last_triggered[str(folder)] = now
-            self.on_change(folder)
+        if path.suffix.lower() in self.supported_formats:
+            self.on_change(path.parent)
 
 
 class FolderWatcher:
+    DEBOUNCE_SECONDS = 2.0
+
     def __init__(self, indexer, queue=None):
         self.indexer = indexer
         self.queue = queue
         self.observer = Observer()
         self.watches: dict[str, object] = {}
+        self._timers: dict[str, threading.Timer] = {}
+        self._debounce_lock = threading.Lock()
 
     def start(self):
         self.observer.start()
@@ -57,6 +59,10 @@ class FolderWatcher:
             self.add_watch(folder)
 
     def stop(self):
+        with self._debounce_lock:
+            for t in self._timers.values():
+                t.cancel()
+            self._timers.clear()
         self.observer.stop()
         self.observer.join()
 
@@ -104,11 +110,28 @@ class FolderWatcher:
             if root == p or p in root.parents:
                 root = p
                 break
-        folder_str = str(root)
+        self._schedule(str(root))
+
+    def _schedule(self, folder_str: str):
+        """Trailing-edge debounce per root: every event re-arms the timer, so a
+        sync touching thousands of files enqueues exactly one job 2 s after the
+        last event -- never dropping events that arrive inside the window."""
+        with self._debounce_lock:
+            old = self._timers.pop(folder_str, None)
+            if old is not None:
+                old.cancel()
+            t = threading.Timer(self.DEBOUNCE_SECONDS, self._flush, args=(folder_str,))
+            t.daemon = True
+            self._timers[folder_str] = t
+            t.start()
+
+    def _flush(self, folder_str: str):
+        with self._debounce_lock:
+            self._timers.pop(folder_str, None)
         if self.queue is None:
             print(f"[watcher] Change in {folder_str} (no queue attached, skipping)")
             return
         if self.queue.db.has_pending_job("index_folder", "folder_path", folder_str):
-            return  # coalesce bursts
+            return  # a job is already queued/running for this root
         print(f"[watcher] Change detected in {folder_str}, enqueueing re-index")
         self.queue.enqueue("index_folder", {"folder_path": folder_str})

@@ -19,8 +19,7 @@ const NAV_FOOT = [
  */
 export default function Sidebar({
   view, onNavigate, numImages, numFolders,
-  folders, onAddFolder, onRemoveFolder, folderInput, setFolderInput, ocrOnIndex, setOcrOnIndex,
-  tags, activeTag, onTagClick,
+  folders, onAddFolder, onAddClick, onRemoveFolder, folderInput, setFolderInput, folderInputRef, ocrOnIndex, setOcrOnIndex,
   activeJobs,
   activeFolder, onFolderClick,
 }) {
@@ -78,8 +77,8 @@ export default function Sidebar({
       <div className="side-section">
         <div className="side-label">
           Folders
-          <button type="button" onClick={onAddFolder} title="Add a folder to index">
-            <FolderPlus size={13} /> Add
+          <button type="button" onClick={onAddClick} title="Add a folder to index">
+            <FolderPlus size={13} /> Add folder
           </button>
         </div>
         {folders.length === 0 && (
@@ -119,46 +118,27 @@ export default function Sidebar({
           }}
         >
           <input
+            ref={folderInputRef}
             type="text"
             value={folderInput}
             onChange={(e) => setFolderInput(e.target.value)}
-            placeholder="…or paste a path"
+            placeholder="Paste a folder path"
             aria-label="Folder path"
           />
-          <button type="submit" className="btn btn-sm">Index</button>
+          <button type="submit" className="btn btn-sm">Index folder</button>
           <label
             className="ocr-toggle"
-            title="Extract text inside images (OCR). Slower on big folders — turn off if you only need visual search."
+            title="Extract text inside images (OCR). Slower on big folders; turn off if you only need visual search."
           >
             <input
               type="checkbox"
               checked={ocrOnIndex}
               onChange={(e) => setOcrOnIndex(e.target.checked)}
             />
-            OCR
+            Text (OCR)
           </label>
         </form>
       </div>
-
-      {tags.length > 0 && (
-        <div className="side-section">
-          <div className="side-label">Tags</div>
-          <div className="tag-cloud">
-            {tags.slice(0, 14).map((t) => (
-              <button
-                key={t.name}
-                type="button"
-                className="tag-chip"
-                aria-pressed={activeTag === t.name}
-                onClick={() => onTagClick(activeTag === t.name ? null : t.name)}
-                title={`${t.count} images`}
-              >
-                {t.name}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       <div className="side-foot">
         <div className="status-line">

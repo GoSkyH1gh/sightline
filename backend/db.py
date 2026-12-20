@@ -6,8 +6,10 @@ OCR text is mirrored into an FTS5 virtual table for full-text search.
 """
 
 import json
+import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -30,7 +32,7 @@ CREATE TABLE IF NOT EXISTS folders (
 );
 
 CREATE TABLE IF NOT EXISTS files (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     path TEXT UNIQUE NOT NULL,
     folder TEXT NOT NULL,
     hash TEXT NOT NULL,
@@ -101,6 +103,22 @@ FILE_COLUMNS = (
     "id, path, folder, hash, mtime, size_bytes, width, height, date_taken, "
     "camera_model, gps_lat, gps_lon, ocr_text, thumb, indexed_at, kind, pages"
 )
+# list/search payloads never need the (up to 200 KB) OCR text; the document
+# viewer fetches it separately via /api/file
+FILE_COLUMNS_LITE = (
+    "id, path, folder, hash, mtime, size_bytes, width, height, date_taken, "
+    "camera_model, gps_lat, gps_lon, thumb, indexed_at, kind, pages"
+)
+
+
+def escape_like(s: str) -> str:
+    """Escape LIKE wildcards so folder names containing % or _ don't over-match."""
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def path_prefix_pattern(folder: str) -> str:
+    """LIKE pattern matching everything under a folder, separator-safe on Windows."""
+    return escape_like(str(folder).rstrip("\\/")) + os.sep.replace("\\", "\\\\") + "%"
 
 
 class Database:
@@ -132,16 +150,30 @@ class Database:
         with self.lock:
             self.conn.close()
 
-    def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+    def execute(self, sql: str, params: tuple = (), commit: bool = True) -> sqlite3.Cursor:
         with self.lock:
             cur = self.conn.execute(sql, params)
-            self.conn.commit()
+            if commit:
+                self.conn.commit()
             return cur
 
-    def executemany(self, sql: str, rows) -> None:
+    def executemany(self, sql: str, rows, commit: bool = True) -> None:
         with self.lock:
             self.conn.executemany(sql, rows)
-            self.conn.commit()
+            if commit:
+                self.conn.commit()
+
+    @contextmanager
+    def transaction(self):
+        """Group many writes into one fsync'd commit (batch indexing hot path)."""
+        with self.lock:
+            self.conn.execute("BEGIN")
+            try:
+                yield self.conn
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
 
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         with self.lock:
@@ -162,11 +194,12 @@ class Database:
         except (ValueError, TypeError):
             return row["value"]
 
-    def set_setting(self, key: str, value: Any) -> None:
+    def set_setting(self, key: str, value: Any, commit: bool = True) -> None:
         self.execute(
             "INSERT INTO settings(key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, json.dumps(value)),
+            commit=commit,
         )
 
     # --- folders ----------------------------------------------------------
@@ -185,30 +218,38 @@ class Database:
 
     # --- files ------------------------------------------------------------
 
-    def insert_file(self, row: dict) -> int:
+    def insert_file(self, row: dict, commit: bool = True) -> int:
         cur = self.execute(
             "INSERT INTO files(path, folder, hash, mtime, size_bytes, width, height, "
             "date_taken, camera_model, gps_lat, gps_lon, ocr_text, thumb, indexed_at, kind, pages) "
             "VALUES (:path, :folder, :hash, :mtime, :size_bytes, :width, :height, "
             ":date_taken, :camera_model, :gps_lat, :gps_lon, :ocr_text, :thumb, :indexed_at, :kind, :pages)",
             {**row, "kind": row.get("kind", "image"), "pages": row.get("pages", 1)},
+            commit=commit,
         )
         return int(cur.lastrowid)
 
-    def update_file(self, file_id: int, row: dict) -> None:
+    def update_file(self, file_id: int, row: dict, commit: bool = True) -> None:
         cols = ", ".join(f"{k} = :{k}" for k in row)
-        self.execute(f"UPDATE files SET {cols} WHERE id = :id", {**row, "id": file_id})
+        self.execute(f"UPDATE files SET {cols} WHERE id = :id", {**row, "id": file_id}, commit=commit)
 
     def delete_files_under(self, folder: str) -> int:
-        cur = self.execute("DELETE FROM files WHERE folder = ? OR path LIKE ?", (folder, folder.rstrip("\\/") + "/" + "%"))
+        cur = self.execute(
+            "DELETE FROM files WHERE folder = ? OR path LIKE ? ESCAPE '\\'",
+            (folder, path_prefix_pattern(folder)),
+        )
         return cur.rowcount
 
     def delete_file_ids(self, ids: list[int]) -> int:
         if not ids:
             return 0
-        marks = ",".join("?" for _ in ids)
-        cur = self.execute(f"DELETE FROM files WHERE id IN ({marks})", tuple(ids))
-        return cur.rowcount
+        removed = 0
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" for _ in chunk)
+            cur = self.execute(f"DELETE FROM files WHERE id IN ({marks})", tuple(chunk))
+            removed += cur.rowcount
+        return removed
 
     def get_file(self, file_id: int) -> Optional[sqlite3.Row]:
         return self.query_one(f"SELECT {FILE_COLUMNS} FROM files WHERE id = ?", (file_id,))
@@ -216,12 +257,16 @@ class Database:
     def get_file_by_path(self, path: str) -> Optional[sqlite3.Row]:
         return self.query_one(f"SELECT {FILE_COLUMNS} FROM files WHERE path = ?", (str(path),))
 
-    def files_by_ids(self, ids: list[int]) -> dict[int, sqlite3.Row]:
+    def files_by_ids(self, ids: list[int], columns: str = FILE_COLUMNS) -> dict[int, sqlite3.Row]:
         if not ids:
             return {}
-        marks = ",".join("?" for _ in ids)
-        rows = self.query(f"SELECT {FILE_COLUMNS} FROM files WHERE id IN ({marks})", tuple(ids))
-        return {r["id"]: r for r in rows}
+        out: dict[int, sqlite3.Row] = {}
+        for start in range(0, len(ids), 500):  # SQLite caps bound variables (~999)
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows = self.query(f"SELECT {columns} FROM files WHERE id IN ({marks})", tuple(chunk))
+            out.update({r["id"]: r for r in rows})
+        return out
 
     def find_by_hash(self, file_hash: str) -> Optional[sqlite3.Row]:
         return self.query_one(f"SELECT {FILE_COLUMNS} FROM files WHERE hash = ? LIMIT 1", (file_hash,))
@@ -231,11 +276,12 @@ class Database:
 
     def list_files(self, folder: Optional[str] = None, tag: Optional[str] = None,
                    month: Optional[str] = None, limit: int = 200, offset: int = 0,
-                   cluster: Optional[str] = None, kind: Optional[str] = None) -> tuple[list[sqlite3.Row], int]:
+                   cluster: Optional[str] = None, kind: Optional[str] = None,
+                   include_ocr: bool = False) -> tuple[list[sqlite3.Row], int]:
         where, params = "1=1", []
         if folder:
-            where += " AND folder = ?"
-            params.append(folder)
+            where += " AND (folder = ? OR path LIKE ? ESCAPE '\\')"
+            params += [folder, path_prefix_pattern(folder)]
         if tag:
             where += " AND id IN (SELECT file_id FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE t.name = ?)"
             params.append(tag)
@@ -243,19 +289,17 @@ class Database:
             where += " AND substr(COALESCE(date_taken, indexed_at), 1, 7) = ?"
             params.append(month)
         if cluster:
-            try:
-                lat_s, lon_s = cluster.split(",")
-                where += " AND round(gps_lat, 3) = ? AND round(gps_lon, 3) = ?"
-                params += [float(lat_s), float(lon_s)]
-            except (ValueError, AttributeError):
-                pass
+            lat_s, lon_s = cluster.split(",")
+            where += " AND round(gps_lat, 3) = ? AND round(gps_lon, 3) = ?"
+            params += [float(lat_s), float(lon_s)]
         if kind == "image":
             where += " AND kind = 'image'"
         elif kind == "doc":
             where += " AND kind <> 'image'"
+        cols = FILE_COLUMNS if include_ocr else FILE_COLUMNS_LITE
         total = int(self.query_one(f"SELECT COUNT(*) AS c FROM files WHERE {where}", tuple(params))["c"])
         rows = self.query(
-            f"SELECT {FILE_COLUMNS} FROM files WHERE {where} "
+            f"SELECT {cols} FROM files WHERE {where} "
             "ORDER BY COALESCE(date_taken, indexed_at) DESC LIMIT ? OFFSET ?",
             tuple(params) + (limit, offset),
         )
@@ -286,14 +330,14 @@ class Database:
 
     # --- tags ---------------------------------------------------------------
 
-    def add_tags(self, file_id: int, tags: list[tuple[str, float]]) -> None:
+    def add_tags(self, file_id: int, tags: list[tuple[str, float]], commit: bool = True) -> None:
         rows = []
         for name, score in tags:
-            self.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,))
+            self.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,), commit=commit)
             tag_id = self.query_one("SELECT id FROM tags WHERE name = ?", (name,))["id"]
             rows.append((file_id, tag_id, score))
         self.executemany(
-            "INSERT OR REPLACE INTO file_tags(file_id, tag_id, score) VALUES (?, ?, ?)", rows
+            "INSERT OR REPLACE INTO file_tags(file_id, tag_id, score) VALUES (?, ?, ?)", rows, commit=commit
         )
 
     def clear_tags(self, file_id: int) -> None:
@@ -332,7 +376,7 @@ class Database:
         groups = []
         for r in rows:
             files = self.query(
-                f"SELECT {FILE_COLUMNS} FROM files WHERE hash = ? ORDER BY path", (r["hash"],)
+                f"SELECT {FILE_COLUMNS_LITE} FROM files WHERE hash = ? ORDER BY path", (r["hash"],)
             )
             groups.append({"kind": "exact", "hash": r["hash"], "count": r["c"], "files": [dict(f) for f in files]})
         return groups
@@ -449,5 +493,10 @@ class Database:
         cur = self.execute(
             "UPDATE jobs SET status = 'pending', phase = 'queued', updated_at = ? WHERE status = 'running'",
             (utcnow(),),
+        )
+        # finished history is only useful for a while; prune so the table doesn't grow forever
+        self.execute(
+            "DELETE FROM jobs WHERE status IN ('done', 'failed', 'cancelled') "
+            "AND updated_at < datetime('now', '-7 days')"
         )
         return cur.rowcount

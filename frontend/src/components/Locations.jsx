@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { MapPin } from 'lucide-react'
 
@@ -13,10 +13,13 @@ import { getLocations, listFiles, thumbUrl } from '../api'
 export default function Locations({ onOpen, onSimilar, onReveal }) {
   const [clusters, setClusters] = useState(null)
   const [error, setError] = useState(null)
+  const [reload, setReload] = useState(0)
   const [selected, setSelected] = useState(null) // cluster key
   const [files, setFiles] = useState(null)
   const [filesLoading, setFilesLoading] = useState(false)
+  const [filesError, setFilesError] = useState(null)
   const [thumbs, setThumbs] = useState({}) // sample path -> object URL
+  const selectAbortRef = useRef(null)
 
   useEffect(() => {
     const ac = new AbortController()
@@ -24,7 +27,7 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
       .then((c) => { setClusters(c); setError(null) })
       .catch((e) => { if (e.name !== 'AbortError') setError(e) })
     return () => ac.abort()
-  }, [])
+  }, [reload])
 
   // load sample thumbnails for the cluster list
   useEffect(() => {
@@ -39,16 +42,20 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
   }, [clusters])
 
   const select = async (cluster) => {
+    selectAbortRef.current?.abort()
+    const ac = new AbortController()
+    selectAbortRef.current = ac
     setSelected(cluster.key)
     setFiles(null)
+    setFilesError(null)
     setFilesLoading(true)
     try {
-      const r = await listFiles({ cluster: cluster.key, limit: 400 })
+      const r = await listFiles({ cluster: cluster.key, limit: 400, signal: ac.signal })
       setFiles(r.files)
     } catch (e) {
-      setError(e)
+      if (e.name !== 'AbortError') setFilesError(e)
     } finally {
-      setFilesLoading(false)
+      if (!ac.signal.aborted) setFilesLoading(false)
     }
   }
 
@@ -73,7 +80,7 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
   }
 
   if (error && !clusters) {
-    return <ErrorBanner error={error} onRetry={() => { setError(null); setClusters(null) }} />
+    return <ErrorBanner error={error} onRetry={() => { setError(null); setClusters(null); setReload((x) => x + 1) }} />
   }
 
   if (!clusters) {
@@ -120,7 +127,11 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
                   cy={y}
                   r={active ? r + 3 : r}
                   className={`loc-dot ${active ? 'active' : ''}`}
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`${c.c} photos near ${Number(c.mean_lat).toFixed(4)}, ${Number(c.mean_lon).toFixed(4)}`}
                   onClick={() => select(c)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(c) } }}
                 >
                   <title>{c.c} photos near {Number(c.mean_lat).toFixed(4)}, {Number(c.mean_lon).toFixed(4)}</title>
                 </circle>
@@ -140,7 +151,7 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
             >
               <span className="loc-thumb">
                 {c.sample_path && thumbs[c.sample_path]
-                  ? <img src={thumbs[c.sample_path]} alt="" loading="lazy" />
+                  ? <img src={thumbs[c.sample_path]} alt="" loading="lazy" draggable={false} />
                   : <MapPin size={16} />}
               </span>
               <span className="loc-info">
@@ -158,11 +169,12 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
             <h2 className="gallery-title">
               {Number(selectedCluster.mean_lat).toFixed(4)}, {Number(selectedCluster.mean_lon).toFixed(4)}
             </h2>
-            <span className="gallery-sub">{files ? `${files.length} shown` : 'loading\u2026'}</span>
-            <button type="button" className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => { setSelected(null); setFiles(null) }}>
-              Clear place
+            <span className="gallery-sub">{files ? `${files.length} shown` : filesError ? '' : 'Loading\u2026'}</span>
+            <button type="button" className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => { setSelected(null); setFiles(null); setFilesError(null) }}>
+              Clear selection
             </button>
           </div>
+          {filesError && <ErrorBanner error={filesError} onRetry={() => selectedCluster && select(selectedCluster)} onDismiss={() => setFilesError(null)} />}
           {filesLoading && <Gallery items={[]} loading skeletonCount={12} />}
           {files && files.length === 0 && !filesLoading && (
             <EmptyState icon={<MapPin size={26} />} title="No photos at this place">

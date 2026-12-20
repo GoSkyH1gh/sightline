@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { X, ChevronLeft, ChevronRight, FolderOpen, FileText } from 'lucide-react'
 
-import { renderUrl, thumbUrl } from '../api'
+import { getFile, renderUrl, thumbUrl } from '../api'
 
 /**
  * Document viewer modal for PDFs and text documents. PDFs show rendered pages
@@ -15,8 +15,18 @@ export default function DocumentView({ item, onClose, onReveal }) {
   const [page, setPage] = useState(1)
   const [src, setSrc] = useState(null)
   const [loadedFor, setLoadedFor] = useState(null)
+  const [loadErrorFor, setLoadErrorFor] = useState(null)
   const closeRef = useRef(null)
   const backdropRef = useRef(null)
+
+  // remember the trigger so focus can be returned to it on close
+  const triggerRef = useRef(null)
+  useEffect(() => {
+    triggerRef.current = document.activeElement
+    return () => {
+      if (triggerRef.current && document.contains(triggerRef.current)) triggerRef.current.focus()
+    }
+  }, [])
 
   useEffect(() => {
     closeRef.current?.focus()
@@ -26,9 +36,11 @@ export default function DocumentView({ item, onClose, onReveal }) {
     const load = isPdf ? renderUrl(item.image_path, page, 1400) : thumbUrl(item.image_path)
     load
       .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(key) } })
-      .catch(() => { if (!cancelled) setLoadedFor(key) })
+      .catch(() => { if (!cancelled) { setLoadErrorFor(key); setLoadedFor(key) } })
     return () => { cancelled = true }
   }, [item, page, isPdf, loadedFor])
+
+  const loadError = loadErrorFor === `${item.image_path}|${page}`
 
   useEffect(() => {
     const onKey = (e) => {
@@ -53,7 +65,18 @@ export default function DocumentView({ item, onClose, onReveal }) {
   }, [page, pages, isPdf, onClose])
 
   const ext = (item.image_path.split('.').pop() || '').toLowerCase()
-  const text = (item.ocr_text || '').trim()
+  // list/search payloads omit OCR text (they can be huge), so fetch the full
+  // row on demand when the item didn't carry it
+  const [fullText, setFullText] = useState(item.ocr_text ?? null)
+  useEffect(() => {
+    if (fullText !== null) return // already have the text
+    let cancelled = false
+    getFile(item.image_path)
+      .then((f) => { if (!cancelled) setFullText(f.ocr_text || '') })
+      .catch(() => { if (!cancelled) setFullText('') })
+    return () => { cancelled = true }
+  }, [item.image_path, fullText])
+  const text = (fullText || '').trim()
 
   return (
     <div
@@ -79,8 +102,17 @@ export default function DocumentView({ item, onClose, onReveal }) {
       <div className="doc-body" onClick={(e) => e.stopPropagation()}>
         <div className="lightbox-stage doc-stage">
           {loadedFor === `${item.image_path}|${page}` && src
-            ? <img src={src} alt={`${item.image_path} page ${page}`} />
-            : <div className="spinner" aria-label="Loading page" />}
+            ? <img src={src} alt={`${item.image_path} page ${page}`} draggable={false} />
+            : loadError
+              ? (
+                <div className="lightbox-load-error" role="alert">
+                  <p>Couldn't render this page.</p>
+                  <button type="button" className="btn btn-sm" onClick={() => { setLoadErrorFor(null); setLoadedFor(null); setSrc(null) }}>
+                    Try again
+                  </button>
+                </div>
+              )
+              : <div className="spinner" aria-label="Loading page" />}
           {isPdf && page > 1 && (
             <button type="button" className="lightbox-nav prev" aria-label="Previous page"
               onClick={() => setPage((p) => Math.max(1, p - 1))}>
@@ -99,7 +131,7 @@ export default function DocumentView({ item, onClose, onReveal }) {
           <div className="doc-text-head">
             <FileText size={14} />
             <span>{isPdf ? `Extracted text (${pages} page${pages === 1 ? '' : 's'})` : 'File contents'}</span>
-            {isPdf && <span className="doc-page">page {page} of {pages}</span>}
+            {isPdf && <span className="doc-page">Page {page} of {pages}</span>}
           </div>
           <div className="doc-text">
             {text ? text : <span className="doc-text-empty">No text could be extracted from this file.</span>}
@@ -109,7 +141,7 @@ export default function DocumentView({ item, onClose, onReveal }) {
 
       <div className="lightbox-meta">
         {isPdf ? `Page ${page} of ${pages}` : ext || 'document'}
-        {item.date_taken && ` · ${new Date(item.date_taken).toLocaleString()}`}
+        {item.date_taken && `, ${new Date(item.date_taken).toLocaleString()}`}
       </div>
     </div>
   )

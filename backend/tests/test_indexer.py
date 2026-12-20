@@ -419,3 +419,43 @@ def test_modify_file_in_place_reindexes(db, indexer, queue, photo_folder):
     new_hash = db.query_one("SELECT hash FROM files WHERE path LIKE '%red1.jpg'")["hash"]
     assert new_hash != first_hash
     assert db.query_one("SELECT status FROM jobs ORDER BY id DESC LIMIT 1")["status"] == "done"
+
+
+def test_model_wipe_clears_tombstones_so_reused_ids_stay_searchable(indexer, photo_folder, db, data_dir, model):
+    """Regression: after a model wipe, new rows reuse ids 1..n; stale tombstones
+    must be cleared or every re-indexed file is invisible to search."""
+    indexer.index_folder(photo_folder)
+    ids = [r["id"] for r in db.query("SELECT id FROM files")]
+    indexer.remove_vector_ids(ids)  # tombstone everything
+    assert indexer.tombstones
+    # simulate a model change wipe
+    db.set_setting("model_name", "some-other-model")
+    from indexer import ImageIndexer
+    indexer2 = ImageIndexer(model, db, index_dir=str(data_dir), use_ocr=False)
+    assert indexer2.num_images() == 0
+    assert indexer2.tombstones == set()
+    assert db.query_one("SELECT COUNT(*) c FROM vector_tombstones")["c"] == 0
+    # re-index: reused ids must be searchable, not filtered as tombstoned
+    indexer2.index_folder(photo_folder)
+    results = indexer2.search("red", top_k=10)
+    assert len(results) == 4
+
+
+def test_enqueue_dedupes_identical_pending_jobs(db, queue):
+    queue.register("noop", lambda payload, q: None)
+    queue.start()
+    a = queue.enqueue("index_folder", {"folder_path": "x"})
+    b = queue.enqueue("index_folder", {"folder_path": "x"})
+    c = queue.enqueue("index_folder", {"folder_path": "y"})
+    assert a == b
+    assert c != a
+    active = db.query_one("SELECT COUNT(*) c FROM jobs WHERE type='index_folder' AND status IN ('pending','running')")["c"]
+    assert active == 2  # the worker may already have claimed one; either way no duplicates
+
+
+def test_reset_clears_tombstones_and_model_marker(indexer, photo_folder, db, model):
+    indexer.index_folder(photo_folder)
+    indexer.remove_vector_ids([r["id"] for r in db.query("SELECT id FROM files")])
+    indexer.reset_index()
+    assert indexer.tombstones == set()
+    assert db.get_setting("model_name") == model.model_name

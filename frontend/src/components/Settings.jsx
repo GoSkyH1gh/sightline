@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 
 import {
-  ChevronDown, Cpu, Database, FolderOpen, HardDrive, Info, Loader2, RotateCcw, Scale, Search,
-  Settings as SettingsIcon, Sparkles, Trash2, TriangleAlert,
+  ChevronDown, Cpu, Database, FolderOpen, HardDrive, Info, Loader2, Palette, RotateCcw, Scale, Search,
+  Sparkles, Trash2,
 } from 'lucide-react'
 
-import { EmptyState, ErrorBanner } from './States'
+import { ErrorBanner } from './States'
+import Select from './Select'
 
 import pkg from '../../package.json'
 import licenses from '../licenses.json'
@@ -29,7 +30,7 @@ function Row({ label, hint, children, danger }) {
   )
 }
 
-function Section({ icon, title, description, children }) {
+function SectionCard({ icon, title, description, children }) {
   const Icon = icon
   return (
     <section className="settings-section" aria-labelledby={`settings-${title}`}>
@@ -61,21 +62,32 @@ const fmtBytes = (n) => {
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
 }
 
+const SECTIONS = [
+  { id: 'model', icon: Cpu, label: 'Model & performance' },
+  { id: 'indexing', icon: Sparkles, label: 'Indexing' },
+  { id: 'search', icon: Search, label: 'Search' },
+  { id: 'appearance', icon: Palette, label: 'Appearance' },
+  { id: 'storage', icon: HardDrive, label: 'Storage & privacy' },
+  { id: 'about', icon: Info, label: 'About' },
+]
+
 /**
- * Settings view, grouped by concern: Indexing, Search, Appearance,
- * Storage & privacy, About. Backend settings save immediately (PUT
- * /api/settings); appearance is a local pref.
+ * Settings view: a category nav on the left, the selected category on the
+ * right (two-pane like native desktop settings). Backend settings save
+ * immediately (PUT /api/settings); appearance is a local pref.
  */
 export default function Settings({
-  settings, hardware, onSave, onSwitchModel, storage, onRefreshStorage, onReset, onCompact, onOpenDataDir,
+  settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, onRefreshStorage, onReset, onCompact, onOpenDataDir,
   theme, onThemeChange, status,
 }) {
+  const [section, setSection] = useState('model')
   const [busy, setBusy] = useState(null) // 'reset' | 'compact'
   const [armed, setArmed] = useState(false)
   const [batchInput, setBatchInput] = useState(String(settings?.batch_size ?? 200))
   const [threshold, setThreshold] = useState(settings?.near_dup_threshold ?? 0.97)
   const [pendingModel, setPendingModel] = useState(null) // { model, device } awaiting confirm
   const [switching, setSwitching] = useState(false)
+  const [storageDismissed, setStorageDismissed] = useState(false)
   const saveTimer = useRef(null)
 
   useEffect(() => { setBatchInput(String(settings?.batch_size ?? 200)) }, [settings?.batch_size])
@@ -87,29 +99,19 @@ export default function Settings({
     return (
       <div>
         <div className="gallery-head"><h1 className="gallery-title">Settings</h1></div>
-        <div className="loading-inline"><div className="spinner" /> Loading settings…</div>
+        {settingsError ? (
+          <ErrorBanner
+            error={{ message: `Couldn't load settings: ${settingsError.message}` }}
+            onRetry={onRetrySettings}
+          />
+        ) : (
+          <div className="loading-inline"><div className="spinner" /> Loading settings…</div>
+        )}
       </div>
     )
   }
 
   const save = (patch) => onSave(patch)
-
-  const modelOptions = hardware?.model_options?.length
-    ? hardware.model_options
-    : [{ id: settings.model, label: settings.model, size: '' }]
-  const pending = pendingModel ?? { model: settings.model, device: settings.device }
-  const modelDirty = pendingModel && (pending.model !== settings.model || pending.device !== settings.device)
-
-  const applyModelSwitch = async () => {
-    setSwitching(true)
-    try {
-      await onSwitchModel({ model: pending.model, device: pending.device })
-      setPendingModel(null)
-    } catch { /* App already toasted the error */ }
-    finally {
-      setSwitching(false)
-    }
-  }
 
   const saveBatch = () => {
     const n = Number(batchInput)
@@ -147,6 +149,26 @@ export default function Settings({
     }
   }
 
+  const modelOptions = hardware?.model_options?.length
+    ? hardware.model_options.map((o) => ({
+        value: o.id,
+        label: `${o.label}${o.size ? ` (${o.size})` : ''}${hardware?.recommended?.model === o.id ? ', recommended for this PC' : ''}`,
+      }))
+    : [{ value: settings.model, label: settings.model }]
+  const pending = pendingModel ?? { model: settings.model, device: settings.device }
+  const modelDirty = pendingModel && (pending.model !== settings.model || pending.device !== settings.device)
+
+  const applyModelSwitch = async () => {
+    setSwitching(true)
+    try {
+      await onSwitchModel({ model: pending.model, device: pending.device })
+      setPendingModel(null)
+    } catch { /* App already toasted the error */ }
+    finally {
+      setSwitching(false)
+    }
+  }
+
   return (
     <div className="settings-view">
       <div className="gallery-head">
@@ -154,281 +176,307 @@ export default function Settings({
         <span className="gallery-sub">everything is stored locally on this device</span>
       </div>
 
-      <Section
-        icon={Cpu}
-        title="Model & performance"
-        description="What powers search and where it runs. Switching the model rebuilds the index — every folder is re-indexed automatically."
-      >
-        <Row label="Running on" hint="Where embeddings are computed right now.">
-          <span className="setting-stat">{status?.device_label ?? '…'}</span>
-        </Row>
-        <Row
-          label="Model"
-          hint={hardware?.recommended?.reason ?? 'Larger models give sharper results but need more memory and time.'}
-        >
-          <select
-            className="setting-select"
-            value={pending.model}
-            aria-label="Embedding model"
-            onChange={(e) => setPendingModel({ ...pending, model: e.target.value })}
-          >
-            {modelOptions.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.label}{o.size ? ` (${o.size})` : ''}{hardware?.recommended?.model === o.id ? ' — recommended for this PC' : ''}
-              </option>
-            ))}
-          </select>
-        </Row>
-        <Row label="Device" hint="Automatic uses the GPU when one is available, otherwise the CPU.">
-          <select
-            className="setting-select"
-            value={pending.device}
-            aria-label="Device"
-            onChange={(e) => setPendingModel({ ...pending, device: e.target.value })}
-          >
-            <option value="auto">Automatic</option>
-            <option value="directml">GPU (DirectML)</option>
-            <option value="cpu">CPU only</option>
-          </select>
-        </Row>
-        {modelDirty && (
-          <div className="switch-confirm" role="alert">
-            <span>
-              Switching re-indexes all {storage ? `${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}` : 'folders'} with the new model.
-            </span>
-            <span className="switch-confirm-actions">
-              <button type="button" className="btn btn-primary btn-sm" disabled={switching} onClick={applyModelSwitch}>
-                {switching ? <Loader2 size={13} className="spin" /> : null}
-                {switching ? 'Queuing…' : 'Apply and re-index'}
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="Settings categories">
+          {SECTIONS.map((s) => {
+            const Icon = s.icon
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className="settings-nav-item"
+                aria-current={section === s.id ? 'page' : undefined}
+                onClick={() => setSection(s.id)}
+              >
+                <Icon size={15} className="nav-icon" aria-hidden="true" />
+                {s.label}
               </button>
-              <button type="button" className="btn btn-sm" disabled={switching} onClick={() => setPendingModel(null)}>Cancel</button>
-            </span>
-          </div>
-        )}
-      </Section>
+            )
+          })}
+        </nav>
 
-      <Section
-        icon={Sparkles}
-        title="Indexing"
-        description="How new folders are processed when you add them."
-      >
-        <Row
-          label="Read text inside images (OCR)"
-          hint="Lets you search for words visible in screenshots and scans. Slower on big folders; the checkbox next to Index overrides this per folder."
-        >
-          <Toggle
-            label="Read text inside images by default"
-            checked={settings.ocr_default}
-            onChange={(v) => save({ ocr_default: v })}
-          />
-        </Row>
-        <Row
-          label="Watch folders for changes"
-          hint="New, moved or deleted files in indexed folders are picked up automatically."
-        >
-          <Toggle
-            label="Watch folders automatically"
-            checked={settings.auto_watch}
-            onChange={(v) => save({ auto_watch: v })}
-          />
-        </Row>
-        <Row
-          label="Files per batch"
-          hint="Smaller batches use less memory and save progress more often; larger batches are faster."
-        >
-          <input
-            type="number"
-            className="setting-number"
-            min={16}
-            max={1000}
-            step={50}
-            value={batchInput}
-            aria-label="Files per batch"
-            onChange={(e) => setBatchInput(e.target.value)}
-            onBlur={saveBatch}
-            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
-          />
-        </Row>
-      </Section>
-
-      <Section
-        icon={Search}
-        title="Search"
-        description="Defaults applied to every new search."
-      >
-        <Row
-          label="Text match"
-          hint="Also match words found inside images and documents (OCR / extracted text), not just visual similarity."
-        >
-          <Toggle
-            label="Enable text match by default"
-            checked={settings.search_hybrid_default}
-            onChange={(v) => save({ search_hybrid_default: v })}
-          />
-        </Row>
-        <Row label="Results per search" hint="How many results to fetch before filters.">
-          <select
-            className="setting-select"
-            value={settings.search_top_k}
-            aria-label="Results per search"
-            onChange={(e) => save({ search_top_k: Number(e.target.value) })}
-          >
-            <option value={100}>100</option>
-            <option value={300}>300</option>
-            <option value={500}>500</option>
-            <option value={1000}>1000</option>
-          </select>
-        </Row>
-        <Row
-          label="Near-duplicate sensitivity"
-          hint="Higher means only almost-identical images are grouped as duplicates."
-        >
-          <div className="setting-slider">
-            <input
-              type="range"
-              min={0.9}
-              max={0.999}
-              step={0.005}
-              value={threshold}
-              aria-label="Near-duplicate sensitivity"
-              onChange={(e) => saveThresholdSoon(Number(e.target.value))}
-            />
-            <span className="setting-slider-val">{threshold.toFixed(3)}</span>
-          </div>
-        </Row>
-      </Section>
-
-      <Section
-        icon={SettingsIcon}
-        title="Appearance"
-        description="Stored on this device only."
-      >
-        <Row label="Theme" hint="System follows your OS light/dark preference.">
-          <select
-            className="setting-select"
-            value={theme}
-            aria-label="Theme"
-            onChange={(e) => onThemeChange(e.target.value)}
-          >
-            <option value="system">System</option>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </select>
-        </Row>
-      </Section>
-
-      <Section
-        icon={HardDrive}
-        title="Storage & privacy"
-        description="Sightline runs entirely on this machine: the API binds to 127.0.0.1 only, guarded by a per-launch token, and your files never leave the device."
-      >
-        <Row label="Data folder" hint="Database, vector index and thumbnails live here.">
-          <div className="setting-path">
-            <code>{storage?.data_dir ?? '…'}</code>
-            <button type="button" className="btn btn-sm" onClick={onOpenDataDir} disabled={!storage}>
-              <FolderOpen size={13} /> Open
-            </button>
-          </div>
-        </Row>
-        {storage && (
-          <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'} · ${storage.num_tags.toLocaleString()} tags · ${storage.vector_count.toLocaleString()} vectors${storage.num_tombstones ? ` (${storage.num_tombstones.toLocaleString()} pending removal)` : ''}`}>
-            <span className="setting-stat">
-              db {fmtBytes(storage.db_bytes)} · vectors {fmtBytes(storage.vector_bytes)} · thumbnails {fmtBytes(storage.thumbs_bytes)} ·{' '}
-              <strong>{fmtBytes(storage.total_bytes)}</strong>
-              <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
-                <RotateCcw size={13} />
-              </button>
-            </span>
-          </Row>
-        )}
-        {!storage && <ErrorBanner error={new Error('Storage stats unavailable')} onDismiss={() => {}} onRetry={onRefreshStorage} />}
-        <Row
-          label="Compact vector index"
-          hint="Rebuilds the vector index without deleted entries. Safe to run anytime; large indexes take a moment."
-        >
-          <button type="button" className="btn btn-sm" onClick={doCompact} disabled={busy === 'compact'}>
-            {busy === 'compact' ? <Loader2 size={13} className="spin" /> : <Database size={13} />}
-            {busy === 'compact' ? 'Queued…' : 'Compact now'}
-          </button>
-        </Row>
-        <Row
-          label="Clear entire index"
-          hint="Removes all indexed files, tags and vectors from the database. Your original files are never touched. Indexed folders stay registered and will rebuild on the next index."
-          danger
-        >
-          <button
-            type="button"
-            className="btn btn-danger btn-sm"
-            onClick={doReset}
-            disabled={busy === 'reset'}
-            aria-label={armed ? 'Confirm: clear the entire index' : 'Clear the entire index'}
-          >
-            <Trash2 size={13} /> {armed ? 'Click again to confirm' : busy === 'reset' ? 'Clearing…' : 'Clear index'}
-          </button>
-        </Row>
-      </Section>
-
-      <Section
-        icon={Info}
-        title="About"
-        description=""
-      >
-        <Row label="Sightline" hint="Local-first visual search for your photos, screenshots and documents.">
-          <span className="setting-stat">v{pkg.version}</span>
-        </Row>
-        <Row label="Embedding model" hint="Model used for visual similarity and tagging.">
-          <span className="setting-stat mono">{status?.model_name ?? '…'}</span>
-        </Row>
-        <Row label="Backend" hint="Local sidecar API on 127.0.0.1, bearer-token protected.">
-          <span className="setting-stat mono">v{pkg.version} · python</span>
-        </Row>
-      </Section>
-
-      <section className="settings-section" aria-labelledby="settings-licenses">
-        <details className="licenses-block">
-          <summary id="settings-licenses">
-            <Scale size={15} className="settings-section-icon" aria-hidden="true" />
-            <span>
-              <span className="licenses-title">Third-party licenses</span>
-              <span className="licenses-sub">
-                {LICENSE_COUNT} bundled components · all under permissive licenses (MIT, Apache-2.0, BSD and similar)
-              </span>
-            </span>
-            <ChevronDown size={15} className="licenses-chevron" aria-hidden="true" />
-          </summary>
-          <div className="licenses-body">
-            <p className="licenses-note">
-              Sightline is built on open-source components. This is the complete list of
-              what ships with the app, with each component's license.
-            </p>
-            {licenses.groups.map((g) => (
-              <details className="license-group" key={g.id}>
-                <summary>
-                  {g.title} — {g.items.length}{' '}
-                  <span className="license-summary">
-                    {Object.entries(g.summary).map(([lic, c]) => `${c}× ${lic}`).join(', ')}
+        <div className="settings-content">
+          {section === 'model' && (
+            <SectionCard
+              icon={Cpu}
+              title="Model & performance"
+              description="What powers search and where it runs. Switching the model rebuilds the index. Every folder is re-indexed automatically."
+            >
+              <Row label="Running on" hint="Where search runs right now.">
+                <span className="setting-stat">{status?.device_label ?? '…'}</span>
+              </Row>
+              <Row
+                label="Model"
+                hint={hardware?.recommended?.reason ?? 'Larger models find more, but use more memory and take longer.'}
+              >
+                <Select
+                  ariaLabel="Embedding model"
+                  value={pending.model}
+                  options={modelOptions}
+                  onChange={(v) => setPendingModel({ ...pending, model: v })}
+                />
+              </Row>
+              <Row label="Device" hint="Automatic uses the GPU when one is available, otherwise the CPU.">
+                <Select
+                  ariaLabel="Device"
+                  value={pending.device}
+                  options={[
+                    { value: 'auto', label: 'Automatic' },
+                    { value: 'directml', label: 'GPU (DirectML)' },
+                    { value: 'cpu', label: 'CPU only' },
+                  ]}
+                  onChange={(v) => setPendingModel({ ...pending, device: v })}
+                />
+              </Row>
+              {modelDirty && (
+                <div className="switch-confirm" role="alert">
+                  <span>
+                    Switching re-indexes all {storage ? `${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}` : 'folders'} with the new model.
                   </span>
-                </summary>
-                <ul className="license-list">
-                  {g.items.map((i) => (
-                    <li key={`${g.id}-${i.name}-${i.version}`}>
-                      <span className="license-name">
-                        {i.url ? (
-                          <a href={i.url} target="_blank" rel="noreferrer">{i.name}</a>
-                        ) : i.name}
-                        {i.version && <span className="license-ver">{i.version}</span>}
-                      </span>
-                      <span className={`license-tag ${needsReview(i.license) ? 'review' : ''}`}>{i.license}</span>
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            ))}
-          </div>
-        </details>
-      </section>
+                  <span className="switch-confirm-actions">
+                    <button type="button" className="btn btn-primary btn-sm" disabled={switching} onClick={applyModelSwitch}>
+                      {switching ? <Loader2 size={13} className="spin" /> : null}
+                      {switching ? 'Queuing…' : 'Apply and re-index'}
+                    </button>
+                    <button type="button" className="btn btn-sm" disabled={switching} onClick={() => setPendingModel(null)}>Cancel</button>
+                  </span>
+                </div>
+              )}
+            </SectionCard>
+          )}
 
-      {!settings && <EmptyState icon={<TriangleAlert size={26} />} title="Settings unavailable" />}
+          {section === 'indexing' && (
+            <SectionCard
+              icon={Sparkles}
+              title="Indexing"
+              description="How new folders are processed when you add them."
+            >
+              <Row
+                label="Read text inside images (OCR)"
+                hint="Lets you search for words visible in screenshots and scans. Slower on big folders; the checkbox next to Index overrides this per folder."
+              >
+                <Toggle
+                  label="Read text inside images by default"
+                  checked={settings.ocr_default}
+                  onChange={(v) => save({ ocr_default: v })}
+                />
+              </Row>
+              <Row
+                label="Watch folders for changes"
+                hint="New, moved or deleted files in indexed folders are picked up automatically."
+              >
+                <Toggle
+                  label="Watch folders automatically"
+                  checked={settings.auto_watch}
+                  onChange={(v) => save({ auto_watch: v })}
+                />
+              </Row>
+              <Row
+                label="Files per batch"
+                hint="Smaller batches use less memory and save progress more often; larger batches are faster."
+              >
+                <input
+                  type="number"
+                  className="setting-number"
+                  min={16}
+                  max={1000}
+                  step={50}
+                  value={batchInput}
+                  aria-label="Files per batch"
+                  onChange={(e) => setBatchInput(e.target.value)}
+                  onBlur={saveBatch}
+                  onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                />
+              </Row>
+            </SectionCard>
+          )}
+
+          {section === 'search' && (
+            <SectionCard
+              icon={Search}
+              title="Search"
+              description="Defaults applied to every new search."
+            >
+              <Row
+                label="Text match"
+                hint="Also match words found inside images and documents (OCR / extracted text), not just visual similarity."
+              >
+                <Toggle
+                  label="Enable text match by default"
+                  checked={settings.search_hybrid_default}
+                  onChange={(v) => save({ search_hybrid_default: v })}
+                />
+              </Row>
+              <Row label="Results per search" hint="How many results to fetch before filters.">
+                <Select
+                  ariaLabel="Results per search"
+                  value={settings.search_top_k}
+                  options={[100, 300, 500, 1000].map((n) => ({ value: n, label: String(n) }))}
+                  onChange={(v) => save({ search_top_k: v })}
+                />
+              </Row>
+              <Row
+                label="Near-duplicate sensitivity"
+                hint="Higher means only almost-identical images are grouped as duplicates."
+              >
+                <div className="setting-slider">
+                  <input
+                    type="range"
+                    min={0.9}
+                    max={0.999}
+                    step={0.005}
+                    value={threshold}
+                    aria-label="Near-duplicate sensitivity"
+                    onChange={(e) => saveThresholdSoon(Number(e.target.value))}
+                  />
+                  <span className="setting-slider-val">{threshold.toFixed(3)}</span>
+                </div>
+              </Row>
+            </SectionCard>
+          )}
+
+          {section === 'appearance' && (
+            <SectionCard
+              icon={Palette}
+              title="Appearance"
+              description="Stored on this device only."
+            >
+              <Row label="Theme" hint="System follows your OS light/dark preference.">
+                <Select
+                  ariaLabel="Theme"
+                  value={theme}
+                  options={[
+                    { value: 'system', label: 'System' },
+                    { value: 'dark', label: 'Dark' },
+                    { value: 'light', label: 'Light' },
+                  ]}
+                  onChange={onThemeChange}
+                />
+              </Row>
+            </SectionCard>
+          )}
+
+          {section === 'storage' && (
+            <SectionCard
+              icon={HardDrive}
+              title="Storage & privacy"
+              description="Sightline runs entirely on this machine, and your files never leave the device."
+            >
+              <Row label="Data folder" hint="Database, vector index and thumbnails live here.">
+                <div className="setting-path">
+                  <code>{storage?.data_dir ?? '…'}</code>
+                  <button type="button" className="btn btn-sm" onClick={onOpenDataDir} disabled={!storage}>
+                    <FolderOpen size={13} /> Open
+                  </button>
+                </div>
+              </Row>
+              {storage && (
+                <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}, ${storage.num_tags.toLocaleString()} tags, ${storage.vector_count.toLocaleString()} vectors${storage.num_tombstones ? ` (${storage.num_tombstones.toLocaleString()} pending removal)` : ''}`}>
+                  <span className="setting-stat">
+                    {fmtBytes(storage.db_bytes)} database, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails,{' '}
+                    <strong>{fmtBytes(storage.total_bytes)} total</strong>
+                    <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
+                      <RotateCcw size={13} />
+                    </button>
+                  </span>
+                </Row>
+              )}
+              {!storage && !storageDismissed && (
+                <ErrorBanner error={new Error('Storage stats unavailable')} onDismiss={() => setStorageDismissed(true)} onRetry={onRefreshStorage} />
+              )}
+              <Row
+                label="Rebuild search index"
+                hint="Rebuilds the search index without deleted entries. Safe to run anytime; large indexes take a moment."
+              >
+                <button type="button" className="btn btn-sm" onClick={doCompact} disabled={busy === 'compact'}>
+                  {busy === 'compact' ? <Loader2 size={13} className="spin" /> : <Database size={13} />}
+                  {busy === 'compact' ? 'Queuing…' : 'Rebuild now'}
+                </button>
+              </Row>
+              <Row
+                label="Clear entire index"
+                hint="Removes all indexed files, tags and vectors from the database. Your original files are never touched. Indexed folders stay registered and will rebuild on the next index."
+                danger
+              >
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={doReset}
+                  disabled={busy === 'reset'}
+                  aria-label={armed ? 'Confirm: clear the entire index' : 'Clear the entire index'}
+                >
+                  <Trash2 size={13} /> {armed ? 'Click again to confirm' : busy === 'reset' ? 'Clearing…' : 'Clear index'}
+                </button>
+              </Row>
+            </SectionCard>
+          )}
+
+          {section === 'about' && (
+            <>
+              <SectionCard
+                icon={Info}
+                title="About"
+                description=""
+              >
+                <Row label="Sightline" hint="Local-first visual search for your photos, screenshots and documents.">
+                  <span className="setting-stat">v{pkg.version}</span>
+                </Row>
+                <Row label="Embedding model" hint="Model used for visual similarity and tagging.">
+                  <span className="setting-stat mono">{status?.model_name ?? '…'}</span>
+                </Row>
+                <Row label="Backend" hint="Runs locally on this machine only.">
+                  <span className="setting-stat mono">v{pkg.version}, Python</span>
+                </Row>
+              </SectionCard>
+
+              <section className="settings-section" aria-labelledby="settings-licenses">
+                <details className="licenses-block">
+                  <summary id="settings-licenses">
+                    <Scale size={15} className="settings-section-icon" aria-hidden="true" />
+                    <span>
+                      <span className="licenses-title">Third-party licenses</span>
+                      <span className="licenses-sub">
+                        {LICENSE_COUNT} bundled components, each license listed below
+                      </span>
+                    </span>
+                    <ChevronDown size={15} className="licenses-chevron" aria-hidden="true" />
+                  </summary>
+                  <div className="licenses-body">
+                    <p className="licenses-note">
+                      Sightline is built on open-source components. This is the complete list of
+                      what ships with the app, with each component's license.
+                    </p>
+                    {licenses.groups.map((g) => (
+                      <details className="license-group" key={g.id}>
+                        <summary>
+                          {g.title} — {g.items.length}{' '}
+                          <span className="license-summary">
+                            {Object.entries(g.summary).map(([lic, c]) => `${c}× ${lic}`).join(', ')}
+                          </span>
+                        </summary>
+                        <ul className="license-list">
+                          {g.items.map((i) => (
+                            <li key={`${g.id}-${i.name}-${i.version}`}>
+                              <span className="license-name">
+                                {i.url ? (
+                                  <a href={i.url} target="_blank" rel="noreferrer">{i.name}</a>
+                                ) : i.name}
+                                {i.version && <span className="license-ver">{i.version}</span>}
+                              </span>
+                              <span className={`license-tag ${needsReview(i.license) ? 'review' : ''}`}>{i.license}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    ))}
+                  </div>
+                </details>
+              </section>
+            </>
+          )}
+        </div>
+      </div>
+
     </div>
   )
 }

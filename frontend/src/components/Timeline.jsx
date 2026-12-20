@@ -18,6 +18,7 @@ export default function Timeline({ onOpen, onSimilar, onReveal }) {
   const [previews, setPreviews] = useState({}) // ym -> files
   const [error, setError] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [reload, setReload] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -36,13 +37,13 @@ export default function Timeline({ onOpen, onSimilar, onReveal }) {
         }))
         if (!cancelled) setPreviews(Object.fromEntries(entries))
       } catch (e) {
-        if (!cancelled && e.name !== 'AbortError') setError(e)
+        if (!cancelled && e.name !== 'AbortError') { setError(e); setLoading(false) }
       }
     })()
     return () => { cancelled = true; ac.abort() }
-  }, [])
+  }, [reload])
 
-  if (error) return <ErrorBanner error={error} onRetry={() => { setError(null); setLoading(true); setBuckets(null); setPreviews({}) }} />
+  if (error) return <ErrorBanner error={error} onRetry={() => { setError(null); setLoading(true); setBuckets(null); setPreviews({}); setReload((x) => x + 1) }} />
 
   if (loading || !buckets) {
     return (
@@ -77,7 +78,7 @@ export default function Timeline({ onOpen, onSimilar, onReveal }) {
             items={previews[b.ym] || []}
             loading={!previews[b.ym]}
             skeletonCount={8}
-            onOpen={onOpen}
+            onOpen={(item) => onOpen(previews[b.ym] || [], item)}
             onSimilar={onSimilar}
             onReveal={onReveal}
           />

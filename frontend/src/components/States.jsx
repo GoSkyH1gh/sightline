@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles } from 'lucide-react'
+import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus } from 'lucide-react'
 
 /** Centered empty state: icon + heading + explanation + primary action. */
 export function EmptyState({ icon, title, children, action }) {
@@ -46,7 +46,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
   const options = hardware?.model_options ?? []
   const gpuName = hardware?.gpu?.name
   const hwLine = hardware
-    ? `${hardware.cpu_cores ?? '?'} CPU cores · ${hardware.ram_gb ?? '?'} GB RAM${gpuName ? ` · ${gpuName}${hardware.gpu?.vram_gb ? ` (${hardware.gpu.vram_gb} GB)` : ''}` : ' · no GPU detected'}`
+    ? `Detected: ${hardware.cpu_cores ?? '?'} CPU cores, ${hardware.ram_gb ?? '?'} GB RAM${gpuName ? `, ${gpuName}${hardware.gpu?.vram_gb ? ` with ${hardware.gpu.vram_gb} GB VRAM` : ''}` : ', no GPU detected'}`
     : null
 
   const finish = async (choice) => {
@@ -65,7 +65,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
         <h2>Set up Sightline</h2>
         <p>
           Choose a model for this machine. The recommendation is based on your hardware
-          {hwLine && <span className="onboard-hw mono"> — {hwLine}</span>}. Everything runs
+          {hwLine && <span className="onboard-hw mono">. {hwLine}</span>}. Everything runs
           locally; nothing is uploaded anywhere.
         </p>
 
@@ -121,10 +121,10 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
             Choose folders to index
           </button>
           <button type="button" className="btn" disabled={busy} onClick={() => finish({ model, device })}>
-            Skip — use selected
+            Skip for now
           </button>
         </div>
-        <p className="onboard-note">You can change the model later in Settings — switching re-indexes your folders.</p>
+        <p className="onboard-note">You can change the model later in Settings. Switching re-indexes your folders.</p>
       </div>
     </div>
   )
@@ -144,9 +144,17 @@ export function NoResults({ query, onClear }) {
   )
 }
 
-export function SearchIdle() {
+export function SearchIdle({ onPickImage }) {
   return (
-    <EmptyState icon={<SearchX size={26} />} title="Search your library">
+    <EmptyState
+      icon={<SearchX size={26} />}
+      title="Search your library"
+      action={onPickImage && (
+        <button type="button" className="btn" onClick={onPickImage}>
+          <ImagePlus size={15} /> Search by image
+        </button>
+      )}
+    >
       Describe what you are looking for, for example &ldquo;screenshot with a blue graph&rdquo;
       or &ldquo;dog at the beach&rdquo;. You can also drop an image anywhere in the window to
       find similar ones.
@@ -167,13 +175,13 @@ export function BackendDown({ onRetry }) {
   return (
     <div className="error-state" role="alert">
       <div className="empty-icon"><AlertTriangle size={26} /></div>
-      <h2>The indexer is not responding</h2>
+      <h2>Sightline's local server isn't responding</h2>
       <p>
-        Sightline&rsquo;s backend runs locally on this machine. Start it from the app, or press
-        retry to check again.
+        It runs on this machine and should start with the app. If it stopped, start the app
+        again, or try once more.
       </p>
       <button type="button" className="btn btn-primary" onClick={onRetry}>
-        <Loader2 size={15} /> Retry connection
+        Try again
       </button>
     </div>
   )
@@ -186,7 +194,7 @@ export function ErrorBanner({ error, onRetry, onDismiss }) {
     <div className="error-banner" role="alert">
       <AlertTriangle size={16} style={{ flex: 'none' }} />
       <span>{error.message}</span>
-      {onRetry && <button type="button" className="btn btn-sm" onClick={onRetry}>Retry</button>}
+      {onRetry && <button type="button" className="btn btn-sm" onClick={onRetry}>Try again</button>}
       {onDismiss && (
         <button type="button" className="icon-btn" aria-label="Dismiss error" onClick={onDismiss}>
           &times;

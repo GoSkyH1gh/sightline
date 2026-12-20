@@ -50,11 +50,17 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
     try {
       const rest = group.files.slice(1).map((f) => f.path)
       const res = await trashFiles(rest)
-      if (res.failed.length > 0) throw new Error(`Could not trash ${res.failed.length} file(s)`)
-      onTrashDone?.(res.trashed.length)
+      if (res.failed.length > 0) {
+        // partial failure: still reload so the trashed files disappear, and
+        // surface what could not be moved
+        setError(new Error(`Moved ${res.trashed.length}, but could not trash ${res.failed.length} file(s)`))
+      } else {
+        onTrashDone?.(res.trashed.length)
+      }
       await load()
     } catch (e) {
       setError(e)
+      await load()
     } finally {
       setBusy(false)
     }
@@ -67,7 +73,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
       <div className="gallery-head">
         <h1 className="gallery-title">Duplicates</h1>
         <span className="gallery-sub">
-          {loading ? 'checking\u2026' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}
+          {loading ? 'Checking\u2026' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}
         </span>
       </div>
       <ErrorBanner error={error} onDismiss={() => setError(null)} />
