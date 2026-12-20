@@ -12,11 +12,13 @@ import Activity from './components/Activity'
 import Locations from './components/Locations'
 import DocumentView from './components/DocumentView'
 import SearchFilters from './components/SearchFilters'
+import Settings from './components/Settings'
 import { OnboardingEmpty, NoResults, SearchIdle, BackendDown, ErrorBanner, EmptyState } from './components/States'
 import * as api from './api'
+import { getThemePref, setThemePref, resolveTheme } from './theme'
 
-const VIEWS = ['search', 'library', 'timeline', 'duplicates', 'locations', 'activity']
-const VIEW_TITLES = { search: 'Search', library: 'Library', timeline: 'Timeline', duplicates: 'Duplicates', locations: 'Locations', activity: 'Activity' }
+const VIEWS = ['search', 'library', 'timeline', 'duplicates', 'locations', 'activity', 'settings']
+const VIEW_TITLES = { search: 'Search', library: 'Library', timeline: 'Timeline', duplicates: 'Duplicates', locations: 'Locations', activity: 'Activity', settings: 'Settings' }
 
 const DEFAULT_FILTERS = { tag: '', month: '', kind: '', sort: 'relevance', min: 0 }
 
@@ -89,6 +91,9 @@ export default function App() {
   const [docViewer, setDocViewer] = useState(null)
   const [folderInput, setFolderInput] = useState('')
   const [ocrOnIndex, setOcrOnIndex] = useState(true)
+  const [settings, setSettings] = useState(null)
+  const [storage, setStorage] = useState(null)
+  const [themePref, setThemePrefState] = useState(getThemePref())
   const [useHybrid, setUseHybrid] = useState(true)
   const [search, setSearch] = useState({ query: '', results: null, loading: false, error: null })
   const [library, setLibrary] = useState({ files: [], total: 0, loading: false, error: null })
@@ -101,6 +106,7 @@ export default function App() {
   const queryRef = useRef('')
   const readyRef = useRef(false)
   const runSearchRef = useRef(null)
+  const settingsRef = useRef(null)
   const filtersRef = useRef(filters)
   const folderRef = useRef(activeFolder)
 
@@ -150,6 +156,32 @@ export default function App() {
     connect().catch((e) => setFatal(e))
   }, [connect])
 
+  // load persisted settings + storage stats once the backend is reachable;
+  // search/indexing defaults initialize from them exactly once. Re-runs when
+  // the view changes so opening Settings retries after a backend restart.
+  const settingsLoadedRef = useRef(false)
+  useEffect(() => {
+    if (!ready) return
+    let cancelled = false
+    if (!settingsLoadedRef.current) {
+      api.getSettings()
+        .then((s) => {
+          if (cancelled) return
+          settingsLoadedRef.current = true
+          setSettings(s)
+          setOcrOnIndex(s.ocr_default)
+          setUseHybrid(s.search_hybrid_default)
+        })
+        .catch(() => {})
+    }
+    if (view === 'settings') {
+      api.getStorage()
+        .then((s) => { if (!cancelled) setStorage(s) })
+        .catch(() => {})
+    }
+    return () => { cancelled = true }
+  }, [ready, view])
+
   // poll status + jobs (local, cheap); refresh tags when the index size changes.
   // Deps are [ready] only: including `status` re-subscribed every tick and the
   // cleanup flag cancelled the in-flight tags/timeline fetch before it landed.
@@ -198,7 +230,7 @@ export default function App() {
     setSearch((s) => ({ ...s, query, loading: true, error: null }))
     try {
       let results = await api.search(query, {
-        topK: 300,
+        topK: settingsRef.current?.search_top_k ?? 300,
         useHybrid: hybrid,
         folderPaths: folder ? [folder] : null,
         signal: ac.signal,
@@ -219,6 +251,7 @@ export default function App() {
   }, [filters, activeFolder, ready])
 
   useEffect(() => { runSearchRef.current = runSearch }, [runSearch])
+  useEffect(() => { settingsRef.current = settings }, [settings])
 
   const handleVisualSearch = useCallback(async (file) => {
     queryRef.current = ''
@@ -390,6 +423,59 @@ export default function App() {
     })
   }, [])
 
+  // ------------------------------------------------------------------ settings
+
+  const refreshStorage = useCallback(async () => {
+    try {
+      setStorage(await api.getStorage())
+    } catch { /* keep the stale stats; the row stays usable */ }
+  }, [])
+
+  const handleSaveSettings = useCallback(async (patch) => {
+    try {
+      const merged = await api.updateSettings(patch)
+      setSettings(merged)
+      if ('ocr_default' in patch) setOcrOnIndex(merged.ocr_default)
+      if ('search_hybrid_default' in patch) setUseHybrid(merged.search_hybrid_default)
+      toast.success('Settings saved')
+    } catch (e) {
+      toast.error(`Could not save settings: ${e.message}`)
+    }
+  }, [])
+
+  const handleThemeChange = useCallback((v) => {
+    setThemePref(v)
+    setThemePrefState(v)
+  }, [])
+
+  const handleCompact = useCallback(async () => {
+    try {
+      await api.compactIndex()
+      toast.success('Compaction queued')
+    } catch (e) {
+      toast.error(`Could not queue compaction: ${e.message}`)
+    }
+  }, [])
+
+  const handleReset = useCallback(async () => {
+    try {
+      await api.resetIndex()
+      toast.success('Index cleared; registered folders are kept')
+      await refreshStorage()
+    } catch (e) {
+      toast.error(`Could not clear the index: ${e.message}`)
+    }
+  }, [refreshStorage])
+
+  const handleOpenDataDir = useCallback(async () => {
+    if (!storage?.data_dir) return
+    try {
+      await api.showInFolder(storage.data_dir)
+    } catch (e) {
+      toast.error(`Could not open the data folder: ${e.message}`)
+    }
+  }, [storage])
+
   // ------------------------------------------------------------------ drag & drop
 
   const indexed = Boolean(status?.indexed)
@@ -412,7 +498,7 @@ export default function App() {
     return (
       <main className="main" style={{ display: 'grid', placeItems: 'center' }}>
         <BackendDown onRetry={connect} />
-        <Toaster theme="dark" richColors closeButton position="top-right" />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
       </main>
     )
   }
@@ -651,6 +737,20 @@ export default function App() {
             onStopAll={handleStopAll}
           />
         )}
+        {view === 'settings' && (
+          <Settings
+            settings={settings}
+            onSave={handleSaveSettings}
+            storage={storage}
+            onRefreshStorage={refreshStorage}
+            onReset={handleReset}
+            onCompact={handleCompact}
+            onOpenDataDir={handleOpenDataDir}
+            theme={themePref}
+            onThemeChange={handleThemeChange}
+            status={status}
+          />
+        )}
       </main>
 
       <div className="visually-hidden" aria-live="polite">{liveMsg}</div>
@@ -674,7 +774,7 @@ export default function App() {
         />
       )}
 
-      <Toaster theme="dark" richColors closeButton position="top-right" />
+      <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
     </div>
   )
 }

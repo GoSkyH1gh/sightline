@@ -214,7 +214,10 @@ class ImageIndexer:
         use_ocr=None keeps the indexer default; a per-job value overrides it so a
         huge folder can be indexed without OCR and backfilled later."""
         queue = queue or self.queue
-        ocr_enabled = self.use_ocr if use_ocr is None else use_ocr
+        if use_ocr is None:
+            # fall back to the persisted ocr_default setting (env var is the boot default)
+            use_ocr = bool(self.db.get_setting("ocr_default", self.use_ocr))
+        ocr_enabled = use_ocr
         folder_path = Path(folder_path).resolve()
         folder_str = str(folder_path)
 
@@ -429,6 +432,19 @@ class ImageIndexer:
         self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
         print(f"[index] Done. Total: {self.db.count_files()} files")
         return self.db.count_files()
+
+    def reset_index(self) -> int:
+        """Drop all indexed files, tags and vectors. Folders stay registered."""
+        with self.lock:
+            removed = self.db.count_files()
+            self.db.execute("DELETE FROM files")
+            self.db.execute("DELETE FROM file_tags")
+            self.db.execute("DELETE FROM vector_tombstones")
+            self.tombstones.clear()
+            self.index = self._new_index(self.model.embedding_dim)
+            self._save_index()
+            print(f"[index] Reset: removed {removed} files, vector index cleared")
+            return removed
 
     def remove_folder(self, folder_path: Union[Path, str], queue=None, job_id=None) -> int:
         folder_path = Path(folder_path).resolve()
@@ -748,7 +764,8 @@ class ImageIndexer:
 
     def find_duplicates(self, threshold: Optional[float] = None, max_files: int = 50000) -> dict:
         """Exact duplicates by content hash + near-duplicates by embedding cosine."""
-        threshold = self.NEAR_DUP_THRESHOLD if threshold is None else threshold
+        if threshold is None:
+            threshold = float(self.db.get_setting("near_dup_threshold", self.NEAR_DUP_THRESHOLD))
         result = {"exact": self.db.duplicate_hash_groups(), "near": []}
 
         ids = [r["id"] for r in self.db.query(

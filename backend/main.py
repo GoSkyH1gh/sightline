@@ -35,6 +35,7 @@ from models import EmbeddingModel, CLIPModel
 from indexer import ImageIndexer
 from tags import TagClassifier
 from watcher import FolderWatcher
+import settings as settings_mod
 
 # ---------------------------------------------------------------- config
 
@@ -97,7 +98,8 @@ watcher: Optional[FolderWatcher] = None
 
 class IndexRequest(BaseModel):
     folder_path: str
-    ocr: bool = True  # run OCR over images; off for huge folders when you only need visual search
+    # None = use the ocr_default setting; explicit false skips OCR for huge folders
+    ocr: Optional[bool] = None
 
 
 class SearchRequest(BaseModel):
@@ -151,9 +153,10 @@ async def startup_event():
     # Job handlers: the indexer runs inside the persistent queue
     queue.register("index_folder", lambda payload, q: indexer.index_folder(
         payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id"),
-        use_ocr=payload.get("ocr", True)))
+        use_ocr=payload.get("ocr")))  # None -> indexer falls back to the ocr_default setting
     queue.register("remove_folder", lambda payload, q: indexer.remove_folder(
         payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+    queue.register("compact", lambda payload, q: indexer.compact())
     queue.start()
 
     watcher = FolderWatcher(indexer, queue=queue)
@@ -192,8 +195,11 @@ async def index_folder(request: IndexRequest):
     folder = Path(request.folder_path).resolve()
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(status_code=400, detail="Invalid folder path")
-    job_id = queue.enqueue("index_folder", {"folder_path": str(folder), "ocr": request.ocr})
-    if watcher:
+    payload = {"folder_path": str(folder)}
+    if request.ocr is not None:
+        payload["ocr"] = request.ocr
+    job_id = queue.enqueue("index_folder", payload)
+    if watcher and settings_mod.load_all(db).get("auto_watch", True):
         watcher.add_watch(str(folder))
     return {"status": "accepted", "job_id": job_id}
 
@@ -382,8 +388,83 @@ async def tags():
 
 
 @app.get("/api/duplicates", dependencies=[Depends(require_token)])
-async def duplicates(threshold: float = 0.97):
+async def duplicates(threshold: Optional[float] = None):
     return await asyncio.to_thread(indexer.find_duplicates, threshold)
+
+
+# ---------------------------------------------------------------- settings
+
+class SettingsPatch(BaseModel):
+    settings: dict
+
+
+@app.get("/api/settings", dependencies=[Depends(require_token)])
+async def get_settings():
+    return settings_mod.load_all(db)
+
+
+@app.put("/api/settings", dependencies=[Depends(require_token)])
+async def put_settings(request: SettingsPatch):
+    try:
+        merged = settings_mod.save(db, request.settings)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    # apply runtime side effects
+    if indexer is not None and "batch_size" in request.settings:
+        indexer.BATCH_SIZE = merged["batch_size"]
+    if watcher is not None and "auto_watch" in request.settings:
+        if merged["auto_watch"]:
+            watcher.resume_all()
+        else:
+            watcher.pause_all()
+    return merged
+
+
+@app.get("/api/storage", dependencies=[Depends(require_token)])
+async def get_storage():
+    def dir_size(p: Path) -> int:
+        total = 0
+        for f in p.rglob("*"):
+            if f.is_file():
+                try:
+                    total += f.stat().st_size
+                except OSError:
+                    pass
+        return total
+
+    thumbs = DATA_DIR / "thumbs"
+    db_bytes = sum((DATA_DIR / n).stat().st_size for n in ("sightline.db", "sightline.db-wal", "sightline.db-shm") if (DATA_DIR / n).exists())
+    faiss_bytes = (DATA_DIR / "faiss.index").stat().st_size if (DATA_DIR / "faiss.index").exists() else 0
+    thumbs_bytes = dir_size(thumbs) if thumbs.exists() else 0
+    return {
+        "data_dir": str(DATA_DIR),
+        "db_bytes": db_bytes,
+        "vector_bytes": faiss_bytes,
+        "thumbs_bytes": thumbs_bytes,
+        "total_bytes": db_bytes + faiss_bytes + thumbs_bytes,
+        "num_files": db.count_files(),
+        "num_folders": len(db.list_folders()),
+        "num_tags": db.query_one("SELECT COUNT(*) c FROM tags")["c"],
+        "num_tombstones": len(indexer.tombstones) if indexer else 0,
+        "vector_count": indexer.index.ntotal if indexer else 0,
+    }
+
+
+@app.post("/api/reset", dependencies=[Depends(require_token)])
+async def reset_index():
+    """Wipe all indexed files/vectors/tags. Indexed folders stay registered and
+    watched, so the next index job rebuilds incrementally."""
+    if indexer is None:
+        raise HTTPException(status_code=503, detail="Indexer not ready")
+    removed = indexer.reset_index()
+    return {"status": "ok", "removed_files": removed}
+
+
+@app.post("/api/compact", dependencies=[Depends(require_token)])
+async def compact_index():
+    """Rebuild the vector index without tombstoned entries (frees memory/disk)."""
+    job_id = queue.enqueue("compact", {})
+    return {"status": "accepted", "job_id": job_id}
 
 
 @app.post("/api/trash", dependencies=[Depends(require_token)])

@@ -131,6 +131,16 @@ export const getDuplicates = (threshold = 0.97, signal) => api('/api/duplicates'
 export const trashFiles = (paths) => api('/api/trash', { method: 'POST', body: { paths } })
 export const showInFolder = (path) => api('/api/show-in-folder', { method: 'POST', body: { path } })
 
+export const getSettings = (signal) => api('/api/settings', { signal })
+
+export const updateSettings = (patch) => api('/api/settings', { method: 'PUT', body: { settings: patch } })
+
+export const getStorage = (signal) => api('/api/storage', { signal })
+
+export const resetIndex = () => api('/api/reset', { method: 'POST' })
+
+export const compactIndex = () => api('/api/compact', { method: 'POST' })
+
 // --- media (auth header required, so fetch as blob and hand out object URLs) --
 
 const blobCache = new Map() // path -> object URL

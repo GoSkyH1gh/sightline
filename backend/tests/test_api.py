@@ -191,3 +191,100 @@ def test_render_pdf_page(client, tmp_path):
     assert r.status_code == 200
     hits = [x for x in r.json() if x["image_path"].endswith("multi.pdf")]
     assert hits and hits[0]["kind"] == "pdf" and hits[0]["pages"] == 3 and "tags" in hits[0]
+
+
+def test_settings_defaults_and_validation(client):
+    c, main = client
+    h = auth_headers(c)
+
+    r = c.get("/api/settings", headers=h)
+    assert r.status_code == 200
+    s = r.json()
+    assert s["ocr_default"] is True and s["auto_watch"] is True
+    assert s["search_top_k"] == 300 and s["batch_size"] == 200
+
+    # unknown key -> 400
+    r = c.put("/api/settings", json={"settings": {"nope": 1}}, headers=h)
+    assert r.status_code == 400
+    # out of range -> 400
+    r = c.put("/api/settings", json={"settings": {"batch_size": 2}}, headers=h)
+    assert r.status_code == 400
+    r = c.put("/api/settings", json={"settings": {"ocr_default": "yes"}}, headers=h)
+    assert r.status_code == 400
+
+    # valid patch persists and is merged
+    r = c.put("/api/settings", json={"settings": {"ocr_default": False, "search_top_k": 100}}, headers=h)
+    assert r.status_code == 200
+    assert r.json()["ocr_default"] is False and r.json()["search_top_k"] == 100
+    assert c.get("/api/settings", headers=h).json()["ocr_default"] is False
+    # batch_size applied to the running indexer
+    c.put("/api/settings", json={"settings": {"batch_size": 64}}, headers=h)
+    assert main.indexer.BATCH_SIZE == 64
+
+
+def test_ocr_default_setting_used_when_flag_omitted(client, tmp_path):
+    c, main = client
+    h = auth_headers(c)
+    from conftest import make_image
+    folder = tmp_path / "photos"
+    make_image(folder / "a.jpg")
+
+    calls = []
+    orig = main.indexer._extract_text
+    main.indexer._extract_text = lambda p: (calls.append(str(p)), "")[1]
+    try:
+        # ocr_default off + no explicit flag -> no OCR calls
+        # (auto_watch off so the watcher doesn't race the explicit job)
+        c.put("/api/settings", json={"settings": {"ocr_default": False, "auto_watch": False}}, headers=h)
+        c.post("/index", json={"folder_path": str(folder)}, headers=h)
+        for _ in range(300):
+            jobs = c.get("/api/jobs", headers=h).json()
+            if jobs and jobs[0]["status"] == "done":
+                break
+            time.sleep(0.05)
+        assert calls == []
+
+        # explicit ocr=True overrides the setting (new file so there's something to OCR)
+        make_image(folder / "b.jpg", color=(30, 200, 30))
+        c.post("/index", json={"folder_path": str(folder), "ocr": True}, headers=h)
+        for _ in range(300):
+            jobs = c.get("/api/jobs", headers=h).json()
+            if jobs and jobs[0]["status"] == "done":
+                break
+            time.sleep(0.05)
+        assert len(calls) >= 1
+    finally:
+        main.indexer._extract_text = orig
+
+
+def test_storage_and_reset_and_compact(client, tmp_path):
+    c, main = client
+    h = auth_headers(c)
+    from conftest import make_image
+    folder = tmp_path / "photos"
+    make_image(folder / "a.jpg")
+    make_image(folder / "b.jpg")
+    c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    for _ in range(300):
+        jobs = c.get("/api/jobs", headers=h).json()
+        if jobs and jobs[0]["status"] == "done":
+            break
+        time.sleep(0.05)
+    assert main.db.count_files() == 2
+
+    r = c.get("/api/storage", headers=h)
+    assert r.status_code == 200
+    st = r.json()
+    assert st["num_files"] == 2 and st["num_folders"] == 1
+    assert st["total_bytes"] > 0 and st["data_dir"].endswith("index_data")
+    assert st["thumbs_bytes"] > 0 and st["vector_bytes"] > 0
+
+    r = c.post("/api/compact", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "accepted"
+
+    r = c.post("/api/reset", headers=h)
+    assert r.status_code == 200 and r.json()["removed_files"] == 2
+    assert main.db.count_files() == 0
+    assert main.indexer.index.ntotal == 0
+    # folders stay registered so the next index is incremental
+    assert main.db.list_folders() == [str(folder.resolve())]

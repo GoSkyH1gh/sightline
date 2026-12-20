@@ -1,0 +1,69 @@
+"""User settings persisted in the DB settings table, with defaults + validation.
+
+Backend-owned settings (indexing/search behavior) live here; pure UI prefs
+(theme) stay in the frontend's localStorage. GET /api/settings returns the
+merged view so the settings page has a single source of truth.
+"""
+
+from typing import Any, Optional
+
+DEFAULTS: dict[str, Any] = {
+    "ocr_default": True,            # run OCR over images for index jobs that don't say otherwise
+    "auto_watch": True,             # automatically watch newly indexed folders for changes
+    "search_hybrid_default": True,  # default for the "text match" toggle in search
+    "search_top_k": 300,            # default number of search results
+    "near_dup_threshold": 0.97,     # cosine threshold for near-duplicate grouping
+    "batch_size": 200,              # files per index batch (memory vs. checkpoint frequency)
+}
+
+# key -> (type, (min, max) or None)
+SPEC: dict[str, tuple[str, Optional[tuple[float, float]]]] = {
+    "ocr_default": ("bool", None),
+    "auto_watch": ("bool", None),
+    "search_hybrid_default": ("bool", None),
+    "search_top_k": ("int", (20, 1000)),
+    "near_dup_threshold": ("float", (0.5, 0.999)),
+    "batch_size": ("int", (16, 1000)),
+}
+
+
+def validate(key: str, value: Any) -> Any:
+    if key not in SPEC:
+        raise ValueError(f"Unknown setting '{key}'")
+    typ, rng = SPEC[key]
+    if typ == "bool":
+        if not isinstance(value, bool):
+            raise ValueError(f"'{key}' must be a boolean")
+        return value
+    if typ == "int":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"'{key}' must be an integer")
+    else:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"'{key}' must be a number")
+        value = float(value)
+    if rng and not (rng[0] <= value <= rng[1]):
+        raise ValueError(f"'{key}' must be between {rng[0]} and {rng[1]}")
+    return int(value) if typ == "int" else value
+
+
+def load_all(db) -> dict[str, Any]:
+    out = dict(DEFAULTS)
+    for key in DEFAULTS:
+        stored = db.get_setting(key)
+        if stored is not None:
+            try:
+                out[key] = validate(key, stored)
+            except ValueError:
+                pass  # ignore corrupt stored values, keep default
+    return out
+
+
+def save(db, patch: dict[str, Any]) -> dict[str, Any]:
+    """Validate and persist a patch; returns the full merged settings."""
+    clean = {}
+    for key, value in patch.items():
+        clean[key] = validate(key, value)
+    for key, value in clean.items():
+        db.set_setting(key, value)
+    return load_all(db)

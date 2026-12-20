@@ -71,6 +71,21 @@ class FolderWatcher:
         self.watches[str(path)] = self.observer.schedule(handler, str(path), recursive=True)
         print(f"[watcher] Now watching: {path}")
 
+    def pause_all(self):
+        """Unschedule every watch (auto-watch turned off in settings)."""
+        for path, watch in list(self.watches.items()):
+            try:
+                self.observer.unschedule(watch)
+            except Exception:
+                pass
+        self.watches.clear()
+        print("[watcher] Auto-watch paused")
+
+    def resume_all(self):
+        for folder in self.indexer.indexed_folders:
+            self.add_watch(folder)
+        print(f"[watcher] Auto-watch resumed on {len(self.watches)} folders")
+
     def remove_watch(self, folder_path: str):
         path = str(Path(folder_path).resolve())
         if path in self.watches:

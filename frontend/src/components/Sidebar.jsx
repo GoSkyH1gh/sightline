@@ -1,4 +1,4 @@
-import { Search, Images, CalendarDays, Copy, MapPin, FolderPlus, Folder, X, Activity as ActivityIcon } from 'lucide-react'
+import { Search, Images, CalendarDays, Copy, MapPin, FolderPlus, Folder, X, Activity as ActivityIcon, Settings as SettingsIcon } from 'lucide-react'
 
 const NAV = [
   { id: 'search', label: 'Search', icon: Search },
@@ -7,6 +7,10 @@ const NAV = [
   { id: 'locations', label: 'Locations', icon: MapPin },
   { id: 'duplicates', label: 'Duplicates', icon: Copy },
   { id: 'activity', label: 'Activity', icon: ActivityIcon },
+]
+
+const NAV_FOOT = [
+  { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ]
 
 /**
@@ -52,6 +56,23 @@ export default function Sidebar({
           </button>
           )
         })}
+        <div className="nav-foot">
+          {NAV_FOOT.map((entry) => {
+            const Icon = entry.icon
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                className="nav-item"
+                aria-current={view === entry.id ? 'page' : undefined}
+                onClick={() => onNavigate(entry.id)}
+              >
+                <Icon size={16} className="nav-icon" />
+                {entry.label}
+              </button>
+            )
+          })}
+        </div>
       </div>
 
       <div className="side-section">
