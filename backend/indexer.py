@@ -562,25 +562,29 @@ class ImageIndexer:
         return re.sub(r"<[^>]+>", "", xml)
 
     def _process_pdf(self, path: Path, content_hash: str) -> dict:
-        import pymupdf
-        doc = pymupdf.open(str(path))
+        import pypdfium2 as pdfium
+        doc = pdfium.PdfDocument(str(path))
         try:
-            pages = doc.page_count
-            rect = doc[0].rect if pages else None
+            pages = len(doc)
+            size = doc[0].get_size() if pages else None  # (width, height) in points
             text_parts, total = [], 0
             for i in range(pages):
-                t = doc[i].get_text()
+                tp = doc[i].get_textpage()
+                try:
+                    t = tp.get_text_range()
+                finally:
+                    tp.close()
                 text_parts.append(t)
                 total += len(t)
                 if total > self.MAX_DOC_TEXT_CHARS:
                     break
             page_images = []
             for i in range(min(pages, self.MAX_PDF_PAGES_EMBED)):
-                pix = doc[i].get_pixmap(matrix=pymupdf.Matrix(2, 2))
-                page_images.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+                page_images.append(doc[i].render(scale=2).to_pil().convert("RGB"))
             date_taken = None
+            meta = doc.get_metadata_dict() if hasattr(doc, "get_metadata_dict") else {}
             m = re.match(r"D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})",
-                         (doc.metadata or {}).get("creationDate") or "")
+                         meta.get("CreationDate") or "")
             if m:
                 try:
                     date_taken = datetime(*(int(x) for x in m.groups())).isoformat()
@@ -591,8 +595,8 @@ class ImageIndexer:
             return {
                 "text": "\n".join(text_parts),
                 "pages": pages,
-                "width": int(rect.width) if rect else None,
-                "height": int(rect.height) if rect else None,
+                "width": int(size[0]) if size else None,
+                "height": int(size[1]) if size else None,
                 "date_taken": date_taken,
                 "thumb": thumb,
                 "page_images": page_images,

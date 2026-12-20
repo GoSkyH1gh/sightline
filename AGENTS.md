@@ -40,3 +40,10 @@ A feature is done when the screenshots show it working and looking deliberate â€
 
 - Backend: `cd backend && uv run pytest tests -q`
 - Frontend: `cd frontend && pnpm lint && pnpm build`
+
+## Licenses
+
+- Never add a copyleft (GPL/AGPL/LGPL-only) runtime dependency to the shipped app â€” check before adding one (pymupdf was AGPL and was replaced by pypdfium2 for this reason; pymupdf stays dev-only for tests).
+- After changing any dependency (backend `pyproject.toml`, `frontend/package.json`, `src-tauri/Cargo.toml`), regenerate the in-app license inventory and commit it:
+  `cd backend && uv run python ../scripts/gen_licenses.py`
+  It is shown in Settings under "Third-party licenses" (`frontend/src/licenses.json`).

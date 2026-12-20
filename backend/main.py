@@ -356,13 +356,13 @@ async def render_page(path: str, page: int = 1, width: int = 1200):
     width = max(200, min(width, 2400))
     cache = DATA_DIR / "thumbs" / f"{row['hash']}_p{page}_{width}.jpg"
     if not cache.exists():
-        import pymupdf
-        doc = pymupdf.open(_norm_path(path))
+        import pypdfium2 as pdfium
+        doc = pdfium.PdfDocument(_norm_path(path))
         try:
             p = doc[page - 1]
-            zoom = width / max(p.rect.width, 1)
-            pix = p.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
-            img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+            w, _h = p.get_size()
+            zoom = width / max(w, 1)
+            img = p.render(scale=zoom).to_pil().convert("RGB")
             tmp = cache.with_name(f".{cache.name}.tmp")
             img.save(tmp, format="JPEG", quality=85)
             tmp.replace(cache)

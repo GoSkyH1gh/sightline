@@ -127,7 +127,8 @@ export const listFiles = ({ folder = null, tag = null, month = null, limit = 200
 export const getTimeline = (signal) => api('/api/timeline', { signal })
 export const getLocations = (signal) => api('/api/locations', { signal })
 export const getTags = (signal) => api('/api/tags', { signal })
-export const getDuplicates = (threshold = 0.97, signal) => api('/api/duplicates', { params: { threshold }, signal })
+// threshold null/undefined -> the backend's near_dup_threshold setting is used
+export const getDuplicates = (threshold = null, signal) => api('/api/duplicates', { params: { threshold }, signal })
 export const trashFiles = (paths) => api('/api/trash', { method: 'POST', body: { paths } })
 export const showInFolder = (path) => api('/api/show-in-folder', { method: 'POST', body: { path } })
 

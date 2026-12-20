@@ -18,8 +18,6 @@ import * as api from './api'
 import { getThemePref, setThemePref, resolveTheme } from './theme'
 
 const VIEWS = ['search', 'library', 'timeline', 'duplicates', 'locations', 'activity', 'settings']
-const VIEW_TITLES = { search: 'Search', library: 'Library', timeline: 'Timeline', duplicates: 'Duplicates', locations: 'Locations', activity: 'Activity', settings: 'Settings' }
-
 const DEFAULT_FILTERS = { tag: '', month: '', kind: '', sort: 'relevance', min: 0 }
 
 function parseHash() {
@@ -629,7 +627,6 @@ export default function App() {
       />
 
       <header className="topbar">
-        <span className="view-title">{VIEW_TITLES[view]}</span>
         <SearchBar
           initialQuery={search.query}
           disabled={!ready || !indexed}

@@ -30,7 +30,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
     setLoading(true)
     setError(null)
     try {
-      const d = await getDuplicates(0.97, signal)
+      const d = await getDuplicates(null, signal) // backend applies the near-duplicate sensitivity setting
       setData(d)
     } catch (e) {
       if (e.name !== 'AbortError') setError(e)
