@@ -133,6 +133,9 @@ export const trashFiles = (paths) => api('/api/trash', { method: 'POST', body: {
 export const showInFolder = (path) => api('/api/show-in-folder', { method: 'POST', body: { path } })
 
 export const getSettings = (signal) => api('/api/settings', { signal })
+export const getHardware = (signal) => api('/api/hardware', { signal })
+// Switching the model wipes the index and re-indexes all folders (queued server-side)
+export const setModel = (patch) => api('/api/model', { method: 'POST', body: patch })
 
 export const updateSettings = (patch) => api('/api/settings', { method: 'PUT', body: { settings: patch } })
 

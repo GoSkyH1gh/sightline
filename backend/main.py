@@ -35,6 +35,7 @@ from models import EmbeddingModel, CLIPModel
 from indexer import ImageIndexer
 from tags import TagClassifier
 from watcher import FolderWatcher
+import hardware
 import settings as settings_mod
 
 # ---------------------------------------------------------------- config
@@ -138,11 +139,16 @@ async def startup_event():
 
     db = Database(DATA_DIR / "sightline.db")
 
+    # model/device come from persisted settings; env vars override (dev/testing)
+    saved = settings_mod.load_all(db)
+    model_name = os.environ.get("SIGHTLINE_MODEL") or saved.get("model", ACTIVE_MODEL)
+    device_pref = os.environ.get("SIGHTLINE_DEVICE") or saved.get("device", "auto")
+    resolved_device = hardware.resolve_device(device_pref)
     if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
         from testing import FakeModel
-        model = FakeModel()
+        model = FakeModel(name=model_name)
     else:
-        model = CLIPModel(model_name=ACTIVE_MODEL, device=os.environ.get("SIGHTLINE_DEVICE", "directml"))
+        model = CLIPModel(model_name=model_name, device=resolved_device)
 
     classifier = TagClassifier(model) if os.environ.get("SIGHTLINE_TAGS", "1") == "1" else None
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
@@ -157,6 +163,28 @@ async def startup_event():
     queue.register("remove_folder", lambda payload, q: indexer.remove_folder(
         payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
     queue.register("compact", lambda payload, q: indexer.compact())
+
+    def _switch_model(payload, q):
+        """Swap the embedding model, wipe the index and re-enqueue every folder.
+
+        Runs inside the single job worker, so no index job can observe a
+        half-swapped model."""
+        global model
+        name = payload["model"]
+        resolved = hardware.resolve_device(payload.get("device", "auto"))
+        if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
+            from testing import FakeModel
+            new_model = FakeModel(name=name)
+        else:
+            new_model = CLIPModel(model_name=name, device=resolved)
+        indexer.set_model(new_model)
+        model = new_model
+        indexer.reset_index()
+        for folder in list(indexer.indexed_folders):
+            q.enqueue("index_folder", {"folder_path": folder})
+        print(f"[model] Switched to {name} on {resolved}; re-indexing {len(indexer.indexed_folders)} folder(s)")
+
+    queue.register("switch_model", _switch_model)
     queue.start()
 
     watcher = FolderWatcher(indexer, queue=queue)
@@ -254,14 +282,56 @@ async def get_thumb(path: str):
 
 @app.get("/status", dependencies=[Depends(require_token)])
 async def get_status():
+    hw = hardware.detect()
+    saved = settings_mod.load_all(db)
+    resolved = hardware.resolve_device(saved.get("device", "auto"), hw)
     return {
         "model_loaded": model is not None,
         "indexed": indexer.is_indexed() if indexer else False,
         "num_images": indexer.num_images() if indexer else 0,
         "model_name": model.model_name if model else None,
+        "device": resolved,
+        "device_label": hardware.device_label(resolved, hw),
+        "gpu": hw.get("gpu"),
+        "cpu_cores": hw.get("cpu_cores"),
+        "ram_gb": hw.get("ram_gb"),
         "indexed_folders": indexer.indexed_folders if indexer else [],
         "dev_mode": DEV_MODE,
     }
+
+
+@app.get("/api/hardware", dependencies=[Depends(require_token)])
+async def get_hardware():
+    hw = await asyncio.to_thread(hardware.detect)
+    saved = settings_mod.load_all(db)
+    return {
+        **hw,
+        "recommended": hardware.recommend(hw),
+        "model_options": settings_mod.MODEL_OPTIONS,
+        "device_options": settings_mod.DEVICE_OPTIONS,
+        "current": {"model": saved["model"], "device": saved["device"]},
+        "resolved_device": hardware.resolve_device(saved["device"], hw),
+    }
+
+
+class ModelPatch(BaseModel):
+    model: str
+    device: Optional[str] = None
+
+
+@app.post("/api/model", dependencies=[Depends(require_token)])
+async def switch_model(request: ModelPatch):
+    """Persist a model/device choice and queue a switch: the index is wiped and
+    every registered folder is re-indexed with the new model."""
+    patch: dict = {"model": request.model}
+    if request.device is not None:
+        patch["device"] = request.device
+    try:
+        merged = settings_mod.save(db, patch)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    job_id = queue.enqueue("switch_model", {"model": merged["model"], "device": merged["device"]})
+    return {"status": "accepted", "job_id": job_id, "settings": merged}
 
 
 @app.get("/progress", dependencies=[Depends(require_token)])

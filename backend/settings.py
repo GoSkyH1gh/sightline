@@ -7,6 +7,19 @@ merged view so the settings page has a single source of truth.
 
 from typing import Any, Optional
 
+# The three embedding models users can pick from (see /api/hardware for the
+# hardware-based recommendation). Sizes are the downloaded weights on disk.
+MODEL_OPTIONS: list[dict] = [
+    {"id": "clip-ViT-B-32", "label": "Fast", "size": "~350 MB",
+     "hint": "Good quality and quick on any machine. Best for CPU-only or older PCs."},
+    {"id": "clip-ViT-L-14", "label": "Balanced", "size": "~1.7 GB",
+     "hint": "Best quality-to-speed trade-off. Recommended for most desktops with a GPU."},
+    {"id": "laion/CLIP-ViT-H-14-laion2B-s32B-b79K", "label": "Highest quality", "size": "~3.9 GB",
+     "hint": "Sharpest results, but slow and large. Needs a strong GPU (12 GB+ VRAM) and plenty of RAM."},
+]
+
+DEVICE_OPTIONS = ["auto", "directml", "cpu"]
+
 DEFAULTS: dict[str, Any] = {
     "ocr_default": True,            # run OCR over images for index jobs that don't say otherwise
     "auto_watch": True,             # automatically watch newly indexed folders for changes
@@ -14,16 +27,22 @@ DEFAULTS: dict[str, Any] = {
     "search_top_k": 300,            # default number of search results
     "near_dup_threshold": 0.97,     # cosine threshold for near-duplicate grouping
     "batch_size": 200,              # files per index batch (memory vs. checkpoint frequency)
+    "model": MODEL_OPTIONS[1]["id"],  # active embedding model (switching re-indexes everything)
+    "device": "auto",               # auto | directml (GPU) | cpu
+    "onboarded": False,             # whether the first-run setup flow was completed
 }
 
-# key -> (type, (min, max) or None)
-SPEC: dict[str, tuple[str, Optional[tuple[float, float]]]] = {
+# key -> (type, range or allowed-values list)
+SPEC: dict[str, tuple[str, Any]] = {
     "ocr_default": ("bool", None),
     "auto_watch": ("bool", None),
     "search_hybrid_default": ("bool", None),
     "search_top_k": ("int", (20, 1000)),
     "near_dup_threshold": ("float", (0.5, 0.999)),
     "batch_size": ("int", (16, 1000)),
+    "model": ("enum", [o["id"] for o in MODEL_OPTIONS]),
+    "device": ("enum", DEVICE_OPTIONS),
+    "onboarded": ("bool", None),
 }
 
 
@@ -34,6 +53,10 @@ def validate(key: str, value: Any) -> Any:
     if typ == "bool":
         if not isinstance(value, bool):
             raise ValueError(f"'{key}' must be a boolean")
+        return value
+    if typ == "enum":
+        if value not in rng:
+            raise ValueError(f"'{key}' must be one of: {', '.join(map(str, rng))}")
         return value
     if typ == "int":
         if isinstance(value, bool) or not isinstance(value, int):

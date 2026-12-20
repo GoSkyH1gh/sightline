@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import {
-  ChevronDown, Database, FolderOpen, HardDrive, Info, Loader2, RotateCcw, Scale, Search,
+  ChevronDown, Cpu, Database, FolderOpen, HardDrive, Info, Loader2, RotateCcw, Scale, Search,
   Settings as SettingsIcon, Sparkles, Trash2, TriangleAlert,
 } from 'lucide-react'
 
@@ -67,13 +67,15 @@ const fmtBytes = (n) => {
  * /api/settings); appearance is a local pref.
  */
 export default function Settings({
-  settings, onSave, storage, onRefreshStorage, onReset, onCompact, onOpenDataDir,
+  settings, hardware, onSave, onSwitchModel, storage, onRefreshStorage, onReset, onCompact, onOpenDataDir,
   theme, onThemeChange, status,
 }) {
   const [busy, setBusy] = useState(null) // 'reset' | 'compact'
   const [armed, setArmed] = useState(false)
   const [batchInput, setBatchInput] = useState(String(settings?.batch_size ?? 200))
   const [threshold, setThreshold] = useState(settings?.near_dup_threshold ?? 0.97)
+  const [pendingModel, setPendingModel] = useState(null) // { model, device } awaiting confirm
+  const [switching, setSwitching] = useState(false)
   const saveTimer = useRef(null)
 
   useEffect(() => { setBatchInput(String(settings?.batch_size ?? 200)) }, [settings?.batch_size])
@@ -91,6 +93,23 @@ export default function Settings({
   }
 
   const save = (patch) => onSave(patch)
+
+  const modelOptions = hardware?.model_options?.length
+    ? hardware.model_options
+    : [{ id: settings.model, label: settings.model, size: '' }]
+  const pending = pendingModel ?? { model: settings.model, device: settings.device }
+  const modelDirty = pendingModel && (pending.model !== settings.model || pending.device !== settings.device)
+
+  const applyModelSwitch = async () => {
+    setSwitching(true)
+    try {
+      await onSwitchModel({ model: pending.model, device: pending.device })
+      setPendingModel(null)
+    } catch { /* App already toasted the error */ }
+    finally {
+      setSwitching(false)
+    }
+  }
 
   const saveBatch = () => {
     const n = Number(batchInput)
@@ -134,6 +153,59 @@ export default function Settings({
         <h1 className="gallery-title">Settings</h1>
         <span className="gallery-sub">everything is stored locally on this device</span>
       </div>
+
+      <Section
+        icon={Cpu}
+        title="Model & performance"
+        description="What powers search and where it runs. Switching the model rebuilds the index — every folder is re-indexed automatically."
+      >
+        <Row label="Running on" hint="Where embeddings are computed right now.">
+          <span className="setting-stat">{status?.device_label ?? '…'}</span>
+        </Row>
+        <Row
+          label="Model"
+          hint={hardware?.recommended?.reason ?? 'Larger models give sharper results but need more memory and time.'}
+        >
+          <select
+            className="setting-select"
+            value={pending.model}
+            aria-label="Embedding model"
+            onChange={(e) => setPendingModel({ ...pending, model: e.target.value })}
+          >
+            {modelOptions.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}{o.size ? ` (${o.size})` : ''}{hardware?.recommended?.model === o.id ? ' — recommended for this PC' : ''}
+              </option>
+            ))}
+          </select>
+        </Row>
+        <Row label="Device" hint="Automatic uses the GPU when one is available, otherwise the CPU.">
+          <select
+            className="setting-select"
+            value={pending.device}
+            aria-label="Device"
+            onChange={(e) => setPendingModel({ ...pending, device: e.target.value })}
+          >
+            <option value="auto">Automatic</option>
+            <option value="directml">GPU (DirectML)</option>
+            <option value="cpu">CPU only</option>
+          </select>
+        </Row>
+        {modelDirty && (
+          <div className="switch-confirm" role="alert">
+            <span>
+              Switching re-indexes all {storage ? `${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}` : 'folders'} with the new model.
+            </span>
+            <span className="switch-confirm-actions">
+              <button type="button" className="btn btn-primary btn-sm" disabled={switching} onClick={applyModelSwitch}>
+                {switching ? <Loader2 size={13} className="spin" /> : null}
+                {switching ? 'Queuing…' : 'Apply and re-index'}
+              </button>
+              <button type="button" className="btn btn-sm" disabled={switching} onClick={() => setPendingModel(null)}>Cancel</button>
+            </span>
+          </div>
+        )}
+      </Section>
 
       <Section
         icon={Sparkles}

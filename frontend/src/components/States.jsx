@@ -1,4 +1,6 @@
-import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2 } from 'lucide-react'
+import { useState } from 'react'
+
+import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles } from 'lucide-react'
 
 /** Centered empty state: icon + heading + explanation + primary action. */
 export function EmptyState({ icon, title, children, action }) {
@@ -26,6 +28,105 @@ export function OnboardingEmpty({ onChooseFolders }) {
       Point Sightline at folders of photos, screenshots, or scans. Everything is indexed
       on this computer; nothing is uploaded anywhere.
     </EmptyState>
+  )
+}
+
+const DEVICE_LABELS = { auto: 'Automatic', directml: 'GPU (DirectML)', cpu: 'CPU only' }
+
+/**
+ * First-run setup: pick an embedding model (recommended one preselected from
+ * the detected hardware) and where it runs, then choose folders to index.
+ */
+export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }) {
+  const recommended = hardware?.recommended
+  const [model, setModel] = useState(recommended?.model ?? current?.model)
+  const [device, setDevice] = useState(recommended?.device ?? current?.device ?? 'auto')
+  const [busy, setBusy] = useState(false)
+
+  const options = hardware?.model_options ?? []
+  const gpuName = hardware?.gpu?.name
+  const hwLine = hardware
+    ? `${hardware.cpu_cores ?? '?'} CPU cores · ${hardware.ram_gb ?? '?'} GB RAM${gpuName ? ` · ${gpuName}${hardware.gpu?.vram_gb ? ` (${hardware.gpu.vram_gb} GB)` : ''}` : ' · no GPU detected'}`
+    : null
+
+  const finish = async (choice) => {
+    setBusy(true)
+    try {
+      await onFinish(choice)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="onboard">
+      <div className="onboard-card">
+        <div className="empty-icon"><Sparkles size={26} /></div>
+        <h2>Set up Sightline</h2>
+        <p>
+          Choose a model for this machine. The recommendation is based on your hardware
+          {hwLine && <span className="onboard-hw mono"> — {hwLine}</span>}. Everything runs
+          locally; nothing is uploaded anywhere.
+        </p>
+
+        <fieldset className="model-options">
+          <legend className="visually-hidden">Embedding model</legend>
+          {options.map((o) => {
+            const isRec = recommended?.model === o.id
+            return (
+              <label key={o.id} className={`model-option ${model === o.id ? 'selected' : ''}`}>
+                <input
+                  type="radio"
+                  name="onboard-model"
+                  value={o.id}
+                  checked={model === o.id}
+                  onChange={() => setModel(o.id)}
+                />
+                <span className="model-option-main">
+                  <span className="model-option-label">
+                    {o.label} <span className="model-option-size mono">{o.size}</span>
+                    {isRec && <span className="recommended-chip">recommended</span>}
+                  </span>
+                  <span className="model-option-hint">{o.hint}</span>
+                </span>
+              </label>
+            )
+          })}
+        </fieldset>
+
+        {recommended?.reason && (
+          <p className="onboard-reason"><Cpu size={13} aria-hidden="true" /> {recommended.reason}</p>
+        )}
+
+        <div className="onboard-device">
+          <label htmlFor="onboard-device">Run on</label>
+          <select
+            id="onboard-device"
+            className="setting-select"
+            value={device}
+            onChange={(e) => setDevice(e.target.value)}
+          >
+            {Object.entries(DEVICE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </div>
+
+        <div className="onboard-actions">
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={busy || !model}
+            onClick={async () => { await finish({ model, device }); onChooseFolders() }}
+          >
+            {busy ? <Loader2 size={14} className="spin" /> : <FolderOpen size={15} />}
+            Choose folders to index
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => finish({ model, device })}>
+            Skip — use selected
+          </button>
+        </div>
+        <p className="onboard-note">You can change the model later in Settings — switching re-indexes your folders.</p>
+      </div>
+    </div>
   )
 }
 

@@ -13,7 +13,7 @@ import Locations from './components/Locations'
 import DocumentView from './components/DocumentView'
 import SearchFilters from './components/SearchFilters'
 import Settings from './components/Settings'
-import { OnboardingEmpty, NoResults, SearchIdle, BackendDown, ErrorBanner, EmptyState } from './components/States'
+import { OnboardingEmpty, OnboardingFlow, NoResults, SearchIdle, BackendDown, ErrorBanner, EmptyState } from './components/States'
 import * as api from './api'
 import { getThemePref, setThemePref, resolveTheme } from './theme'
 
@@ -91,6 +91,8 @@ export default function App() {
   const [ocrOnIndex, setOcrOnIndex] = useState(true)
   const [settings, setSettings] = useState(null)
   const [storage, setStorage] = useState(null)
+  const [hardware, setHardware] = useState(null)
+  const hardwareRef = useRef(null)
   const [themePref, setThemePrefState] = useState(getThemePref())
   const [useHybrid, setUseHybrid] = useState(true)
   const [search, setSearch] = useState({ query: '', results: null, loading: false, error: null })
@@ -175,6 +177,11 @@ export default function App() {
     if (view === 'settings') {
       api.getStorage()
         .then((s) => { if (!cancelled) setStorage(s) })
+        .catch(() => {})
+    }
+    if (!hardwareRef.current) {
+      api.getHardware()
+        .then((h) => { if (!cancelled) { hardwareRef.current = h; setHardware(h) } })
         .catch(() => {})
     }
     return () => { cancelled = true }
@@ -313,6 +320,8 @@ export default function App() {
       await api.indexFolder(path, ocr)
       setFolderInput('')
       toast.success('Indexing started in the background')
+      // adding a folder completes the first-run setup
+      api.updateSettings({ onboarded: true }).then(setSettings).catch(() => {})
     } catch (e) {
       toast.error(`Could not index folder: ${e.message}`)
     }
@@ -341,6 +350,31 @@ export default function App() {
       setJobs(await api.getJobs())
     } catch { /* next poll retries */ }
   }, [])
+
+  // ------------------------------------------------------------------ model & onboarding
+
+  const handleSwitchModel = useCallback(async (patch) => {
+    try {
+      const r = await api.setModel(patch)
+      setSettings(r.settings)
+      toast.success('Model switch queued — all folders will be re-indexed with the new model')
+    } catch (e) {
+      toast.error(`Could not switch model: ${e.message}`)
+      throw e
+    }
+  }, [])
+
+  const handleFinishOnboarding = useCallback(async (choice) => {
+    try {
+      if (choice && (choice.model !== settings?.model || choice.device !== settings?.device)) {
+        const r = await api.setModel(choice)
+        setSettings(r.settings)
+      }
+      setSettings(await api.updateSettings({ onboarded: true }))
+    } catch (e) {
+      toast.error(`Could not save setup: ${e.message}`)
+    }
+  }, [settings])
 
   const handlePauseJob = useCallback(async (id) => {
     try {
@@ -529,7 +563,16 @@ export default function App() {
   const folderName = (f) => f.split(/[\\/]/).filter(Boolean).pop() || f
 
   const searchBody = () => {
-    if (!indexed) return <OnboardingEmpty onChooseFolders={handlePickFolder} />
+    if (!indexed) {
+      return settings && !settings.onboarded ? (
+        <OnboardingFlow
+          hardware={hardware}
+          current={{ model: settings.model, device: settings.device }}
+          onChooseFolders={handlePickFolder}
+          onFinish={handleFinishOnboarding}
+        />
+      ) : <OnboardingEmpty onChooseFolders={handlePickFolder} />
+    }
     return (
       <>
         <ErrorBanner error={search.error} onRetry={() => search.query && runSearch(search.query)} onDismiss={() => setSearch((s) => ({ ...s, error: null }))} />
@@ -582,7 +625,16 @@ export default function App() {
         </EmptyState>
       )}
       {library.files.length === 0 && !library.loading && !library.error && !libTag && !libFolder && !libMonth && !libKind && (
-        <OnboardingEmpty onChooseFolders={handlePickFolder} />
+        settings && !settings.onboarded ? (
+          <OnboardingFlow
+            hardware={hardware}
+            current={{ model: settings.model, device: settings.device }}
+            onChooseFolders={handlePickFolder}
+            onFinish={handleFinishOnboarding}
+          />
+        ) : (
+          <OnboardingEmpty onChooseFolders={handlePickFolder} />
+        )
       )}
       <Gallery
         items={library.files}
@@ -737,7 +789,9 @@ export default function App() {
         {view === 'settings' && (
           <Settings
             settings={settings}
+            hardware={hardware}
             onSave={handleSaveSettings}
+            onSwitchModel={handleSwitchModel}
             storage={storage}
             onRefreshStorage={refreshStorage}
             onReset={handleReset}

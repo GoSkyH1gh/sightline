@@ -288,3 +288,54 @@ def test_storage_and_reset_and_compact(client, tmp_path):
     assert main.indexer.index.ntotal == 0
     # folders stay registered so the next index is incremental
     assert main.db.list_folders() == [str(folder.resolve())]
+
+
+def test_hardware_and_model_switch(client, tmp_path):
+    import time
+    c, main = client
+    h = auth_headers(c)
+
+    r = c.get("/api/hardware", headers=h)
+    assert r.status_code == 200
+    hw = r.json()
+    assert len(hw["model_options"]) == 3
+    assert hw["recommended"]["model"] in {o["id"] for o in hw["model_options"]}
+    assert hw["recommended"]["device"] in ("cpu", "directml")
+    assert "resolved_device" in hw
+
+    r = c.get("/status", headers=h)
+    assert r.status_code == 200
+    st = r.json()
+    assert st["device"] in ("cpu", "directml")
+    assert "device_label" in st and st["model_name"]
+
+    # invalid model rejected
+    r = c.post("/api/model", json={"model": "not-a-model"}, headers=h)
+    assert r.status_code == 400
+
+    # index a folder, then switch models: index is wiped and rebuilt
+    from conftest import make_image
+    folder = tmp_path / "photos"
+    make_image(folder / "a.jpg", color=(200, 10, 10))
+    c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    for _ in range(300):
+        jobs = c.get("/api/jobs", headers=h).json()
+        if jobs and all(j["status"] == "done" for j in jobs):
+            break
+        time.sleep(0.05)
+    assert main.db.count_files() == 1
+    before = main.db.count_files()
+
+    target = next(o["id"] for o in hw["model_options"] if o["id"] != main.model.model_name)
+    r = c.post("/api/model", json={"model": target, "device": "cpu"}, headers=h)
+    assert r.status_code == 200
+    assert r.json()["settings"]["model"] == target
+
+    for _ in range(300):
+        jobs = c.get("/api/jobs", headers=h).json()
+        if jobs and all(j["status"] == "done" for j in jobs) and any(j.get("kind", j.get("type")) == "switch_model" for j in jobs):
+            break
+        time.sleep(0.05)
+    assert main.model.model_name == target
+    assert main.db.count_files() == before  # re-indexed after the wipe
+    assert main.db.list_folders() == [str(folder.resolve())]

@@ -433,6 +433,13 @@ class ImageIndexer:
         print(f"[index] Done. Total: {self.db.count_files()} files")
         return self.db.count_files()
 
+    def set_model(self, model) -> None:
+        """Swap the embedding model at runtime (used by the switch_model job)."""
+        with self.lock:
+            self.model = model
+            if self.classifier is not None:
+                self.classifier = TagClassifier(model)  # rebuild tag embeddings
+
     def reset_index(self) -> int:
         """Drop all indexed files, tags and vectors. Folders stay registered."""
         with self.lock:

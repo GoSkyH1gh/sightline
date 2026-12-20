@@ -30,8 +30,9 @@ def _norm(v: np.ndarray) -> np.ndarray:
 
 
 class FakeModel(EmbeddingModel):
-    def __init__(self, dim: int = DIM):
+    def __init__(self, dim: int = DIM, name: str = "fake-color-64"):
         self._dim = dim
+        self._name = name
         self._text_cache: dict[str, np.ndarray] = {}
 
     def _image_vector(self, img: Image.Image) -> np.ndarray:
@@ -69,7 +70,7 @@ class FakeModel(EmbeddingModel):
 
     @property
     def model_name(self) -> str:
-        return "fake-color-64"
+        return self._name
 
     @property
     def embedding_dim(self) -> int:
