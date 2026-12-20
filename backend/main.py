@@ -97,6 +97,7 @@ watcher: Optional[FolderWatcher] = None
 
 class IndexRequest(BaseModel):
     folder_path: str
+    ocr: bool = True  # run OCR over images; off for huge folders when you only need visual search
 
 
 class SearchRequest(BaseModel):
@@ -149,7 +150,8 @@ async def startup_event():
 
     # Job handlers: the indexer runs inside the persistent queue
     queue.register("index_folder", lambda payload, q: indexer.index_folder(
-        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id"),
+        use_ocr=payload.get("ocr", True)))
     queue.register("remove_folder", lambda payload, q: indexer.remove_folder(
         payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
     queue.start()
@@ -190,7 +192,7 @@ async def index_folder(request: IndexRequest):
     folder = Path(request.folder_path).resolve()
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(status_code=400, detail="Invalid folder path")
-    job_id = queue.enqueue("index_folder", {"folder_path": str(folder)})
+    job_id = queue.enqueue("index_folder", {"folder_path": str(folder), "ocr": request.ocr})
     if watcher:
         watcher.add_watch(str(folder))
     return {"status": "accepted", "job_id": job_id}

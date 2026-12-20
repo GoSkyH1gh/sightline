@@ -15,7 +15,7 @@ const NAV = [
  */
 export default function Sidebar({
   view, onNavigate, numImages, numFolders,
-  folders, onAddFolder, onRemoveFolder, folderInput, setFolderInput,
+  folders, onAddFolder, onRemoveFolder, folderInput, setFolderInput, ocrOnIndex, setOcrOnIndex,
   tags, activeTag, onTagClick,
   activeJobs,
   activeFolder, onFolderClick,
@@ -94,7 +94,7 @@ export default function Sidebar({
           className="folder-add-row"
           onSubmit={(e) => {
             e.preventDefault()
-            if (folderInput.trim()) onAddFolder(folderInput.trim())
+            if (folderInput.trim()) onAddFolder(folderInput.trim(), ocrOnIndex)
           }}
         >
           <input
@@ -105,6 +105,17 @@ export default function Sidebar({
             aria-label="Folder path"
           />
           <button type="submit" className="btn btn-sm">Index</button>
+          <label
+            className="ocr-toggle"
+            title="Extract text inside images (OCR). Slower on big folders — turn off if you only need visual search."
+          >
+            <input
+              type="checkbox"
+              checked={ocrOnIndex}
+              onChange={(e) => setOcrOnIndex(e.target.checked)}
+            />
+            OCR
+          </label>
         </form>
       </div>
 

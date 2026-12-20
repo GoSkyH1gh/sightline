@@ -110,7 +110,8 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
           <svg viewBox="0 0 600 380" preserveAspectRatio="xMidYMid meet">
             {clusters.map((c) => {
               const { x, y } = project(c.mean_lat, c.mean_lon)
-              const r = 4 + Math.sqrt(c.c) * 2.2
+              // cap the radius so one huge cluster doesn't swallow the map
+              const r = 4 + Math.min(Math.sqrt(c.c), 26) * 2.2
               const active = c.key === selected
               return (
                 <circle

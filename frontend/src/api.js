@@ -112,7 +112,8 @@ export const searchImageFile = (file, { topK = 100, signal } = {}) => {
     return res.json()
   })
 }
-export const indexFolder = (folderPath) => api('/index', { method: 'POST', body: { folder_path: folderPath } })
+export const indexFolder = (folderPath, ocr = true) =>
+  api('/index', { method: 'POST', body: { folder_path: folderPath, ocr } })
 export const removeFolder = (folderPath) => api('/api/remove-folder', { method: 'POST', body: { folder_path: folderPath } })
 export const stopIndexing = () => api('/api/stop-indexing', { method: 'POST' })
 

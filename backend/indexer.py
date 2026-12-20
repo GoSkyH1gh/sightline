@@ -109,6 +109,14 @@ class ImageIndexer:
         base.hnsw.efSearch = 64
         return faiss.IndexIDMap2(base)
 
+    def _reconstruct_or_none(self, i: int):
+        """FAISS reconstruct throws on missing keys (e.g. DB/FAISS diverged after
+        a crash between insert and index save); treat those as absent."""
+        try:
+            return self.index.reconstruct(i)
+        except Exception:
+            return None
+
     def remove_vector_ids(self, ids: list[int]) -> None:
         """Tombstone vectors (HNSW can't delete); compacts when they pile up."""
         ids = [i for i in ids if i not in self.tombstones]
@@ -132,9 +140,15 @@ class ImageIndexer:
         ids = [r["id"] for r in rows]
         chunk = 1000
         for start in range(0, len(ids), chunk):
-            batch = ids[start:start + chunk]
-            vecs = np.stack([self.index.reconstruct(i) for i in batch]).astype(np.float32)
-            new_index.add_with_ids(vecs, np.asarray(batch, dtype=np.int64))
+            batch = []
+            vecs = []
+            for i in ids[start:start + chunk]:
+                v = self._reconstruct_or_none(i)
+                if v is not None:
+                    batch.append(i)
+                    vecs.append(v)
+            if batch:
+                new_index.add_with_ids(np.stack(vecs).astype(np.float32), np.asarray(batch, dtype=np.int64))
         self.index = new_index
         self.tombstones.clear()
         self.db.execute("DELETE FROM vector_tombstones")
@@ -174,14 +188,33 @@ class ImageIndexer:
             self.index = self._new_index(dim)
             self.db.set_setting("model_name", self.model.model_name)
 
+        # Reconcile: a crash between DB insert and FAISS save leaves rows whose
+        # vector never landed. Drop those rows so the next folder scan re-indexes
+        # them (an unchanged-mtime row without a vector would otherwise be kept).
+        rows = self.db.query("SELECT id FROM files")
+        missing = []
+        for start in range(0, len(rows), 1000):
+            for r in rows[start:start + 1000]:
+                if self._reconstruct_or_none(r["id"]) is None:
+                    missing.append(r["id"])
+        if missing:
+            print(f"[!] {len(missing)} file rows missing vectors; removing so they re-index")
+            self.remove_vector_ids(missing)
+            self.db.delete_file_ids(missing)
+
     def _save_index(self):
         faiss.write_index(self.index, str(self.index_path))
 
     # ------------------------------------------------------------- indexing
 
-    def index_folder(self, folder_path: Union[Path, str], queue=None, job_id=None) -> int:
-        """Incrementally index a folder. Designed to run as a queue job."""
+    def index_folder(self, folder_path: Union[Path, str], queue=None, job_id=None,
+                     use_ocr: Optional[bool] = None) -> int:
+        """Incrementally index a folder. Designed to run as a queue job.
+
+        use_ocr=None keeps the indexer default; a per-job value overrides it so a
+        huge folder can be indexed without OCR and backfilled later."""
         queue = queue or self.queue
+        ocr_enabled = self.use_ocr if use_ocr is None else use_ocr
         folder_path = Path(folder_path).resolve()
         folder_str = str(folder_path)
 
@@ -266,8 +299,10 @@ class ImageIndexer:
             tags = self.db.tags_for_files([src_id]).get(src_id, [])
             if tags:
                 self.db.add_tags(new_id, [(t["name"], t["score"]) for t in tags])
-            # if the old row's path no longer exists on disk, drop it
-            if src["path"] not in current_disk:
+            # Drop the source row only when it belonged to THIS folder and its path
+            # vanished from disk (a move within the folder). A cross-folder duplicate
+            # (same content in another folder) must keep the original row.
+            if src["path"] in owned_by_path and src["path"] not in current_disk:
                 self.remove_vector_ids([src_id])
                 self.db.delete_file_ids([src_id])
 
@@ -277,21 +312,31 @@ class ImageIndexer:
             self.db.delete_file_ids(deleted_ids)
 
         # 6. Process genuinely new/changed files in batches
+        ocr_backfill: list = []  # (file_id, path) for images; OCR runs after saving
         for i in range(0, len(to_process), self.BATCH_SIZE):
             self._check_cancel(queue, job_id)
             batch = to_process[i:i + self.BATCH_SIZE]
 
-            self._progress(job_id, phase="ocr", total=len(to_process), processed=i)
+            self._progress(job_id, phase="processing", total=len(to_process), processed=i)
             images: list = []        # PIL image to embed per row (None for text-only docs)
             embed_texts: list = []   # text to embed per row when there is no image
             rows = []
-            for path_str, img_hash, mtime in batch:
+            batch_image_paths: list = []  # parallel to rows: path for image rows (OCR backfill)
+            for j, (path_str, img_hash, mtime) in enumerate(batch):
+                if j % 4 == 0:
+                    self._progress(job_id, phase="processing", total=len(to_process), processed=i + j)
                 try:
                     p = Path(path_str)
                     kind = self._kind_for(p)
                     if kind == "image":
                         img = Image.open(p).convert("RGB")
-                        ocr_text = self._extract_text(p) if self.use_ocr else ""
+                        # embedding models resize to <=336px internally; capping here
+                        # keeps a 200-file batch of 4K images from holding ~1 GB of pixels
+                        if max(img.size) > self.EMBED_MAX_EDGE:
+                            img.thumbnail((self.EMBED_MAX_EDGE, self.EMBED_MAX_EDGE), Image.Resampling.LANCZOS)
+                        # OCR is deferred to a backfill phase after the batch is saved,
+                        # so images become searchable immediately instead of waiting on OCR
+                        ocr_text = ""
                         meta = MetadataService.extract_metadata(p)
                         thumb = ensure_thumb(p, self.thumbs_dir, img_hash)
                         images.append(img)
@@ -300,7 +345,7 @@ class ImageIndexer:
                     else:
                         info = self._process_document(p, img_hash)
                         ocr_text = info["text"]
-                        if self.use_ocr and len(ocr_text.strip()) < 40 and info["page_images"]:
+                        if ocr_enabled and len(ocr_text.strip()) < 40 and info["page_images"]:
                             # scanned PDF: fall back to OCR on the rendered pages
                             ocr_text = (ocr_text + "\n" + self._extract_text_from_images(info["page_images"])).strip()
                         meta = {
@@ -321,6 +366,7 @@ class ImageIndexer:
                         "ocr_text": ocr_text[: self.MAX_DOC_TEXT_CHARS], "thumb": thumb,
                         "indexed_at": utcnow(), "kind": kind, "pages": pages,
                     })
+                    batch_image_paths.append(path_str if kind == "image" else None)
                 except Exception as e:
                     print(f"[!] Error processing {path_str}: {e}")
 
@@ -346,6 +392,9 @@ class ImageIndexer:
             ids = []
             for row in rows:
                 ids.append(self.db.insert_file(row))
+            for row_idx, img_path in enumerate(batch_image_paths):
+                if img_path is not None and row_idx < len(ids):
+                    ocr_backfill.append((ids[row_idx], img_path))
             id_arr = np.asarray(ids, dtype=np.int64)
             self.index.add_with_ids(embeddings, id_arr)
 
@@ -360,6 +409,23 @@ class ImageIndexer:
             print(f"[index] Checkpoint: {self.db.count_files()} files, {self.index.ntotal} vectors")
 
         self._save_index()
+
+        # 7. OCR backfill: images are already searchable by embedding; run OCR
+        #    per file here so it can be paused/cancelled and reports real progress.
+        #    The FTS trigger on files.ocr_text keeps text search in sync.
+        if ocr_enabled and ocr_backfill:
+            self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=0)
+            for k, (fid, path_str) in enumerate(ocr_backfill):
+                self._check_cancel(queue, job_id)
+                try:
+                    text = self._extract_text(Path(path_str))
+                    if text:
+                        self.db.update_file(fid, {"ocr_text": text[: self.MAX_DOC_TEXT_CHARS]})
+                except Exception as e:
+                    print(f"[!] OCR backfill failed for {path_str}: {e}")
+                if k % 4 == 0 or k == len(ocr_backfill) - 1:
+                    self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=k + 1)
+
         self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
         print(f"[index] Done. Total: {self.db.count_files()} files")
         return self.db.count_files()
@@ -395,13 +461,25 @@ class ImageIndexer:
             print("[+] RapidOCR loaded")
         return self.ocr_reader
 
+    # OCR does not need full resolution; screens/photos are often 4K+, which
+    # makes RapidOCR take seconds per image. Capping the long edge keeps text
+    # readable while cutting OCR time several-fold.
+    OCR_MAX_EDGE = 1600
+    OCR_MAX_CHARS = 20000
+    EMBED_MAX_EDGE = 1024
+
     def _extract_text(self, image_path: Path) -> str:
         try:
             reader = self._get_ocr_reader()
-            result, _ = reader(str(image_path))
+            with Image.open(image_path) as im:
+                im = im.convert("RGB")
+                if max(im.size) > self.OCR_MAX_EDGE:
+                    im.thumbnail((self.OCR_MAX_EDGE, self.OCR_MAX_EDGE), Image.Resampling.LANCZOS)
+                result, _ = reader(np.asarray(im))
             if not result:
                 return ""
-            return "\n".join(line[1] for line in result if line and len(line) > 1 and line[1])
+            text = "\n".join(line[1] for line in result if line and len(line) > 1 and line[1])
+            return text[: self.OCR_MAX_CHARS]
         except Exception as e:
             print(f"OCR failed for {image_path}: {e}")
             return ""
@@ -693,8 +771,16 @@ class ImageIndexer:
 
         chunk = 1000
         for start in range(0, len(ids), chunk):
-            batch_ids = ids[start:start + chunk]
-            vecs = np.stack([self.index.reconstruct(i) for i in batch_ids]).astype(np.float32)
+            batch_ids = []
+            vec_list = []
+            for i in ids[start:start + chunk]:
+                v = self._reconstruct_or_none(i)
+                if v is not None:
+                    batch_ids.append(i)
+                    vec_list.append(v)
+            if not batch_ids:
+                continue
+            vecs = np.stack(vec_list).astype(np.float32)
             faiss.normalize_L2(vecs)
             k = min(10, len(ids))
             scores, nn = self.index.search(vecs, k)

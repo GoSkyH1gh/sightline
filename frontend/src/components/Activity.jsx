@@ -10,6 +10,7 @@ const PHASE_LABELS = {
   starting: 'Starting',
   scanning: 'Scanning files',
   hashing: 'Checking files',
+  processing: 'Indexing files',
   ocr: 'Reading text in images',
   embedding: 'Analyzing images',
   saving: 'Saving index',

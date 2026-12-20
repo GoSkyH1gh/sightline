@@ -1013,3 +1013,16 @@ input, select { font: inherit; color: inherit; }
 .dup-expand { margin-top: 8px; color: var(--text-2); }
 .dup-expand .rot { transform: rotate(180deg); }
 .dup-expand svg { transition: transform var(--dur) ease; }
+
+.ocr-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.ocr-toggle input { accent-color: var(--accent); margin: 0; }
+.ocr-toggle:hover { color: var(--text-2); }

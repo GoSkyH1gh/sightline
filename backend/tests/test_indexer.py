@@ -48,6 +48,55 @@ def test_incremental_add_modify_move_duplicate(indexer, photo_folder, db):
     assert indexer.num_images() == before + 1
 
 
+def test_cross_folder_duplicate_keeps_original(indexer, photo_folder, db, tmp_path):
+    """Copying a file into another indexed folder must clone the row there,
+    not delete the original row in the source folder."""
+    import shutil
+    indexer.index_folder(photo_folder)
+    before = indexer.num_images()
+    src_path = str((photo_folder / "red1.jpg").resolve())
+    assert db.get_file_by_path(src_path) is not None
+
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(photo_folder / "red1.jpg", other / "red1_copy.jpg")
+    indexer.index_folder(other)
+
+    assert indexer.num_images() == before + 1
+    assert db.get_file_by_path(src_path) is not None, "original row was deleted by cross-folder clone"
+    assert db.get_file_by_path(str((other / "red1_copy.jpg").resolve())) is not None
+
+    # re-indexing the source folder must not resurrect/delete anything either
+    indexer.index_folder(photo_folder)
+    assert db.get_file_by_path(src_path) is not None
+    assert indexer.num_images() == before + 1
+
+
+def test_dangling_row_without_vector_is_reconciled_on_boot(indexer, photo_folder, db, data_dir, model):
+    """A crash between DB insert and FAISS save leaves a row with no vector.
+    find_duplicates must not crash on it, and a reload must drop the row."""
+    indexer.index_folder(photo_folder)
+    before = indexer.num_images()
+    dangling = db.insert_file({
+        "path": str(photo_folder / "ghost.jpg"), "folder": str(photo_folder),
+        "hash": "deadbeef", "mtime": 1.0, "size_bytes": 1, "width": 1, "height": 1,
+        "date_taken": None, "camera_model": None, "gps_lat": None, "gps_lon": None,
+        "ocr_text": "", "thumb": "", "indexed_at": "2026-01-01T00:00:00+00:00",
+        "kind": "image", "pages": 1,
+    })
+    assert db.count_files() == before + 1
+
+    # duplicates endpoint must tolerate the missing vector
+    dups = indexer.find_duplicates()
+    assert "exact" in dups and "near" in dups
+
+    # reload: reconcile drops the dangling row
+    from indexer import ImageIndexer
+    indexer2 = ImageIndexer(model, db, index_dir=str(data_dir), use_ocr=False, classifier=None)
+    assert indexer2.num_images() == before
+    assert db.get_file(dangling) is None
+
+
 def test_remove_folder(indexer, photo_folder, db):
     indexer.index_folder(photo_folder)
     removed = indexer.remove_folder(photo_folder)

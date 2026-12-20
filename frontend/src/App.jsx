@@ -88,6 +88,7 @@ export default function App() {
   const [months, setMonths] = useState([])
   const [docViewer, setDocViewer] = useState(null)
   const [folderInput, setFolderInput] = useState('')
+  const [ocrOnIndex, setOcrOnIndex] = useState(true)
   const [useHybrid, setUseHybrid] = useState(true)
   const [search, setSearch] = useState({ query: '', results: null, loading: false, error: null })
   const [library, setLibrary] = useState({ files: [], total: 0, loading: false, error: null })
@@ -105,6 +106,8 @@ export default function App() {
 
   useEffect(() => { filtersRef.current = filters }, [filters])
   useEffect(() => { folderRef.current = activeFolder }, [activeFolder])
+  const viewRef = useRef(view)
+  useEffect(() => { viewRef.current = view }, [view])
 
   const navigate = useCallback((v) => {
     if (VIEWS.includes(v)) window.location.hash = `#/${v}`
@@ -274,9 +277,9 @@ export default function App() {
 
   // ------------------------------------------------------------------ actions
 
-  const handleAddFolder = useCallback(async (path) => {
+  const handleAddFolder = useCallback(async (path, ocr = true) => {
     try {
-      await api.indexFolder(path)
+      await api.indexFolder(path, ocr)
       setFolderInput('')
       toast.success('Indexing started in the background')
     } catch (e) {
@@ -367,12 +370,24 @@ export default function App() {
   }, [navigate])
 
   const handleFolderClick = useCallback((folder) => {
-    setActiveFolder((cur) => (cur === folder ? '' : folder))
+    const next = folderRef.current === folder ? '' : folder
+    setActiveFolder(next)
     navigate('library')
+    // keep the scope in the URL so it survives reload and is shareable;
+    // pushState after navigate — the queued hashchange then reads this URL
+    const p = new URLSearchParams()
+    if (next) p.set('folder', next)
+    window.history.pushState(null, '', `#/library${p.toString() ? `?${p}` : ''}`)
   }, [navigate])
 
   const handleFiltersChange = useCallback((patch) => {
-    setFilters((f) => ({ ...f, ...patch }))
+    setFilters((f) => {
+      const next = { ...f, ...patch }
+      // keep active filters in the URL for the current view (shareable/reload-safe)
+      const params = filtersToParams(viewRef.current === 'search' ? queryRef.current : '', folderRef.current, next)
+      window.history.pushState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
+      return next
+    })
   }, [])
 
   // ------------------------------------------------------------------ drag & drop
@@ -517,6 +532,8 @@ export default function App() {
         onRemoveFolder={handleRemoveFolder}
         folderInput={folderInput}
         setFolderInput={setFolderInput}
+        ocrOnIndex={ocrOnIndex}
+        setOcrOnIndex={setOcrOnIndex}
         tags={tags}
         activeTag={activeTag}
         onTagClick={handleTagClick}
@@ -533,6 +550,7 @@ export default function App() {
           onSearch={runSearch}
         />
         <SearchFilters
+          key={view} // reset popover state when switching views
           folders={folders}
           tags={tags}
           months={months}
