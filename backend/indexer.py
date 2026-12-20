@@ -12,6 +12,7 @@ import hashlib
 import os
 import re
 import threading
+from datetime import datetime
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
@@ -32,10 +33,23 @@ class JobCancelled(Exception):
 
 
 class ImageIndexer:
-    SUPPORTED_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+    IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+    DOC_FORMATS = {".pdf", ".txt", ".md", ".docx"}
+    SUPPORTED_FORMATS = IMAGE_FORMATS | DOC_FORMATS
     BATCH_SIZE = 200
     HNSW_M = 32
     NEAR_DUP_THRESHOLD = 0.97
+    MAX_PDF_PAGES_EMBED = 3     # pages rendered for embedding/OCR; text covers all pages
+    MAX_DOC_TEXT_CHARS = 200_000
+
+    @classmethod
+    def _kind_for(cls, path: Path) -> str:
+        ext = path.suffix.lower()
+        if ext in cls.IMAGE_FORMATS:
+            return "image"
+        if ext == ".pdf":
+            return "pdf"
+        return "doc"
 
     def __init__(self, model: EmbeddingModel, db: Database, index_dir: str = "./index_data",
                  use_ocr: bool = True, classifier: Optional[TagClassifier] = None,
@@ -215,11 +229,15 @@ class ImageIndexer:
             src = self.db.find_by_hash(img_hash)
             if src is not None and src["path"] != path_str:
                 clone_specs.append((path_str, src["id"], img_hash, mtime))
+                if row is not None:
+                    deleted_ids.append(row["id"])  # path now holds a copy of another file
             elif src is not None and src["path"] == path_str:
                 # same content at same path but mtime moved: just refresh mtime
                 keep_ids.append(src["id"])
                 self.db.update_file(src["id"], {"mtime": mtime})
             else:
+                if row is not None:
+                    deleted_ids.append(row["id"])  # content changed in place: drop the old row
                 to_process.append((path_str, img_hash, mtime))
 
         self._progress(job_id, phase="embedding", total=len(to_process), processed=0)
@@ -241,6 +259,7 @@ class ImageIndexer:
                 "date_taken": src["date_taken"], "camera_model": src["camera_model"],
                 "gps_lat": src["gps_lat"], "gps_lon": src["gps_lon"],
                 "ocr_text": src["ocr_text"], "thumb": src["thumb"], "indexed_at": utcnow(),
+                "kind": src["kind"], "pages": src["pages"],
             }
             new_id = self.db.insert_file(row)
             self.index.add_with_ids(np.asarray([vec], dtype=np.float32), np.asarray([new_id], dtype=np.int64))
@@ -263,31 +282,65 @@ class ImageIndexer:
             batch = to_process[i:i + self.BATCH_SIZE]
 
             self._progress(job_id, phase="ocr", total=len(to_process), processed=i)
-            images, rows, hashes = [], [], []
+            images: list = []        # PIL image to embed per row (None for text-only docs)
+            embed_texts: list = []   # text to embed per row when there is no image
+            rows = []
             for path_str, img_hash, mtime in batch:
                 try:
                     p = Path(path_str)
-                    img = Image.open(p).convert("RGB")
-                    ocr_text = self._extract_text(p) if self.use_ocr else ""
-                    meta = MetadataService.extract_metadata(p)
-                    thumb = ensure_thumb(p, self.thumbs_dir, img_hash)
-                    images.append(img)
+                    kind = self._kind_for(p)
+                    if kind == "image":
+                        img = Image.open(p).convert("RGB")
+                        ocr_text = self._extract_text(p) if self.use_ocr else ""
+                        meta = MetadataService.extract_metadata(p)
+                        thumb = ensure_thumb(p, self.thumbs_dir, img_hash)
+                        images.append(img)
+                        embed_texts.append(None)
+                        pages = 1
+                    else:
+                        info = self._process_document(p, img_hash)
+                        ocr_text = info["text"]
+                        if self.use_ocr and len(ocr_text.strip()) < 40 and info["page_images"]:
+                            # scanned PDF: fall back to OCR on the rendered pages
+                            ocr_text = (ocr_text + "\n" + self._extract_text_from_images(info["page_images"])).strip()
+                        meta = {
+                            "size_bytes": os.path.getsize(p),
+                            "width": info["width"], "height": info["height"],
+                            "date_taken": info["date_taken"], "camera_model": None,
+                            "gps_lat": None, "gps_lon": None,
+                        }
+                        thumb = info["thumb"]
+                        images.append(info["page_images"][0] if info["page_images"] else None)
+                        embed_texts.append(info["embed_text"])
+                        pages = info["pages"]
                     rows.append({
                         "path": path_str, "folder": folder_str, "hash": img_hash, "mtime": mtime,
                         "size_bytes": meta["size_bytes"], "width": meta["width"], "height": meta["height"],
                         "date_taken": meta["date_taken"], "camera_model": meta["camera_model"],
                         "gps_lat": meta["gps_lat"], "gps_lon": meta["gps_lon"],
-                        "ocr_text": ocr_text, "thumb": thumb, "indexed_at": utcnow(),
+                        "ocr_text": ocr_text[: self.MAX_DOC_TEXT_CHARS], "thumb": thumb,
+                        "indexed_at": utcnow(), "kind": kind, "pages": pages,
                     })
-                    hashes.append(img_hash)
                 except Exception as e:
                     print(f"[!] Error processing {path_str}: {e}")
 
-            if not images:
+            if not rows:
                 continue
 
             self._progress(job_id, phase="embedding", total=len(to_process), processed=i + len(batch))
-            embeddings = np.asarray(self.model.encode_images(images), dtype=np.float32)
+            # embed images as images, text-only documents as text; keep row order
+            embeddings = np.zeros((len(rows), self.model.embedding_dim), dtype=np.float32)
+            img_idx = [i for i in range(len(rows)) if i < len(images) and images[i] is not None]
+            if img_idx:
+                vecs = np.asarray(self.model.encode_images([images[i] for i in img_idx]), dtype=np.float32)
+                for i, v in zip(img_idx, vecs):
+                    embeddings[i] = v
+            txt_idx = [i for i in range(len(rows))
+                       if i < len(embed_texts) and embed_texts[i] and (i >= len(images) or images[i] is None)]
+            if txt_idx:
+                vecs = np.asarray([self.model.encode_text(embed_texts[i]) for i in txt_idx], dtype=np.float32)
+                for i, v in zip(txt_idx, vecs):
+                    embeddings[i] = v
             faiss.normalize_L2(embeddings)
 
             ids = []
@@ -352,6 +405,123 @@ class ImageIndexer:
         except Exception as e:
             print(f"OCR failed for {image_path}: {e}")
             return ""
+
+    # ------------------------------------------------------------- documents
+
+    def _extract_text_from_images(self, images: list) -> str:
+        """OCR already-rendered page images (scanned PDFs)."""
+        try:
+            reader = self._get_ocr_reader()
+            out = []
+            for img in images:
+                result, _ = reader(np.asarray(img))
+                if result:
+                    out.extend(line[1] for line in result if line and len(line) > 1 and line[1])
+            return "\n".join(out)
+        except Exception as e:
+            print(f"OCR failed: {e}")
+            return ""
+
+    def _image_thumb(self, img: Image.Image, content_hash: str, size: int = 320) -> str:
+        """Thumbnail from an in-memory image (rendered PDF page)."""
+        name = f"{content_hash}.jpg"
+        out = self.thumbs_dir / name
+        if out.exists():
+            return name
+        im = img.convert("RGB")
+        im.thumbnail((size, size), Image.Resampling.LANCZOS)
+        tmp = self.thumbs_dir / f".{content_hash}.tmp.jpg"
+        im.save(tmp, format="JPEG", quality=82, progressive=True, optimize=True)
+        tmp.replace(out)
+        return name
+
+    def _doc_thumb(self, path: Path, content_hash: str) -> str:
+        """Generated 'document card' thumbnail for text-only docs (txt/md/docx)."""
+        from PIL import ImageDraw
+        name = f"{content_hash}.jpg"
+        out = self.thumbs_dir / name
+        if out.exists():
+            return name
+        ext = path.suffix.upper().lstrip(".") or "DOC"
+        img = Image.new("RGB", (320, 320), (24, 26, 32))
+        d = ImageDraw.Draw(img)
+        d.polygon([(236, 0), (320, 84), (320, 0)], fill=(36, 39, 50))
+        d.rectangle([42, 44, 278, 278], outline=(62, 66, 80), width=2)
+        d.text((58, 58), ext, fill=(245, 180, 60))
+        y = 100
+        for w in (180, 200, 160, 190, 140, 170, 110):
+            if y > 250:
+                break
+            d.rectangle([58, y, 58 + w, y + 9], fill=(88, 93, 108))
+            y += 24
+        tmp = self.thumbs_dir / f".{content_hash}.tmp.jpg"
+        img.save(tmp, format="JPEG", quality=85)
+        tmp.replace(out)
+        return name
+
+    @staticmethod
+    def _docx_text(path: Path) -> str:
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("word/document.xml").decode("utf-8", "ignore")
+        xml = re.sub(r"</w:p>", "\n", xml)
+        return re.sub(r"<[^>]+>", "", xml)
+
+    def _process_pdf(self, path: Path, content_hash: str) -> dict:
+        import pymupdf
+        doc = pymupdf.open(str(path))
+        try:
+            pages = doc.page_count
+            rect = doc[0].rect if pages else None
+            text_parts, total = [], 0
+            for i in range(pages):
+                t = doc[i].get_text()
+                text_parts.append(t)
+                total += len(t)
+                if total > self.MAX_DOC_TEXT_CHARS:
+                    break
+            page_images = []
+            for i in range(min(pages, self.MAX_PDF_PAGES_EMBED)):
+                pix = doc[i].get_pixmap(matrix=pymupdf.Matrix(2, 2))
+                page_images.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
+            date_taken = None
+            m = re.match(r"D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})",
+                         (doc.metadata or {}).get("creationDate") or "")
+            if m:
+                try:
+                    date_taken = datetime(*(int(x) for x in m.groups())).isoformat()
+                except ValueError:
+                    pass
+            thumb = (self._image_thumb(page_images[0], content_hash) if page_images
+                     else self._doc_thumb(path, content_hash))
+            return {
+                "text": "\n".join(text_parts),
+                "pages": pages,
+                "width": int(rect.width) if rect else None,
+                "height": int(rect.height) if rect else None,
+                "date_taken": date_taken,
+                "thumb": thumb,
+                "page_images": page_images,
+                "embed_text": None,  # PDFs embed visually (page 1) like images
+            }
+        finally:
+            doc.close()
+
+    def _process_document(self, path: Path, content_hash: str) -> dict:
+        ext = path.suffix.lower()
+        if ext == ".pdf":
+            return self._process_pdf(path, content_hash)
+        text = self._docx_text(path) if ext == ".docx" else path.read_text(encoding="utf-8", errors="ignore")
+        text = text[: self.MAX_DOC_TEXT_CHARS]
+        return {
+            "text": text,
+            "pages": 1,
+            "width": None, "height": None,
+            "date_taken": None,
+            "thumb": self._doc_thumb(path, content_hash),
+            "page_images": [],
+            "embed_text": text[:4000],
+        }
 
     # ------------------------------------------------------------- search
 
@@ -428,8 +598,13 @@ class ImageIndexer:
             "ocr_text": row["ocr_text"] or "",
             "thumb": row["thumb"],
             "date_taken": row["date_taken"],
+            "indexed_at": row["indexed_at"],
             "width": row["width"],
             "height": row["height"],
+            "kind": row["kind"],
+            "pages": row["pages"],
+            "gps_lat": row["gps_lat"],
+            "gps_lon": row["gps_lon"],
         }
 
     def _search_ids(self, query_vec, top_k, folder_filters, use_hybrid, query_text="") -> list[dict]:
@@ -461,7 +636,11 @@ class ImageIndexer:
             results.append(self._row_to_result(row, combined, sem, text))
 
         results.sort(key=lambda r: r["score"], reverse=True)
-        return results[:top_k]
+        results = results[:top_k]
+        tag_map = self.db.tags_for_files([r["id"] for r in results])
+        for r in results:
+            r["tags"] = [t["name"] for t in tag_map.get(r["id"], [])]
+        return results
 
     def search(self, query: str, top_k: int = 20, use_hybrid: bool = True,
                folder_filters: Optional[List[str]] = None) -> List[dict]:
@@ -482,6 +661,8 @@ class ImageIndexer:
         path = Path(image_path)
         if not path.exists():
             raise FileNotFoundError(f"Image not found: {image_path}")
+        if path.suffix.lower() not in self.IMAGE_FORMATS:
+            raise ValueError("Similar-image search is only available for image files")
         with Image.open(path) as img:
             return self.search_by_image(img.convert("RGB"), top_k, folder_filters)
 
@@ -561,19 +742,24 @@ class ImageIndexer:
         for c in clusters:
             sid = c["sample_id"]
             c["sample_thumb"] = rows[sid]["thumb"] if sid in rows else None
+            c["sample_path"] = rows[sid]["path"] if sid in rows else None
         return clusters
 
     def list_tags(self, limit: int = 60) -> list[dict]:
         return self.db.list_tags(limit)
 
     def browse(self, folder: Optional[str] = None, tag: Optional[str] = None,
-               month: Optional[str] = None, limit: int = 200, offset: int = 0) -> dict:
-        rows, total = self.db.list_files(folder=folder, tag=tag, month=month, limit=limit, offset=offset)
+               month: Optional[str] = None, limit: int = 200, offset: int = 0,
+               cluster: Optional[str] = None, kind: Optional[str] = None) -> dict:
+        rows, total = self.db.list_files(folder=folder, tag=tag, month=month, limit=limit,
+                                         offset=offset, cluster=cluster, kind=kind)
         return {
             "total": total,
             "files": [{
                 "id": r["id"], "image_path": r["path"], "thumb": r["thumb"],
-                "date_taken": r["date_taken"], "width": r["width"], "height": r["height"],
-                "ocr_text": r["ocr_text"],
+                "date_taken": r["date_taken"], "indexed_at": r["indexed_at"],
+                "width": r["width"], "height": r["height"],
+                "ocr_text": r["ocr_text"], "kind": r["kind"], "pages": r["pages"],
+                "gps_lat": r["gps_lat"], "gps_lon": r["gps_lon"],
             } for r in rows],
         }

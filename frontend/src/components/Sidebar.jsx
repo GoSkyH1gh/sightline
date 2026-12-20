@@ -1,9 +1,10 @@
-import { Search, Images, CalendarDays, Copy, FolderPlus, Folder, X, Activity as ActivityIcon } from 'lucide-react'
+import { Search, Images, CalendarDays, Copy, MapPin, FolderPlus, Folder, X, Activity as ActivityIcon } from 'lucide-react'
 
 const NAV = [
   { id: 'search', label: 'Search', icon: Search },
   { id: 'library', label: 'Library', icon: Images },
   { id: 'timeline', label: 'Timeline', icon: CalendarDays },
+  { id: 'locations', label: 'Locations', icon: MapPin },
   { id: 'duplicates', label: 'Duplicates', icon: Copy },
   { id: 'activity', label: 'Activity', icon: ActivityIcon },
 ]
@@ -17,6 +18,7 @@ export default function Sidebar({
   folders, onAddFolder, onRemoveFolder, folderInput, setFolderInput,
   tags, activeTag, onTagClick,
   activeJobs,
+  activeFolder, onFolderClick,
 }) {
   return (
     <nav className="sidebar" aria-label="Sidebar">
@@ -66,9 +68,17 @@ export default function Sidebar({
         )}
         <div className="folder-list">
           {folders.map((f) => (
-            <div className="folder-row" key={f} title={f}>
-              <Folder size={14} className="nav-icon" />
-              <span className="folder-path">{f}</span>
+            <div className={`folder-row ${activeFolder === f ? 'active' : ''}`} key={f}>
+              <button
+                type="button"
+                className="folder-btn"
+                onClick={() => onFolderClick(f)}
+                title={`${f} — click to browse only this folder`}
+                aria-pressed={activeFolder === f}
+              >
+                <Folder size={14} className="nav-icon" />
+                <span className="folder-path">{f.split(/[\\/]/).filter(Boolean).pop() || f}</span>
+              </button>
               <button
                 type="button"
                 className="icon-btn"
@@ -121,7 +131,7 @@ export default function Sidebar({
       <div className="side-foot">
         <div className="status-line">
           <span>
-            {numImages.toLocaleString()} images in {numFolders} folder{numFolders === 1 ? '' : 's'}
+            {numImages.toLocaleString()} files in {numFolders} folder{numFolders === 1 ? '' : 's'}
           </span>
         </div>
       </div>

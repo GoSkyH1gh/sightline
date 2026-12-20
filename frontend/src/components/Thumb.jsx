@@ -17,14 +17,27 @@ export default function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
   useEffect(() => {
     if (loadedFor === item.image_path) return
     let cancelled = false
-    thumbUrl(item.image_path)
-      .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
-      .catch(() => { if (!cancelled) setLoadedFor(item.image_path) })
+    let attempts = 0
+    const load = () => {
+      thumbUrl(item.image_path)
+        .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
+        .catch(() => {
+          if (cancelled) return
+          attempts += 1
+          // transient failures (e.g. backend restarted mid-session) get a
+          // couple of retries before we give up and show "unavailable"
+          if (attempts < 3) setTimeout(load, 800 * attempts)
+          else setLoadedFor(item.image_path)
+        })
+    }
+    load()
     return () => { cancelled = true }
   }, [item.image_path, loadedFor])
 
   const ready = loadedFor === item.image_path
   const failed = ready && !src
+  const kind = item.kind || 'image'
+  const ext = kind === 'image' ? '' : (item.image_path.split('.').pop() || 'doc').toLowerCase()
 
   return (
     <div className="thumb-wrap">
@@ -32,7 +45,7 @@ export default function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
         type="button"
         className="thumb"
         onClick={() => onOpen?.(item)}
-        aria-label={`Open ${item.image_path}`}
+        aria-label={`Open ${kind === 'image' ? 'image' : 'document'} ${item.image_path}`}
         title={item.image_path}
       >
         {ready && src && (
@@ -40,10 +53,11 @@ export default function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
         )}
         {failed && <span className="thumb-badge">unavailable</span>}
         {badge != null && <span className="thumb-badge">{badge}</span>}
+        {kind !== 'image' && <span className="thumb-kind">{ext}</span>}
       </button>
       {(onSimilar || onReveal) && (
         <span className="thumb-actions">
-          {onSimilar && (
+          {onSimilar && kind === 'image' && (
             <button
               type="button"
               className="icon-btn"

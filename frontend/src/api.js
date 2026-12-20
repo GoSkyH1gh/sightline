@@ -42,6 +42,38 @@ export async function initApi() {
   }
 }
 
+// Fetch with the bearer token. In dev mode the sidecar rotates its token on
+// every launch, so a 401 means the page outlived a backend restart: refresh
+// the token once from /dev/token and retry. Inside Tauri the token is owned by
+// the shell, so there is nothing to refresh there.
+async function refreshDevToken() {
+  if (isTauri()) return false
+  try {
+    const res = await fetch(`${API_URL}/dev/token`)
+    if (!res.ok) return false
+    token = (await res.json()).token
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function authedFetch(url, { method = 'GET', body, rawBody, signal } = {}) {
+  const payload = rawBody !== undefined ? rawBody : (body ? JSON.stringify(body) : undefined)
+  const make = () => fetch(url, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: payload,
+    signal,
+  })
+  let res = await make()
+  if (res.status === 401 && (await refreshDevToken())) res = await make()
+  return res
+}
+
 export async function api(path, { method = 'GET', body, params, signal } = {}) {
   const url = new URL(`${API_URL}${path}`)
   if (params) {
@@ -49,15 +81,7 @@ export async function api(path, { method = 'GET', body, params, signal } = {}) {
       if (v !== null && v !== undefined && v !== '') url.searchParams.set(k, v)
     }
   }
-  const res = await fetch(url, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body ? JSON.stringify(body) : undefined,
-    signal,
-  })
+  const res = await authedFetch(url, { method, body, signal })
   if (!res.ok) {
     let detail = res.statusText
     try {
@@ -83,12 +107,7 @@ export const searchImageFile = (file, { topK = 100, signal } = {}) => {
   fd.append('file', file)
   const url = new URL(`${API_URL}/api/search-image`)
   url.searchParams.set('top_k', topK)
-  return fetch(url, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: fd,
-    signal,
-  }).then(async (res) => {
+  return authedFetch(url, { method: 'POST', signal, rawBody: fd }).then(async (res) => {
     if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).detail || res.statusText)
     return res.json()
   })
@@ -102,8 +121,8 @@ export const pauseJob = (jobId) => api(`/api/jobs/${jobId}/pause`, { method: 'PO
 export const resumeJob = (jobId) => api(`/api/jobs/${jobId}/resume`, { method: 'POST' })
 
 export const cancelJob = (jobId) => api(`/api/jobs/${jobId}/cancel`, { method: 'POST' })
-export const listFiles = ({ folder = null, tag = null, month = null, limit = 200, offset = 0, signal } = {}) =>
-  api('/api/files', { params: { folder, tag, month, limit, offset }, signal })
+export const listFiles = ({ folder = null, tag = null, month = null, limit = 200, offset = 0, cluster = null, kind = null, signal } = {}) =>
+  api('/api/files', { params: { folder, tag, month, limit, offset, cluster, kind }, signal })
 export const getTimeline = (signal) => api('/api/timeline', { signal })
 export const getLocations = (signal) => api('/api/locations', { signal })
 export const getTags = (signal) => api('/api/tags', { signal })
@@ -120,7 +139,7 @@ async function blobUrl(path, endpoint, signal) {
   if (blobCache.has(path)) return blobCache.get(path)
   const url = new URL(`${API_URL}${endpoint}`)
   url.searchParams.set('path', path)
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal })
+  const res = await authedFetch(url, { signal })
   if (!res.ok) throw new ApiError(res.status, 'Media not found')
   const blob = await res.blob()
   const objUrl = URL.createObjectURL(blob)
@@ -136,6 +155,25 @@ async function blobUrl(path, endpoint, signal) {
 
 export const thumbUrl = (path, signal) => blobUrl(path, '/api/thumb', signal)
 export const imageUrl = (path, signal) => blobUrl(path, '/image', signal)
+
+// Rendered PDF pages (cached server-side); keyed separately from thumbs.
+const renderCache = new Map()
+
+export const renderUrl = (path, page = 1, width = 1400, signal) => {
+  const key = `${path}|${page}|${width}`
+  if (renderCache.has(key)) return Promise.resolve(renderCache.get(key))
+  const url = new URL(`${API_URL}/api/render`)
+  url.searchParams.set('path', path)
+  url.searchParams.set('page', page)
+  url.searchParams.set('width', width)
+  return authedFetch(url, { signal })
+    .then(async (res) => {
+      if (!res.ok) throw new ApiError(res.status, 'Could not render page')
+      const objUrl = URL.createObjectURL(await res.blob())
+      renderCache.set(key, objUrl)
+      return objUrl
+    })
+}
 
 // --- desktop-shell helpers -------------------------------------------------
 

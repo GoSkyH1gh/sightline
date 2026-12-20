@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Search } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import Sidebar from './components/Sidebar'
 import SearchBar from './components/SearchBar'
@@ -8,29 +9,84 @@ import Timeline from './components/Timeline'
 import Duplicates from './components/Duplicates'
 
 import Activity from './components/Activity'
-import { OnboardingEmpty, NoResults, SearchIdle, BackendDown, ErrorBanner } from './components/States'
+import Locations from './components/Locations'
+import DocumentView from './components/DocumentView'
+import SearchFilters from './components/SearchFilters'
+import { OnboardingEmpty, NoResults, SearchIdle, BackendDown, ErrorBanner, EmptyState } from './components/States'
 import * as api from './api'
 
-const VIEWS = ['search', 'library', 'timeline', 'duplicates', 'activity']
-const VIEW_TITLES = { search: 'Search', library: 'Library', timeline: 'Timeline', duplicates: 'Duplicates', activity: 'Activity' }
+const VIEWS = ['search', 'library', 'timeline', 'duplicates', 'locations', 'activity']
+const VIEW_TITLES = { search: 'Search', library: 'Library', timeline: 'Timeline', duplicates: 'Duplicates', locations: 'Locations', activity: 'Activity' }
+
+const DEFAULT_FILTERS = { tag: '', month: '', kind: '', sort: 'relevance', min: 0 }
 
 function parseHash() {
   const h = window.location.hash.replace(/^#\/?/, '')
   const [v, qs] = h.split('?')
+  const p = new URLSearchParams(qs || '')
   return {
     view: VIEWS.includes(v) ? v : 'search',
-    q: new URLSearchParams(qs || '').get('q') || '',
+    q: p.get('q') || '',
+    folder: p.get('folder') || '',
+    filters: {
+      tag: p.get('tag') || '',
+      month: p.get('month') || '',
+      kind: p.get('kind') || '',
+      sort: p.get('sort') || 'relevance',
+      min: p.get('min') ? Number(p.get('min')) : 0,
+    },
   }
+}
+
+function filtersToParams(q, folder, filters) {
+  const p = new URLSearchParams()
+  if (q) p.set('q', q)
+  if (folder) p.set('folder', folder)
+  if (filters.tag) p.set('tag', filters.tag)
+  if (filters.month) p.set('month', filters.month)
+  if (filters.kind) p.set('kind', filters.kind)
+  if (filters.sort !== 'relevance') p.set('sort', filters.sort)
+  if (filters.min > 0) p.set('min', String(filters.min))
+  return p
+}
+
+function Chip({ label, onClear }) {
+  return (
+    <span className="filter-chip">
+      {label}
+      <button type="button" className="icon-btn" aria-label={`Remove filter ${label}`} onClick={onClear}>&times;</button>
+    </span>
+  )
+}
+
+function applyFilters(results, f) {
+  let out = results
+  if (f.tag) out = out.filter((r) => (r.tags || []).includes(f.tag))
+  if (f.month) out = out.filter((r) => (r.date_taken || r.indexed_at || '').slice(0, 7) === f.month)
+  if (f.kind === 'image') out = out.filter((r) => (r.kind || 'image') === 'image')
+  if (f.kind === 'doc') out = out.filter((r) => (r.kind || 'image') !== 'image')
+  if (f.min > 0) out = out.filter((r) => r.score * 100 >= f.min)
+  if (f.sort === 'date') {
+    out = [...out].sort((a, b) =>
+      (b.date_taken || b.indexed_at || '').localeCompare(a.date_taken || a.indexed_at || ''))
+  }
+  return out
 }
 
 export default function App() {
   const [ready, setReady] = useState(false)
   const [fatal, setFatal] = useState(null)
   const [status, setStatus] = useState(null)
+  const statusRef = useRef(null)
+  useEffect(() => { statusRef.current = status }, [status])
   const [jobs, setJobs] = useState(null)
   const [tags, setTags] = useState([])
   const [view, setView] = useState(() => parseHash().view)
   const [activeTag, setActiveTag] = useState(null)
+  const [activeFolder, setActiveFolder] = useState('')
+  const [filters, setFilters] = useState(DEFAULT_FILTERS)
+  const [months, setMonths] = useState([])
+  const [docViewer, setDocViewer] = useState(null)
   const [folderInput, setFolderInput] = useState('')
   const [useHybrid, setUseHybrid] = useState(true)
   const [search, setSearch] = useState({ query: '', results: null, loading: false, error: null })
@@ -44,6 +100,11 @@ export default function App() {
   const queryRef = useRef('')
   const readyRef = useRef(false)
   const runSearchRef = useRef(null)
+  const filtersRef = useRef(filters)
+  const folderRef = useRef(activeFolder)
+
+  useEffect(() => { filtersRef.current = filters }, [filters])
+  useEffect(() => { folderRef.current = activeFolder }, [activeFolder])
 
   const navigate = useCallback((v) => {
     if (VIEWS.includes(v)) window.location.hash = `#/${v}`
@@ -54,25 +115,25 @@ export default function App() {
   // hash routing; the search query lives in the hash so searches are
   // shareable and back/forward steps through them
   useEffect(() => {
-    const onHash = () => {
-      const { view: v, q } = parseHash()
+    const applyHash = (run) => {
+      const { view: v, q, folder, filters: f } = parseHash()
       setView(v)
-      if (v === 'search' && q && q !== queryRef.current && readyRef.current) {
-        runSearchRef.current?.(q)
+      setActiveFolder(folder)
+      setFilters(f)
+      if (run && v === 'search' && q && q !== queryRef.current && readyRef.current) {
+        runSearchRef.current?.(q, { folder, filters: f })
       }
     }
+    const onHash = () => applyHash(true)
     window.addEventListener('hashchange', onHash)
     // initial deep link, once the API token is available
-    const { q } = parseHash()
-    if (q) {
-      const iv = setInterval(() => {
-        if (readyRef.current) {
-          clearInterval(iv)
-          runSearchRef.current?.(q)
-        }
-      }, 500)
-    }
-    return () => window.removeEventListener('hashchange', onHash)
+    const iv = setInterval(() => {
+      if (readyRef.current) {
+        clearInterval(iv)
+        applyHash(true)
+      }
+    }, 500)
+    return () => { window.removeEventListener('hashchange', onHash); clearInterval(iv) }
   }, [])
 
   const connect = useCallback(async () => {
@@ -86,7 +147,9 @@ export default function App() {
     connect().catch((e) => setFatal(e))
   }, [connect])
 
-  // poll status + jobs (local, cheap); refresh tags when the index size changes
+  // poll status + jobs (local, cheap); refresh tags when the index size changes.
+  // Deps are [ready] only: including `status` re-subscribed every tick and the
+  // cleanup flag cancelled the in-flight tags/timeline fetch before it landed.
   useEffect(() => {
     if (!ready) return
     let cancelled = false
@@ -98,35 +161,46 @@ export default function App() {
         setJobs(j)
         setFatal(null)
         if (s.num_images !== lastCountRef.current) {
-          lastCountRef.current = s.num_images
-          api.getTags().then((t) => { if (!cancelled) setTags(t) }).catch(() => {})
+          try {
+            const [t, tl] = await Promise.all([api.getTags(), api.getTimeline()])
+            if (cancelled) return
+            setTags(t)
+            setMonths(tl.map((b) => b.ym))
+            lastCountRef.current = s.num_images // only mark as loaded on success
+          } catch { /* leave lastCountRef unchanged so the next tick retries */ }
         }
       } catch (e) {
-        if (!cancelled && !status) setFatal(e)
+        if (!cancelled && !statusRef.current) setFatal(e)
       }
     }
     tick()
     const iv = setInterval(tick, 2500)
     return () => { cancelled = true; clearInterval(iv) }
-  }, [ready, status])
+  }, [ready])
 
   // ------------------------------------------------------------------ search
 
-  const runSearch = useCallback(async (query, hybrid = useHybrid) => {
+  const runSearch = useCallback(async (query, opts = {}) => {
     abortRef.current?.abort()
     const ac = new AbortController()
     abortRef.current = ac
     queryRef.current = query
+    const hybrid = opts.hybrid ?? useHybrid
+    const folder = opts.folder !== undefined ? opts.folder : folderRef.current
+    const f = opts.filters || filtersRef.current
     // pushState (not location.hash) so this doesn't re-trigger the hashchange handler
-    window.history.pushState(null, '', `#/search${query ? `?q=${encodeURIComponent(query)}` : ''}`)
+    const params = filtersToParams(query, folder, f)
+    window.history.pushState(null, '', `#/search${params.toString() ? `?${params}` : ''}`)
     setView('search')
     setSearch((s) => ({ ...s, query, loading: true, error: null }))
     try {
-      const results = await api.search(query, {
-        topK: 100,
+      let results = await api.search(query, {
+        topK: 300,
         useHybrid: hybrid,
+        folderPaths: folder ? [folder] : null,
         signal: ac.signal,
       })
+      results = applyFilters(results, f)
       setSearch({ query, results, loading: false, error: null })
       setLiveMsg(`${results.length} result${results.length === 1 ? '' : 's'} for \u201C${query}\u201D`)
     } catch (e) {
@@ -134,6 +208,12 @@ export default function App() {
       setSearch((s) => ({ ...s, loading: false, error: e }))
     }
   }, [useHybrid])
+
+  // re-run the current search when filters or the folder scope change
+  useEffect(() => {
+    if (ready && view === 'search' && queryRef.current) runSearchRef.current?.(queryRef.current)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters, activeFolder, ready])
 
   useEffect(() => { runSearchRef.current = runSearch }, [runSearch])
 
@@ -168,24 +248,29 @@ export default function App() {
 
   // ------------------------------------------------------------------ library
 
+  const libTag = activeTag || filters.tag || null
+  const libFolder = activeFolder || null
+  const libMonth = filters.month || null
+  const libKind = filters.kind || null
+
   useEffect(() => {
     if (!ready || view !== 'library') return
     const ac = new AbortController()
     setLibrary((l) => ({ ...l, loading: true, error: null }))
-    api.listFiles({ tag: activeTag, limit: 200, offset: 0, signal: ac.signal })
+    api.listFiles({ folder: libFolder, tag: libTag, month: libMonth, kind: libKind, limit: 200, offset: 0, signal: ac.signal })
       .then((r) => setLibrary({ files: r.files, total: r.total, loading: false, error: null }))
       .catch((e) => { if (e.name !== 'AbortError') setLibrary((l) => ({ ...l, loading: false, error: e })) })
     return () => ac.abort()
-  }, [ready, view, activeTag])
+  }, [ready, view, libTag, libFolder, libMonth, libKind])
 
   const loadMore = useCallback(async () => {
     try {
-      const r = await api.listFiles({ tag: activeTag, limit: 200, offset: library.files.length })
+      const r = await api.listFiles({ folder: libFolder, tag: libTag, month: libMonth, kind: libKind, limit: 200, offset: library.files.length })
       setLibrary((l) => ({ ...l, files: [...l.files, ...r.files], total: r.total }))
     } catch (e) {
       toast.error(`Could not load more: ${e.message}`)
     }
-  }, [activeTag, library.files.length])
+  }, [libTag, libFolder, libMonth, libKind, library.files.length])
 
   // ------------------------------------------------------------------ actions
 
@@ -281,6 +366,15 @@ export default function App() {
     if (tag) navigate('library')
   }, [navigate])
 
+  const handleFolderClick = useCallback((folder) => {
+    setActiveFolder((cur) => (cur === folder ? '' : folder))
+    navigate('library')
+  }, [navigate])
+
+  const handleFiltersChange = useCallback((patch) => {
+    setFilters((f) => ({ ...f, ...patch }))
+  }, [])
+
   // ------------------------------------------------------------------ drag & drop
 
   const indexed = Boolean(status?.indexed)
@@ -323,7 +417,17 @@ export default function App() {
     statusText = `${activeJobs.length} queued`
   }
 
-  const openLightbox = (items, index) => setLightbox({ items, index })
+  const openItem = (items, item) => {
+    const kind = item.kind || 'image'
+    if (kind === 'pdf' || kind === 'doc') {
+      setDocViewer(item)
+      return
+    }
+    const imgs = items.filter((x) => (x.kind || 'image') === 'image')
+    setLightbox({ items: imgs, index: Math.max(0, imgs.indexOf(item)) })
+  }
+
+  const folderName = (f) => f.split(/[\\/]/).filter(Boolean).pop() || f
 
   const searchBody = () => {
     if (!indexed) return <OnboardingEmpty onChooseFolders={handlePickFolder} />
@@ -342,7 +446,7 @@ export default function App() {
           <Gallery
             items={search.results}
             loading={false}
-            onOpen={(item) => openLightbox(search.results, search.results.indexOf(item))}
+            onOpen={(item) => openItem(search.results, item)}
             onSimilar={handleSimilar}
             onReveal={handleReveal}
             badgeFor={(r) => `${Math.round(r.score * 100)}%`}
@@ -358,24 +462,34 @@ export default function App() {
       <div className="gallery-head">
         <h1 className="gallery-title">{activeTag ? `Tagged \u201C${activeTag}\u201D` : 'Library'}</h1>
         <span className="gallery-sub">
-          {library.loading && library.files.length === 0 ? 'loading\u2026' : `${library.total.toLocaleString()} images`}
+          {library.loading && library.files.length === 0 ? 'loading\u2026' : `${library.total.toLocaleString()} files`}
         </span>
+        {activeFolder && (
+          <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setActiveFolder('')} />
+        )}
         {activeTag && (
-          <span className="filter-chip">
-            {activeTag}
-            <button type="button" className="icon-btn" aria-label="Clear tag filter" onClick={() => setActiveTag(null)}>&times;</button>
-          </span>
+          <Chip label={activeTag} onClear={() => setActiveTag(null)} />
+        )}
+        {filters.tag && !activeTag && <Chip label={filters.tag} onClear={() => handleFiltersChange({ tag: '' })} />}
+        {filters.month && <Chip label={filters.month} onClear={() => handleFiltersChange({ month: '' })} />}
+        {filters.kind && (
+          <Chip label={filters.kind === 'doc' ? 'Documents' : 'Images'} onClear={() => handleFiltersChange({ kind: '' })} />
         )}
       </div>
       <ErrorBanner error={library.error} onRetry={() => setActiveTag(activeTag)} onDismiss={() => setLibrary((l) => ({ ...l, error: null }))} />
-      {library.files.length === 0 && !library.loading && !library.error && (
+      {library.files.length === 0 && !library.loading && !library.error && (libTag || libFolder || libMonth || libKind) && (
+        <EmptyState icon={<Search size={26} />} title="No files match these filters">
+          Try removing a filter or choosing another folder.
+        </EmptyState>
+      )}
+      {library.files.length === 0 && !library.loading && !library.error && !libTag && !libFolder && !libMonth && !libKind && (
         <OnboardingEmpty onChooseFolders={handlePickFolder} />
       )}
       <Gallery
         items={library.files}
         loading={library.loading && library.files.length === 0}
         skeletonCount={24}
-        onOpen={(item) => openLightbox(library.files, library.files.indexOf(item))}
+        onOpen={(item) => openItem(library.files, item)}
         onSimilar={handleSimilar}
         onReveal={handleReveal}
       />
@@ -407,6 +521,8 @@ export default function App() {
         activeTag={activeTag}
         onTagClick={handleTagClick}
         activeJobs={activeJobs.length}
+        activeFolder={activeFolder}
+        onFolderClick={handleFolderClick}
       />
 
       <header className="topbar">
@@ -415,6 +531,17 @@ export default function App() {
           initialQuery={search.query}
           disabled={!ready || !indexed}
           onSearch={runSearch}
+        />
+        <SearchFilters
+          folders={folders}
+          tags={tags}
+          months={months}
+          value={{ folder: activeFolder, ...filters }}
+          onChange={(patch) => {
+            const { folder, ...rest } = patch
+            if ('folder' in patch) setActiveFolder(folder)
+            if (Object.keys(rest).length > 0) handleFiltersChange(rest)
+          }}
         />
         <div className="topbar-right">
           <label className="switch" title="Also match text found inside images (OCR)">
@@ -459,6 +586,16 @@ export default function App() {
                 <span className="gallery-sub">
                   {search.loading ? 'searching\u2026' : `${search.results?.length ?? 0} results`}
                 </span>
+                {activeFolder && (
+                  <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setActiveFolder('')} />
+                )}
+                {filters.tag && <Chip label={filters.tag} onClear={() => handleFiltersChange({ tag: '' })} />}
+                {filters.month && <Chip label={filters.month} onClear={() => handleFiltersChange({ month: '' })} />}
+                {filters.kind && (
+                  <Chip label={filters.kind === 'doc' ? 'Documents' : 'Images'} onClear={() => handleFiltersChange({ kind: '' })} />
+                )}
+                {filters.min > 0 && <Chip label={`match >= ${filters.min}%`} onClear={() => handleFiltersChange({ min: 0 })} />}
+                {filters.sort === 'date' && <Chip label="newest first" onClear={() => handleFiltersChange({ sort: 'relevance' })} />}
               </div>
             )}
             {searchBody()}
@@ -467,7 +604,7 @@ export default function App() {
         {view === 'library' && libraryBody()}
         {view === 'timeline' && (
           <Timeline
-            onOpen={(item) => openLightbox([item], 0)}
+            onOpen={(item) => openItem([item], item)}
             onSimilar={handleSimilar}
             onReveal={handleReveal}
           />
@@ -475,9 +612,16 @@ export default function App() {
         {view === 'duplicates' && (
           <Duplicates
             live={dupLive}
-            onOpen={(item) => openLightbox([item], 0)}
+            onOpen={(item) => openItem([item], item)}
             onReveal={handleReveal}
             onTrashDone={handleTrashDone}
+          />
+        )}
+        {view === 'locations' && (
+          <Locations
+            onOpen={(items, item) => openItem(items, item)}
+            onSimilar={handleSimilar}
+            onReveal={handleReveal}
           />
         )}
         {view === 'activity' && (
@@ -500,6 +644,14 @@ export default function App() {
           onClose={() => setLightbox(null)}
           onNavigate={(i) => setLightbox((l) => ({ ...l, index: i }))}
           onSimilar={(item) => { setLightbox(null); handleSimilar(item) }}
+          onReveal={handleReveal}
+        />
+      )}
+
+      {docViewer && (
+        <DocumentView
+          item={docViewer}
+          onClose={() => setDocViewer(null)}
           onReveal={handleReveal}
         />
       )}

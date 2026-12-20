@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Copy, Trash2 } from 'lucide-react'
+
+import { ChevronDown, Copy, Trash2 } from 'lucide-react'
 import Thumb from './Thumb'
 import { ErrorBanner, NoDuplicates } from './States'
 import { getDuplicates, trashFiles } from '../api'
@@ -11,6 +12,9 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
   const [armed, setArmed] = useState(null) // group key awaiting confirm (two-step destructive action)
+  const [expanded, setExpanded] = useState(() => new Set()) // group keys showing all files
+
+  const GROUP_CAP = 24 // don't render hundreds of thumbs for one huge near-group
 
   const askOrTrash = (group, key) => {
     if (armed !== key) {
@@ -85,7 +89,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
             </button>
           </div>
           <div className="dup-thumbs">
-            {g.files.map((f, fi) => (
+            {g.files.slice(0, expanded.has(`${g.kind}-${gi}`) ? undefined : GROUP_CAP).map((f, fi) => (
               <Thumb
                 key={f.id ?? f.path}
                 item={{ id: f.id, image_path: f.path }}
@@ -95,6 +99,22 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
               />
             ))}
           </div>
+          {g.files.length > GROUP_CAP && (
+            <button
+              type="button"
+              className="btn btn-sm dup-expand"
+              aria-expanded={expanded.has(`${g.kind}-${gi}`)}
+              onClick={() => setExpanded((s) => {
+                const n = new Set(s)
+                const k = `${g.kind}-${gi}`
+                if (n.has(k)) n.delete(k); else n.add(k)
+                return n
+              })}
+            >
+              <ChevronDown size={13} className={expanded.has(`${g.kind}-${gi}`) ? 'rot' : ''} />
+              {expanded.has(`${g.kind}-${gi}`) ? 'Show less' : `Show all ${g.count.toLocaleString()} files`}
+            </button>
+          )}
         </section>
       ))}
       {!loading && data && groups.length > 0 && (

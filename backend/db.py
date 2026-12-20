@@ -99,7 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, id);
 
 FILE_COLUMNS = (
     "id, path, folder, hash, mtime, size_bytes, width, height, date_taken, "
-    "camera_model, gps_lat, gps_lon, ocr_text, thumb, indexed_at"
+    "camera_model, gps_lat, gps_lon, ocr_text, thumb, indexed_at, kind, pages"
 )
 
 
@@ -114,9 +114,19 @@ class Database:
         self.lock = threading.RLock()
         with self.lock:
             self.conn.executescript(SCHEMA)
+            self._migrate()
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the initial schema (kind, pages for documents)."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(files)").fetchall()}
+        if "kind" not in cols:
+            self.conn.execute("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")
+        if "pages" not in cols:
+            self.conn.execute("ALTER TABLE files ADD COLUMN pages INTEGER NOT NULL DEFAULT 1")
+        self.conn.commit()
 
     def close(self):
         with self.lock:
@@ -178,10 +188,10 @@ class Database:
     def insert_file(self, row: dict) -> int:
         cur = self.execute(
             "INSERT INTO files(path, folder, hash, mtime, size_bytes, width, height, "
-            "date_taken, camera_model, gps_lat, gps_lon, ocr_text, thumb, indexed_at) "
+            "date_taken, camera_model, gps_lat, gps_lon, ocr_text, thumb, indexed_at, kind, pages) "
             "VALUES (:path, :folder, :hash, :mtime, :size_bytes, :width, :height, "
-            ":date_taken, :camera_model, :gps_lat, :gps_lon, :ocr_text, :thumb, :indexed_at)",
-            row,
+            ":date_taken, :camera_model, :gps_lat, :gps_lon, :ocr_text, :thumb, :indexed_at, :kind, :pages)",
+            {**row, "kind": row.get("kind", "image"), "pages": row.get("pages", 1)},
         )
         return int(cur.lastrowid)
 
@@ -220,7 +230,8 @@ class Database:
         return int(self.query_one("SELECT COUNT(*) AS c FROM files")["c"])
 
     def list_files(self, folder: Optional[str] = None, tag: Optional[str] = None,
-                   month: Optional[str] = None, limit: int = 200, offset: int = 0) -> tuple[list[sqlite3.Row], int]:
+                   month: Optional[str] = None, limit: int = 200, offset: int = 0,
+                   cluster: Optional[str] = None, kind: Optional[str] = None) -> tuple[list[sqlite3.Row], int]:
         where, params = "1=1", []
         if folder:
             where += " AND folder = ?"
@@ -231,6 +242,17 @@ class Database:
         if month:
             where += " AND substr(COALESCE(date_taken, indexed_at), 1, 7) = ?"
             params.append(month)
+        if cluster:
+            try:
+                lat_s, lon_s = cluster.split(",")
+                where += " AND round(gps_lat, 3) = ? AND round(gps_lon, 3) = ?"
+                params += [float(lat_s), float(lon_s)]
+            except (ValueError, AttributeError):
+                pass
+        if kind == "image":
+            where += " AND kind = 'image'"
+        elif kind == "doc":
+            where += " AND kind <> 'image'"
         total = int(self.query_one(f"SELECT COUNT(*) AS c FROM files WHERE {where}", tuple(params))["c"])
         rows = self.query(
             f"SELECT {FILE_COLUMNS} FROM files WHERE {where} "
@@ -323,14 +345,21 @@ class Database:
         )
         return [dict(r) for r in rows]
 
-    def location_clusters(self, precision: int = 1) -> list[dict]:
+    def location_clusters(self, precision: int = 3) -> list[dict]:
+        """Grid-cluster GPS points (~100 m cells at precision 3) with a stable key."""
         rows = self.query(
             f"SELECT round(gps_lat, {precision}) AS lat, round(gps_lon, {precision}) AS lon, "
+            "AVG(gps_lat) AS mean_lat, AVG(gps_lon) AS mean_lon, "
             "COUNT(*) AS c, MIN(id) AS sample_id FROM files "
             "WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL "
             "GROUP BY lat, lon ORDER BY c DESC LIMIT 200"
         )
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["key"] = f"{d['lat']},{d['lon']}"
+            out.append(d)
+        return out
 
     # --- jobs ---------------------------------------------------------------
 

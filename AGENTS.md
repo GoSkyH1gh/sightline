@@ -26,6 +26,16 @@ cd frontend && pnpm dev                                                         
 
 Open http://localhost:5173 in the preview browser, walk every view, and screenshot each state you touched (empty/loading/error included). `pnpm lint` and `pnpm build` must pass.
 
+## Feature process — mandatory for every feature or flow
+
+1. **Implement** backend + frontend together; no feature is "backend only" or "API only".
+2. **Test with real files.** Use real, non-confidential files (samples from the user's Downloads, real photo folders with GPS, generated fixtures for edge cases). Never test only with synthetic happy paths; cover empty/loading/error states too.
+3. **Screenshot-verify in the preview browser.** Drive the real UI, capture a screenshot of every state you touched, and actually look at the images. Judge the design: if a screen looks like "a bunch of text sitting there", dead space, or unfinished, redesign it — do not move on. Iterate: screenshot, judge, fix, re-screenshot until it looks intentional.
+4. **Review pass before moving to the next feature** (do it yourself or spawn a subagent): walk every flow end-to-end in the UI, and check for bugs, dead buttons, half-finished flows, missing empty/error states, lazy UI, a11y gaps, and direction problems (is this the right product shape?). Fix findings in the same pass; do not accumulate a "fix later" list.
+5. **Gates:** backend `uv run pytest tests -q` passes, `pnpm lint` and `pnpm build` pass, then commit.
+
+A feature is done when the screenshots show it working and looking deliberate — not when the code compiles.
+
 ## Tests
 
 - Backend: `cd backend && uv run pytest tests -q`

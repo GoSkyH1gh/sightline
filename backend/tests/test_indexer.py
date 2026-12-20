@@ -1,5 +1,8 @@
+import os
 import time
 from pathlib import Path
+
+from PIL import Image
 
 from conftest import make_image
 
@@ -152,7 +155,7 @@ def test_job_cancel(db, queue):
     def handler(payload, q):
         started.append(True)
         import time as _t
-        for _ in range(100):
+        for _ in range(300):
             if q.cancel_requested:
                 return
             _t.sleep(0.02)
@@ -235,3 +238,135 @@ def test_job_cancel_while_paused(db, queue):
     time.sleep(0.5)
     job = db.query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))
     assert job["status"] == "cancelled"
+
+
+def _make_pdf(path, text="Invoice for consulting services, payment due in 30 days."):
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), text)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def test_pdf_and_text_docs_indexed_and_searchable(db, indexer, queue, tmp_path):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    _make_pdf(folder / "invoice.pdf", "Invoice for consulting services, payment due in 30 days.")
+    (folder / "notes.md").write_text("# Shopping list\n\n- coffee beans\n- oat milk\n", encoding="utf-8")
+    make_image(folder / "red.jpg", color=(220, 30, 30))
+
+    queue.register("index_folder", lambda payload, q: indexer.index_folder(
+        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+    queue.start()
+    queue.enqueue("index_folder", {"folder_path": str(folder)})
+    for _ in range(300):
+        row = db.query_one("SELECT status FROM jobs ORDER BY id DESC LIMIT 1")
+        if row and row["status"] == "done":
+            break
+        time.sleep(0.05)
+    assert db.count_files() == 3
+
+    pdf_row = db.query_one("SELECT * FROM files WHERE path LIKE '%.pdf'")
+    assert pdf_row["kind"] == "pdf" and pdf_row["pages"] == 1
+    assert "payment due" in pdf_row["ocr_text"]
+    assert pdf_row["thumb"] and (Path(indexer.thumbs_dir) / pdf_row["thumb"]).exists()
+
+    md_row = db.query_one("SELECT * FROM files WHERE path LIKE '%.md'")
+    assert md_row["kind"] == "doc" and "coffee beans" in md_row["ocr_text"]
+
+    # FTS/hybrid search finds the PDF by its text content
+    results = indexer.search("payment due", top_k=10, use_hybrid=True)
+    assert any(r["image_path"].endswith("invoice.pdf") and r["text_score"] > 0 for r in results)
+    # and the markdown file
+    results = indexer.search("oat milk", top_k=10, use_hybrid=True)
+    assert any(r["image_path"].endswith("notes.md") for r in results)
+
+    # browse by kind
+    docs, total = db.list_files(kind="doc")
+    assert total == 2
+    imgs, total_i = db.list_files(kind="image")
+    assert total_i == 1
+
+    # similar search rejects non-images
+    try:
+        indexer.search_similar(str(folder / "invoice.pdf"))
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+
+
+def test_location_clusters(db, indexer, queue, tmp_path):
+    from PIL.ExifTags import IFD
+    from PIL.TiffImagePlugin import IFDRational
+    folder = tmp_path / "gps"
+    folder.mkdir()
+    for i in range(3):
+        img = Image.new("RGB", (60, 40), color=(10 * i, 100, 200))
+        exif = Image.Exif()
+        exif[IFD.GPSInfo] = {
+            1: b"N", 2: (IFDRational(48), IFDRational(30), IFDRational(0)),
+            3: b"E", 4: (IFDRational(11), IFDRational(36), IFDRational(0)),
+        }
+        img.save(folder / f"g{i}.jpg", exif=exif)
+    # one photo ~1 km away: must form its own cluster
+    img = Image.new("RGB", (60, 40), color=(200, 10, 10))
+    exif = Image.Exif()
+    exif[IFD.GPSInfo] = {
+        1: b"N", 2: (IFDRational(48), IFDRational(31), IFDRational(0)),
+        3: b"E", 4: (IFDRational(11), IFDRational(36), IFDRational(0)),
+    }
+    img.save(folder / "far.jpg", exif=exif)
+    img2 = Image.new("RGB", (60, 40), color=(5, 5, 5))  # no GPS
+    img2.save(folder / "nogps.jpg")
+
+    queue.register("index_folder", lambda payload, q: indexer.index_folder(
+        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+    queue.start()
+    queue.enqueue("index_folder", {"folder_path": str(folder)})
+    for _ in range(300):
+        row = db.query_one("SELECT status FROM jobs ORDER BY id DESC LIMIT 1")
+        if row and row["status"] == "done":
+            break
+        time.sleep(0.05)
+
+    clusters = indexer.locations()
+    assert len(clusters) == 2  # the 3 nearby photos share one ~100 m cell, the far one is separate
+    assert clusters[0]["c"] == 3
+    assert clusters[0]["key"]
+    assert clusters[0]["sample_path"].endswith(".jpg")
+    files, total = db.list_files(cluster=clusters[0]["key"])
+    assert total == 3
+    files, total_far = db.list_files(cluster=clusters[1]["key"])
+    assert total_far == 1
+
+
+def test_modify_file_in_place_reindexes(db, indexer, queue, photo_folder):
+    queue.register("index_folder", lambda payload, q: indexer.index_folder(
+        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+    queue.start()
+    folder = photo_folder
+    queue.enqueue("index_folder", {"folder_path": str(folder)})
+    for _ in range(300):
+        if db.count_files() == 4:
+            break
+        time.sleep(0.05)
+    assert db.count_files() == 4
+    first_hash = db.query_one("SELECT hash FROM files WHERE path LIKE '%red1.jpg'")["hash"]
+
+    # change the file content in place (same path, new bytes)
+    make_image(folder / "red1.jpg", color=(30, 30, 220), text="edited")
+    os.utime(folder / "red1.jpg", (time.time() + 5, time.time() + 5))
+
+    queue.enqueue("index_folder", {"folder_path": str(folder)})
+    for _ in range(300):
+        jobs = db.list_jobs(3)
+        if jobs[0]["status"] in ("done", "failed") and jobs[0]["processed"] > 0:
+            break
+        time.sleep(0.05)
+    rows = db.query("SELECT * FROM files")
+    assert len(rows) == 4, f"expected 4 rows after in-place edit, got {len(rows)}"
+    new_hash = db.query_one("SELECT hash FROM files WHERE path LIKE '%red1.jpg'")["hash"]
+    assert new_hash != first_hash
+    assert db.query_one("SELECT status FROM jobs ORDER BY id DESC LIMIT 1")["status"] == "done"

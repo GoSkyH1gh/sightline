@@ -60,8 +60,8 @@ def test_index_and_search_flow(client, tmp_path):
     assert r.status_code == 200
     job_id = r.json()["job_id"]
 
-    # poll progress until the job completes
-    for _ in range(100):
+    # poll progress until the job completes (generous bound for slow CI disks)
+    for _ in range(300):
         p = c.get("/progress", headers=h).json()
         if not p["is_running"] and p["phase"] in ("done", "idle"):
             break
@@ -143,3 +143,51 @@ def test_job_pause_resume_cancel_endpoints(client):
     job = [j for j in c.get("/api/jobs", headers=h).json() if j["id"] == job_id][0]
     assert job["status"] == "cancelled"
     assert c.post(f"/api/jobs/{job_id}/resume", headers=h).status_code == 409
+
+
+def test_render_pdf_page(client, tmp_path):
+    import pymupdf
+    from conftest import make_image
+    c, main = client
+    h = auth_headers(c)
+
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    doc = pymupdf.open()
+    for i in range(3):
+        page = doc.new_page()
+        page.insert_text((72, 72), f"Page {i + 1} unique zebra token{i}")
+    pdf_path = folder / "multi.pdf"
+    doc.save(str(pdf_path))
+    doc.close()
+    make_image(folder / "red.jpg", color=(220, 30, 30))
+
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    assert r.status_code == 200
+    for _ in range(300):
+        jobs = c.get("/api/jobs", headers=h).json()
+        if jobs and jobs[0]["status"] == "done":
+            break
+        time.sleep(0.05)
+
+    row = main.db.get_file_by_path(str(pdf_path))
+    assert row["kind"] == "pdf" and row["pages"] == 3
+
+    r = c.get("/api/render", params={"path": str(pdf_path), "page": 2, "width": 800}, headers=h)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+
+    # non-pdf -> 404
+    r = c.get("/api/render", params={"path": str(folder / "red.jpg")}, headers=h)
+    assert r.status_code == 404
+
+    # files endpoint: kind + cluster filters
+    r = c.get("/api/files", params={"kind": "doc"}, headers=h)
+    assert r.status_code == 200 and r.json()["total"] == 1
+    r = c.get("/api/files", params={"kind": "image"}, headers=h)
+    assert r.json()["total"] == 1
+
+    # search results carry kind/pages/tags
+    r = c.post("/search", json={"query": "zebra", "top_k": 10, "use_hybrid": True}, headers=h)
+    assert r.status_code == 200
+    hits = [x for x in r.json() if x["image_path"].endswith("multi.pdf")]
+    assert hits and hits[0]["kind"] == "pdf" and hits[0]["pages"] == 3 and "tags" in hits[0]

@@ -47,7 +47,7 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch }) {
           value={value}
           onChange={onChange}
           placeholder={disabled ? 'Index a folder first' : 'Describe what you are looking for\u2026'}
-          aria-label="Search images"
+          aria-label="Search your files"
           disabled={disabled}
         />
         {value ? (

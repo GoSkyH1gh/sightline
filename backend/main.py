@@ -332,9 +332,36 @@ async def search_similar(request: SimilarSearchRequest):
 
 @app.get("/api/files", dependencies=[Depends(require_token)])
 async def list_files(folder: Optional[str] = None, tag: Optional[str] = None,
-                     month: Optional[str] = None, limit: int = 200, offset: int = 0):
+                     month: Optional[str] = None, limit: int = 200, offset: int = 0,
+                     cluster: Optional[str] = None, kind: Optional[str] = None):
     limit = max(1, min(limit, 1000))
-    return await asyncio.to_thread(indexer.browse, folder, tag, month, limit, offset)
+    return await asyncio.to_thread(indexer.browse, folder, tag, month, limit, offset, cluster, kind)
+
+
+@app.get("/api/render", dependencies=[Depends(require_token)])
+async def render_page(path: str, page: int = 1, width: int = 1200):
+    """Render one page of an indexed PDF to JPEG (cached under the thumbs dir)."""
+    row = db.get_file_by_path(_norm_path(path))
+    if row is None or row["kind"] != "pdf":
+        raise HTTPException(status_code=404, detail="Not an indexed PDF")
+    page = max(1, min(page, row["pages"] or 1))
+    width = max(200, min(width, 2400))
+    cache = DATA_DIR / "thumbs" / f"{row['hash']}_p{page}_{width}.jpg"
+    if not cache.exists():
+        import pymupdf
+        doc = pymupdf.open(_norm_path(path))
+        try:
+            p = doc[page - 1]
+            zoom = width / max(p.rect.width, 1)
+            pix = p.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom))
+            img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+            tmp = cache.with_name(f".{cache.name}.tmp")
+            img.save(tmp, format="JPEG", quality=85)
+            tmp.replace(cache)
+        finally:
+            doc.close()
+    return FileResponse(cache, media_type="image/jpeg",
+                        headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/api/timeline", dependencies=[Depends(require_token)])
