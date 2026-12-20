@@ -1,53 +1,90 @@
 # Sightline
 
-Sightline is a local image search tool. You point it at folders of images, it builds an index on your machine, and you can then search that index with natural language, find text inside images, or find visually similar images. There are no accounts, API keys, or cloud calls; images and queries stay on your computer.
-
-This is a personal project written for one Windows machine with an AMD GPU. The backend also runs on CPU, and the Python code itself is portable.
+Sightline is a local desktop app that indexes your photos, screenshots, and scans, and lets you search them with plain language. Everything runs on your computer: the CLIP embeddings, the OCR, and the database. No accounts, no cloud calls, no telemetry.
 
 ## What it does
 
-- Indexes folders of images (jpg, jpeg, png, webp, bmp, gif) into a FAISS vector index stored in `backend/index_data/`.
-- Text search: you type a phrase such as "sunset over the sea" and Sightline compares it against CLIP embeddings of your images.
-- Text-in-image search: OCR (RapidOCR) extracts the text from each image, so screenshots, scans, and photos of documents become searchable by their contents. A hybrid mode combines OCR matches with semantic scores.
-- Image search: drop an image anywhere in the window, or use the similar-images action on a result, to find visually close matches.
-- Watches indexed folders and re-indexes when files are added, changed, moved, or deleted.
+- Indexes folders of images (jpg, jpeg, png, webp, bmp, gif) in the background, and keeps watching them for changes.
+- Natural-language search ("that screenshot with a blue graph") via CLIP embeddings.
+- Text-in-image search: OCR extracts text from screenshots and scans, searchable in combination with semantics.
+- Search by image: drop a file into the window, or use "find similar" on any result.
+- Duplicate detection: exact copies (content hash) and near-duplicates (embedding similarity), with one-click cleanup to the recycle bin.
+- Library, timeline (grouped by month), and location clusters from EXIF GPS data.
+- Automatic tags from a zero-shot CLIP classifier.
+- Indexing jobs live in a persistent queue, so an interrupted run resumes after a restart.
 
-## How indexing works
+## Architecture
 
-- Incremental updates: every file is hashed with BLAKE2b and checked against its modification time, so re-indexing only embeds new or changed images. A moved or duplicated file keeps its existing embedding via the content hash.
-- Embeddings: CLIP (`clip-ViT-L-14`) exported to ONNX and run through ONNX Runtime, using the DirectML provider on AMD GPUs and CPU otherwise. If the model name changes, the index is rebuilt from scratch so embeddings from different models are never mixed.
-- Storage: a flat FAISS index (`IndexFlatIP`, cosine similarity) plus a `metadata.json` holding paths, OCR text, hashes, and EXIF data (dimensions, date taken, camera model). Both files live in `backend/index_data/` and are gitignored.
-- Hybrid ranking: OCR matches are tiered (whole word, word prefix, substring, fuzzy) and fused with the semantic score. Strong text matches count for 70% of the final score, moderate ones for 40%, and anything weaker falls back to the semantic score alone.
-
-## Getting started (Windows)
-
-Prerequisites: Python 3.10, [uv](https://github.com/astral-sh/uv), and [pnpm](https://pnpm.io/).
-
-Run `start.bat`. It opens two windows: the FastAPI backend on port 8000 and the Vite dev server on port 5173. Then open http://localhost:5173.
-
-To start the pieces manually:
-
-```batch
-cd backend && uv sync && uv run fastapi dev
-cd frontend && pnpm install && pnpm dev
+```
+src-tauri/          Tauri 2 shell (Rust): spawns the backend as a sidecar,
+                    single instance, tray icon, window lifecycle
+frontend/           React 19 + Vite UI, bundled into the app
+backend/            Python FastAPI sidecar, bound to 127.0.0.1:8000
+  db.py             SQLite (WAL) + FTS5: files, folders, tags, jobs, tombstones
+  jobs.py           persistent job queue with a single worker; resumes on boot
+  indexer.py        incremental indexing, hybrid search, duplicates, timeline
+  models.py         CLIP via ONNX (DirectML on AMD, CUDA on NVIDIA, CPU otherwise)
+  tags.py           zero-shot tag vocabulary + classifier
+  thumbnails.py     JPEG thumbnails generated at index time
+  watcher.py        watchdog file events enqueue indexing jobs
+  main.py           API + auth
 ```
 
-## Usage
+Storage lives in the OS app-data dir (`%APPDATA%\\com.sightline.app\\index_data` in the desktop app, `backend/index_data/` in dev): a SQLite database, a FAISS HNSW vector index addressed by row id, and a thumbnail cache. Indexing writes checkpoints after every batch, so a crash loses at most one batch.
 
-1. Enter a folder path in the UI and start indexing. Progress (scanning, hashing, OCR, embedding, saving) is shown live and can be aborted.
-2. Search with a text query. The "Text Search" toggle switches between hybrid OCR+semantic search and semantic-only search.
-3. Drag and drop an image onto the window to search by image, or use the similar-images action on any result.
-4. Results can be filtered to specific indexed folders, and each result has an action to open its location in Windows Explorer.
+**Security model:** the backend binds to `127.0.0.1` only and requires a per-launch bearer token (written to `index_data/.token`, mode 0600). The Tauri shell reads the token and hands it to the frontend via an IPC command; in browser dev mode (`SIGHTLINE_DEV=1`) the token is exposed at `/dev/token` for the Vite dev server. Nothing is reachable from the network.
 
-## Project structure
+## Running it
 
-- `backend/`: FastAPI app (`main.py`), the indexer (`indexer.py`), the model wrapper (`models.py`), EXIF extraction (`metadata_service.py`), and the folder watcher (`watcher.py`). Python dependencies are managed with uv.
-- `frontend/`: React + Vite single-page UI.
-- `backend/index_data/`: the local index and metadata, not tracked by git.
+Prerequisites: Rust toolchain, Node + pnpm, Python 3.10 + [uv](https://github.com/astral-sh/uv).
+
+Desktop app (dev):
+
+```bash
+pnpm install            # root: tauri CLI
+pnpm --dir frontend install
+cd backend && uv sync   # installs Python deps into backend/.venv
+pnpm dev                # from repo root: tauri dev
+```
+
+Browser dev (no Rust needed):
+
+```bash
+start.bat               # backend on 127.0.0.1:8000 + Vite on :5173
+```
+
+Build an installer:
+
+```bash
+pnpm build              # tauri build -> src-tauri/target/release/bundle
+```
+
+## Tests
+
+```bash
+cd backend && uv run pytest tests -q
+```
+
+The tests use a deterministic fake embedding model, so they run without downloading CLIP. They cover indexing (add/modify/move/duplicate), hybrid FTS search, duplicates, the job queue (including resume after a crash and cancellation), and the HTTP API (auth, indexing flow, thumbnails, trash).
+
+## API sketch
+
+All endpoints except `/` require `Authorization: Bearer <token>`.
+
+| Endpoint | Purpose |
+|---|---|
+| `POST /index` | enqueue an indexing job for a folder |
+| `GET /progress`, `GET /api/jobs` | live progress and job history |
+| `POST /search`, `/api/search-image`, `/api/search-similar` | text, image, and similar-image search |
+| `GET /api/files` | browse the library (`folder`, `tag`, `month`, pagination) |
+| `GET /api/timeline`, `/api/locations`, `/api/tags` | timeline buckets, GPS clusters, tag counts |
+| `GET /api/duplicates` | exact + near-duplicate groups |
+| `GET /api/thumb`, `/image` | thumbnails and full images |
+| `POST /api/trash` | move files to the recycle bin and drop them from the index |
+| `POST /api/remove-folder`, `/api/stop-indexing` | manage folders and cancel |
 
 ## Limitations
 
-- Windows-oriented: `start.bat`, the DirectML execution provider, and the Explorer integration assume Windows.
-- The FAISS index is flat (exact search), so very large libraries use more memory and search slower than an approximate index would.
-- `backend/pyproject.toml` pins Python to `>=3.10,<3.11`, so Python 3.10 specifically is required.
-- Run via `python main.py` the backend binds to `0.0.0.0:8000`. Keep that port off the network; the app is meant for local use only.
+- Images only; PDF/document indexing is planned (render pages, OCR, index as documents).
+- The vector index is HNSW with tombstones; removals compact automatically once 10% of vectors are dead.
+- Windows-oriented for packaging and the DirectML provider, but the backend and UI are portable.

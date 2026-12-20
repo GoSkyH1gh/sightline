@@ -1,30 +1,32 @@
+"""Folder watcher. File-system events enqueue indexing jobs on the persistent
+queue (coalesced per folder) instead of indexing inline on the watcher thread,
+so the API stays responsive and bursts of changes don't stack up."""
+
 import time
+from pathlib import Path
+from typing import Callable, Optional
+
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
-from pathlib import Path
-import asyncio
-from typing import Callable
+
 
 class FolderWatchHandler(FileSystemEventHandler):
     def __init__(self, on_change: Callable[[Path], None], supported_formats: set):
         self.on_change = on_change
         self.supported_formats = supported_formats
-        self.last_triggered = {} # path -> time
+        self.last_triggered: dict[str, float] = {}
 
     def on_modified(self, event):
-        if event.is_directory:
-            return
-        self._handle_event(event.src_path)
+        if not event.is_directory:
+            self._handle_event(event.src_path)
 
     def on_created(self, event):
-        if event.is_directory:
-            return
-        self._handle_event(event.src_path)
+        if not event.is_directory:
+            self._handle_event(event.src_path)
 
     def on_deleted(self, event):
-        if event.is_directory:
-            return
-        self._handle_event(event.src_path)
+        if not event.is_directory:
+            self._handle_event(event.src_path)
 
     def on_moved(self, event):
         if not event.is_directory:
@@ -33,24 +35,24 @@ class FolderWatchHandler(FileSystemEventHandler):
 
     def _handle_event(self, path_str: str):
         path = Path(path_str)
-        if path.suffix.lower() in self.supported_formats:
-            # Debounce: only trigger once per 2 seconds per folder to avoid spam
-            folder = path.parent
-            now = time.time()
-            if now - self.last_triggered.get(str(folder), 0) > 2:
-                self.last_triggered[str(folder)] = now
-                print(f"[watcher] Change detected in {folder}, triggering re-index...")
-                self.on_change(folder)
+        if path.suffix.lower() not in self.supported_formats:
+            return
+        folder = path.parent
+        now = time.time()
+        if now - self.last_triggered.get(str(folder), 0) > 2:
+            self.last_triggered[str(folder)] = now
+            self.on_change(folder)
+
 
 class FolderWatcher:
-    def __init__(self, indexer):
+    def __init__(self, indexer, queue=None):
         self.indexer = indexer
+        self.queue = queue
         self.observer = Observer()
-        self.watches = {} # folder_path -> watch object
+        self.watches: dict[str, object] = {}
 
     def start(self):
         self.observer.start()
-        # Initial watches for already indexed folders
         for folder in self.indexer.indexed_folders:
             self.add_watch(folder)
 
@@ -62,13 +64,11 @@ class FolderWatcher:
         path = Path(folder_path).resolve()
         if not path.exists() or str(path) in self.watches:
             return
-        
         handler = FolderWatchHandler(
             on_change=self._trigger_index,
-            supported_formats=self.indexer.SUPPORTED_FORMATS
+            supported_formats=self.indexer.SUPPORTED_FORMATS,
         )
-        watch = self.observer.schedule(handler, str(path), recursive=True)
-        self.watches[str(path)] = watch
+        self.watches[str(path)] = self.observer.schedule(handler, str(path), recursive=True)
         print(f"[watcher] Now watching: {path}")
 
     def remove_watch(self, folder_path: str):
@@ -82,16 +82,18 @@ class FolderWatcher:
                 print(f"[watcher] Failed to stop watch for {path}: {e}")
 
     def _trigger_index(self, folder_path: Path):
-        # We need to run this in a way that doesn't block the watcher thread
-        # The indexer.index_folder is already wrapped in to_thread in main.py
-        # But here we are in a background thread of watchdog.
-        # We can just call it directly as it's thread-safe enough (FAISS/JSON writes are atomic-ish 
-        # but we should be careful about concurrent indexing).
-        # ImageIndexer has no locks, but it's usually called from one place.
-        
-        # Pro tip: Use a simple flag or queue if multiple folders change at once.
-        # For now, index_folder is designed to be incremental and fast if few changes.
-        try:
-            self.indexer.index_folder(folder_path)
-        except Exception as e:
-            print(f"[watcher] Indexing failed for {folder_path}: {e}")
+        root = folder_path
+        # Walk up to the indexed root folder so the job covers the whole tree
+        for watched in self.indexer.indexed_folders:
+            p = Path(watched)
+            if root == p or p in root.parents:
+                root = p
+                break
+        folder_str = str(root)
+        if self.queue is None:
+            print(f"[watcher] Change in {folder_str} (no queue attached, skipping)")
+            return
+        if self.queue.db.has_pending_job("index_folder", "folder_path", folder_str):
+            return  # coalesce bursts
+        print(f"[watcher] Change detected in {folder_str}, enqueueing re-index")
+        self.queue.enqueue("index_folder", {"folder_path": folder_str})

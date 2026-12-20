@@ -1,0 +1,152 @@
+// API client for the local Sightline backend.
+// Auth: the backend requires a per-launch bearer token. Inside the Tauri app
+// the token comes from the Rust shell (invoke('backend_token')); in browser
+// dev mode it is fetched from /dev/token (only exposed when SIGHTLINE_DEV=1).
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+
+let token = null
+
+export const isTauri = () => Boolean(window.__TAURI_INTERNALS__)
+
+export class ApiError extends Error {
+  constructor(status, detail) {
+    super(typeof detail === 'string' ? detail : `Request failed (${status})`)
+    this.name = 'ApiError'
+    this.status = status
+    this.detail = detail
+  }
+}
+
+export async function initApi() {
+  if (isTauri()) {
+    const { invoke } = await import('@tauri-apps/api/core')
+    // The sidecar loads the CLIP model on boot, which can take a while on
+    // first run; poll the shell until the backend token is available.
+    const deadline = Date.now() + 180_000
+    for (;;) {
+      try {
+        token = await invoke('backend_token')
+        break
+      } catch {
+        if (Date.now() > deadline) throw new ApiError(0, 'The indexer did not start in time. Restart the app to try again.')
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+    }
+  } else {
+    const res = await fetch(`${API_URL}/dev/token`)
+    if (!res.ok) {
+      throw new ApiError(res.status, 'Backend not reachable in dev mode. Start it with SIGHTLINE_DEV=1 (see README).')
+    }
+    token = (await res.json()).token
+  }
+}
+
+export async function api(path, { method = 'GET', body, params, signal } = {}) {
+  const url = new URL(`${API_URL}${path}`)
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== null && v !== undefined && v !== '') url.searchParams.set(k, v)
+    }
+  }
+  const res = await fetch(url, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal,
+  })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const j = await res.json()
+      detail = j.detail ?? detail
+    } catch { /* keep statusText */ }
+    throw new ApiError(res.status, detail)
+  }
+  return res.json()
+}
+
+// --- endpoints -----------------------------------------------------------
+
+export const getStatus = (signal) => api('/status', { signal })
+export const getProgress = (signal) => api('/progress', { signal })
+export const getJobs = (signal) => api('/api/jobs', { signal })
+export const search = (query, { topK = 100, useHybrid = true, folderPaths = null, signal } = {}) =>
+  api('/search', { method: 'POST', body: { query, top_k: topK, use_hybrid: useHybrid, folder_paths: folderPaths }, signal })
+export const searchSimilar = (imagePath, { topK = 100, folderPaths = null, signal } = {}) =>
+  api('/api/search-similar', { method: 'POST', body: { image_path: imagePath, top_k: topK, folder_paths: folderPaths }, signal })
+export const searchImageFile = (file, { topK = 100, signal } = {}) => {
+  const fd = new FormData()
+  fd.append('file', file)
+  const url = new URL(`${API_URL}/api/search-image`)
+  url.searchParams.set('top_k', topK)
+  return fetch(url, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: fd,
+    signal,
+  }).then(async (res) => {
+    if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).detail || res.statusText)
+    return res.json()
+  })
+}
+export const indexFolder = (folderPath) => api('/index', { method: 'POST', body: { folder_path: folderPath } })
+export const removeFolder = (folderPath) => api('/api/remove-folder', { method: 'POST', body: { folder_path: folderPath } })
+export const stopIndexing = () => api('/api/stop-indexing', { method: 'POST' })
+export const listFiles = ({ folder = null, tag = null, month = null, limit = 200, offset = 0, signal } = {}) =>
+  api('/api/files', { params: { folder, tag, month, limit, offset }, signal })
+export const getTimeline = (signal) => api('/api/timeline', { signal })
+export const getLocations = (signal) => api('/api/locations', { signal })
+export const getTags = (signal) => api('/api/tags', { signal })
+export const getDuplicates = (threshold = 0.97, signal) => api('/api/duplicates', { params: { threshold }, signal })
+export const trashFiles = (paths) => api('/api/trash', { method: 'POST', body: { paths } })
+export const showInFolder = (path) => api('/api/show-in-folder', { method: 'POST', body: { path } })
+
+// --- media (auth header required, so fetch as blob and hand out object URLs) --
+
+const blobCache = new Map() // path -> object URL
+const BLOB_CACHE_MAX = 600
+
+async function blobUrl(path, endpoint, signal) {
+  if (blobCache.has(path)) return blobCache.get(path)
+  const url = new URL(`${API_URL}${endpoint}`)
+  url.searchParams.set('path', path)
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal })
+  if (!res.ok) throw new ApiError(res.status, 'Media not found')
+  const blob = await res.blob()
+  const objUrl = URL.createObjectURL(blob)
+  blobCache.set(path, objUrl)
+  if (blobCache.size > BLOB_CACHE_MAX) {
+    const oldest = blobCache.keys().next().value
+    const old = blobCache.get(oldest)
+    URL.revokeObjectURL(old)
+    blobCache.delete(oldest)
+  }
+  return objUrl
+}
+
+export const thumbUrl = (path, signal) => blobUrl(path, '/api/thumb', signal)
+export const imageUrl = (path, signal) => blobUrl(path, '/image', signal)
+
+// --- desktop-shell helpers -------------------------------------------------
+
+export async function pickFolder() {
+  if (isTauri()) {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const selected = await open({ directory: true, multiple: false })
+    return selected || null
+  }
+  return null // browser dev fallback: text input in the UI
+}
+
+export async function revealInFolder(path) {
+  if (isTauri()) {
+    const { revealItemInDir } = await import('@tauri-apps/plugin-opener')
+    await revealItemInDir(path)
+  } else {
+    await showInFolder(path)
+  }
+}

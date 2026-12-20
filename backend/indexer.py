@@ -1,84 +1,73 @@
-import numpy as np
-import faiss
+"""Indexer: incremental image indexing on top of SQLite + FAISS (HNSW).
+
+- SQLite (`db.py`) owns all metadata; FAISS only stores vectors, addressed by
+  the `files.id` row id via IndexIDMap2, so deletions and moves are cheap.
+- Content hashes (BLAKE2b) make re-indexing incremental and let moved or
+  duplicated files reuse their OCR/tags/embedding.
+- Runs inside the persistent job queue (`jobs.py`), so indexing resumes after
+  a restart and never blocks the API.
+"""
+
+import hashlib
+import os
 import re
 import threading
-from pathlib import Path
-from PIL import Image
-from typing import List, Tuple, Optional, Union
-import json
-import os
-from dataclasses import dataclass
-from models import EmbeddingModel
-from rapidocr_onnxruntime import RapidOCR
 from difflib import SequenceMatcher
+from pathlib import Path
+from typing import List, Optional, Tuple, Union
+
+import faiss
+import numpy as np
+from PIL import Image
+
+from db import Database, utcnow
 from metadata_service import MetadataService
+from models import EmbeddingModel
+from tags import TagClassifier
+from thumbnails import ensure_thumb
 
 
-@dataclass
-class IndexProgress:
-    """Shared progress state updated by the indexer and read by /progress endpoint."""
-    is_running: bool = False
-    phase: str = "idle"          # idle | scanning | loading | ocr | embedding | saving | done
-    total: int = 0               # total images found
-    processed: int = 0          # images processed so far in current phase
-    from_cache: int = 0         # images reused from existing index (incremental)
-    new_or_modified: int = 0    # images actually re-embedded
-    abort_requested: bool = False # set to True to stop indexing
+class JobCancelled(Exception):
+    pass
 
-    def reset(self):
-        self.is_running = True
-        self.phase = "scanning"
-        self.total = 0
-        self.processed = 0
-        self.from_cache = 0
-        self.abort_requested = False
-        self.new_or_modified = 0
-
-    def done(self):
-        self.is_running = False
-        self.phase = "done"
 
 class ImageIndexer:
-    """Handles indexing and searching images using FAISS"""
-    
-    SUPPORTED_FORMATS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif'}
-    BATCH_SIZE = 200  
-    
-    def __init__(self, model: EmbeddingModel, index_dir: str = "./index_data", use_ocr: bool = True, ocr_languages: List[str] = ['en'], progress: Optional['IndexProgress'] = None):
+    SUPPORTED_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+    BATCH_SIZE = 200
+    HNSW_M = 32
+    NEAR_DUP_THRESHOLD = 0.97
+
+    def __init__(self, model: EmbeddingModel, db: Database, index_dir: str = "./index_data",
+                 use_ocr: bool = True, classifier: Optional[TagClassifier] = None,
+                 queue=None):
         self.model = model
+        self.db = db
+        self.queue = queue
         self.lock = threading.Lock()
+
         self.index_dir = Path(index_dir)
         self.index_dir.mkdir(exist_ok=True)
-        
+        self.thumbs_dir = self.index_dir / "thumbs"
+        self.thumbs_dir.mkdir(exist_ok=True)
         self.index_path = self.index_dir / "faiss.index"
-        self.metadata_path = self.index_dir / "metadata.json"
-        
-        self.index = None
-        self.image_paths = []
-        self.ocr_texts = []
-        self.metadata = []  # Image properties (size, date, camera, etc.)
-        self.file_hashes = []  # Content hashes for robust deduplication/moving
-        self.file_mtimes = {}  # Store file modification times
-        self.indexed_folders = []  # Track all indexed folders
-        self.last_model_name = None 
-        
-        # Shared progress state
-        self.progress = progress if progress is not None else IndexProgress()
-        
+
         self.use_ocr = use_ocr
         self.ocr_reader = None
-        self._ocr_lang = ocr_languages[0] if ocr_languages else 'en'
-        
-        # Try to load existing index
+        self.classifier = classifier
+
+        self.index = None  # faiss.IndexIDMap2 wrapping IndexHNSWFlat
+        # HNSW cannot delete vectors, so removed ids are tombstoned here and
+        # filtered out of results; compact() rebuilds the index when they pile up.
+        self.tombstones: set[int] = set()
         self._load_index()
-    
-    def _calculate_hash(self, file_path: Path) -> str:
-        """Calculate a fast BLAKE2 hash of the file content"""
-        import hashlib
+
+    # ------------------------------------------------------------------ utils
+
+    @staticmethod
+    def _calculate_hash(file_path: Path) -> str:
         h = hashlib.blake2b(digest_size=20)
         try:
             with open(file_path, "rb") as f:
-                # Read in 64kb chunks
                 for chunk in iter(lambda: f.read(65536), b""):
                     h.update(chunk)
             return h.hexdigest()
@@ -86,594 +75,502 @@ class ImageIndexer:
             print(f"Hash failed for {file_path}: {e}")
             return f"err-{os.path.getmtime(file_path)}"
 
-    def index_folder(self, folder_path: Path) -> int:
-        """Index or update a folder incrementally without losing other indexed folders"""
-        with self.lock:
-            folder_path = Path(folder_path).resolve()
-            folder_str = str(folder_path)
-        
-        # Check for model changes first - this forces a global refresh if the AI changed
-        if self.is_indexed() and self._model_changed():
-            print("[!] Model changed, performing full re-index of all folders")
-            # We would ideally re-index all folders, but for now we'll just 
-            # clear and start fresh with this folder to avoid mixed-model embeddings
-            self.image_paths = []
-            self.ocr_texts = []
-            self.file_hashes = []
-            self.file_mtimes = {}
-            self.indexed_folders = []
+    def _progress(self, job_id, **kw):
+        if self.queue is not None and job_id is not None:
+            self.queue.progress(job_id, **kw)
+
+    def _check_cancel(self, queue, job_id):
+        if queue is not None and queue.cancel_requested:
+            raise JobCancelled()
+
+    # ------------------------------------------------------------- load/save
+
+    def _new_index(self, dim: int):
+        # inner product on L2-normalized vectors == cosine similarity
+        base = faiss.IndexHNSWFlat(dim, self.HNSW_M, faiss.METRIC_INNER_PRODUCT)
+        base.hnsw.efConstruction = 80
+        base.hnsw.efSearch = 64
+        return faiss.IndexIDMap2(base)
+
+    def remove_vector_ids(self, ids: list[int]) -> None:
+        """Tombstone vectors (HNSW can't delete); compacts when they pile up."""
+        ids = [i for i in ids if i not in self.tombstones]
+        if not ids:
+            return
+        self.tombstones.update(ids)
+        self.db.executemany(
+            "INSERT OR IGNORE INTO vector_tombstones(id) VALUES (?)",
+            [(i,) for i in ids],
+        )
+        if len(self.tombstones) > max(1000, self.index.ntotal // 10):
+            self.compact()
+
+    def compact(self) -> None:
+        """Rebuild the FAISS index without tombstoned vectors."""
+        if not self.tombstones:
+            return
+        dim = self.index.d
+        new_index = self._new_index(dim)
+        rows = self.db.query("SELECT id FROM files")
+        ids = [r["id"] for r in rows]
+        chunk = 1000
+        for start in range(0, len(ids), chunk):
+            batch = ids[start:start + chunk]
+            vecs = np.stack([self.index.reconstruct(i) for i in batch]).astype(np.float32)
+            new_index.add_with_ids(vecs, np.asarray(batch, dtype=np.int64))
+        self.index = new_index
+        self.tombstones.clear()
+        self.db.execute("DELETE FROM vector_tombstones")
+        self._save_index()
+        print(f"[index] Compacted vector index: {new_index.ntotal} live vectors")
+
+    def _load_index(self):
+        dim = self.model.embedding_dim
+        saved_model = self.db.get_setting("model_name")
+        if saved_model and saved_model != self.model.model_name:
+            print(f"[!] Model changed ({saved_model} -> {self.model.model_name}); wiping index")
+            self.db.execute("DELETE FROM files")
+            self.db.execute("DELETE FROM file_tags")
+            self.db.set_setting("model_name", self.model.model_name)
+            if self.index_path.exists():
+                self.index_path.unlink()
             self.index = None
 
-        if folder_str not in self.indexed_folders:
-            self.indexed_folders.append(folder_str)
-            print(f"Adding new folder to index: {folder_str}")
-        
-        return self._incremental_index(folder_path)
+        if self.index_path.exists():
+            try:
+                idx = faiss.read_index(str(self.index_path))
+                if idx.d != dim:
+                    raise ValueError(f"index dim {idx.d} != model dim {dim}")
+                self.index = idx
+                print(f"[+] Loaded FAISS index with {idx.ntotal} vectors")
+            except Exception as e:
+                print(f"[!] Could not load FAISS index ({e}); starting empty")
+                self.index = None
 
-    def remove_folder(self, folder_path: Union[Path, str]) -> int:
-        """Remove all images in a folder from the index and rebuild it."""
+        self.tombstones = {r["id"] for r in self.db.query("SELECT id FROM vector_tombstones")}
+
+        if self.index is None:
+            if self.db.count_files() > 0:
+                print("[!] DB has files but no vector index; clearing metadata (will re-index)")
+                self.db.execute("DELETE FROM files")
+                self.db.execute("DELETE FROM file_tags")
+            self.index = self._new_index(dim)
+            self.db.set_setting("model_name", self.model.model_name)
+
+    def _save_index(self):
+        faiss.write_index(self.index, str(self.index_path))
+
+    # ------------------------------------------------------------- indexing
+
+    def index_folder(self, folder_path: Union[Path, str], queue=None, job_id=None) -> int:
+        """Incrementally index a folder. Designed to run as a queue job."""
+        queue = queue or self.queue
         folder_path = Path(folder_path).resolve()
         folder_str = str(folder_path)
-        
+
         with self.lock:
-            if folder_str not in self.indexed_folders:
-                print(f"[!] Folder not in index: {folder_str}")
-                return 0
-            
-            print(f"[-] Removing folder from index: {folder_str}")
-            
-            # Identify indices to keep
-            keep_indices = []
-            for i, path in enumerate(self.image_paths):
-                if not path.startswith(folder_str):
-                    keep_indices.append(i)
-            
-            num_removed = len(self.image_paths) - len(keep_indices)
-            
-            # Update metadata lists
-            new_paths = []
-            new_ocr = []
-            new_metadata = []
-            new_hashes = []
-            new_mtimes = {}
-            kept_embeddings = []
-            
-            for i in keep_indices:
-                path = self.image_paths[i]
-                new_paths.append(path)
-                new_ocr.append(self.ocr_texts[i])
-                new_metadata.append(self.metadata[i] if i < len(self.metadata) else {})
-                new_hashes.append(self.file_hashes[i])
-                new_mtimes[path] = self.file_mtimes.get(path, 0)
-                if self.index:
-                    kept_embeddings.append(self.index.reconstruct(i))
-            
-            self.image_paths = new_paths
-            self.ocr_texts = new_ocr
-            self.metadata = new_metadata
-            self.file_hashes = new_hashes
-            self.file_mtimes = new_mtimes
-            self.indexed_folders.remove(folder_str)
-            
-            # Rebuild index
-            if kept_embeddings:
-                stacked = np.vstack(kept_embeddings)
-                self.index = faiss.IndexFlatIP(stacked.shape[1])
-                self.index.add(stacked)
-            else:
-                self.index = None
-                
-            self._save_index()
-            print(f"[+] Removed {num_removed} images. Total index size: {len(self.image_paths)}")
-            return num_removed
+            self.db.add_folder(folder_str)
 
-    def _incremental_index(self, folder_path: Path) -> int:
-        """Update index incrementally, only touching files within folder_path"""
-        prog = self.progress
-        prog.reset()
-        prog.phase = "scanning"
-        print(f"[progress] Scanning {folder_path} for changes...")
-        
-        # 1. Scan current files on disk in the target folder
-        current_disk_paths = {}
-        for ext in self.SUPPORTED_FORMATS:
-            for p in folder_path.rglob(f"*{ext}"):
-                abs_p = p.resolve()
-                current_disk_paths[str(abs_p)] = os.path.getmtime(abs_p)
-        
-        # 2. Identify "owned" images (existing records that belong to this folder)
-        # We use startswith to check if the indexed path is within our folder_path
-        owned_indices = []
-        for i, path in enumerate(self.image_paths):
-            if path.startswith(str(folder_path)):
-                owned_indices.append(i)
-        
-        owned_paths_set = {self.image_paths[i] for i in owned_indices}
-        disk_paths_set = set(current_disk_paths.keys())
-        
-        # Deleted: In Index (owned) but NOT on Disk
-        deleted_paths = owned_paths_set - disk_paths_set
-        
-        # New/Modified candidates: On Disk
-        # We'll check mtime and hash to decide if they really need re-processing
-        potential_files = list(disk_paths_set)
-        
-        prog.total = len(disk_paths_set)
-        print(f"[progress] Found {len(disk_paths_set)} files on disk. {len(deleted_paths)} removed files detected.")
+        self._progress(job_id, phase="scanning", total=0, processed=0)
+        print(f"[index] Scanning {folder_str} ...")
 
-        # 3. Plan the update: Keep, Re-use, or Process
-        kept_embeddings = []
-        kept_paths = []
-        kept_ocr = []
-        kept_metadata = []
-        kept_hashes = []
-        kept_mtimes = {}
-        
-        # First, preserve everything NOT in this folder
-        for i, path in enumerate(self.image_paths):
-            if not path.startswith(str(folder_path)):
+        # 1. Scan disk
+        current_disk: dict[str, float] = {}
+        for p in folder_path.rglob("*"):
+            if p.is_file() and p.suffix.lower() in self.SUPPORTED_FORMATS:
                 try:
-                    kept_embeddings.append(self.index.reconstruct(i))
-                    kept_paths.append(path)
-                    kept_ocr.append(self.ocr_texts[i])
-                    kept_metadata.append(self.metadata[i] if i < len(self.metadata) else {})
-                    kept_hashes.append(self.file_hashes[i])
-                    kept_mtimes[path] = self.file_mtimes.get(path, 0)
-                except: pass
+                    current_disk[str(p.resolve())] = os.path.getmtime(p)
+                except OSError:
+                    continue
 
-        # Map hashes to data for fast reuse
-        # Structure: hash -> (ocr, metadata, embedding_vec)
-        hash_to_data = {}
-        for i in range(len(self.image_paths)):
-            h = self.file_hashes[i]
-            if h not in hash_to_data:
-                try:
-                    # Capture the embedding from the current index if possible
-                    hash_to_data[h] = (
-                        self.ocr_texts[i], 
-                        self.metadata[i] if i < len(self.metadata) else {},
-                        self.index.reconstruct(i)
-                    )
-                except: pass
+        # 2. Existing rows owned by this folder
+        owned_rows = self.db.query(
+            "SELECT * FROM files WHERE folder = ? OR path LIKE ?",
+            (folder_str, folder_str.rstrip("\\/") + "/" + "%"),
+        )
+        owned_by_path = {r["path"]: r for r in owned_rows}
 
-        # 4. Process files on disk
-        prog.phase = "hashing"
-        files_to_actually_process = []
-        
-        for path_str in potential_files:
-            prog.processed += 1
-            mtime = current_disk_paths[path_str]
-            old_mtime = self.file_mtimes.get(path_str, 0)
-            
-            # Optimization: If path and mtime match, it's definitely the same file
-            if path_str in self.file_mtimes and abs(mtime - old_mtime) < 0.1:
-                idx = self.image_paths.index(path_str)
-                kept_embeddings.append(self.index.reconstruct(idx))
-                kept_paths.append(path_str)
-                kept_ocr.append(self.ocr_texts[idx])
-                kept_metadata.append(self.metadata[idx] if idx < len(self.metadata) else {})
-                kept_hashes.append(self.file_hashes[idx])
-                kept_mtimes[path_str] = mtime
+        deleted_paths = set(owned_by_path) - set(current_disk)
+        deleted_ids = [owned_by_path[p]["id"] for p in deleted_paths]
+
+        # 3. Plan
+        keep_ids: list[int] = []          # rows that stay untouched
+        clone_specs: list[tuple[str, int, str, float]] = []  # (new_path, src_row_id, hash, mtime)
+        to_process: list[tuple[str, str, float]] = []        # (path, hash, mtime)
+        processed = 0
+        self._progress(job_id, phase="hashing", total=len(current_disk), processed=0)
+
+        for path_str, mtime in current_disk.items():
+            self._check_cancel(queue, job_id)
+            processed += 1
+            self._progress(job_id, processed=processed)
+            row = owned_by_path.get(path_str)
+            if row is not None and abs(mtime - row["mtime"]) < 0.1:
+                keep_ids.append(row["id"])
                 continue
-            
-            # Mtime changed or path is new - check hash
             img_hash = self._calculate_hash(Path(path_str))
-            
-            if img_hash in hash_to_data:
-                # REUSE existing AI results (moved file or duplicate)
-                ocr, meta, vec = hash_to_data[img_hash]
-                kept_embeddings.append(vec)
-                kept_paths.append(path_str)
-                kept_ocr.append(ocr)
-                kept_metadata.append(meta)
-                kept_hashes.append(img_hash)
-                kept_mtimes[path_str] = mtime
-                prog.from_cache += 1
+            src = self.db.find_by_hash(img_hash)
+            if src is not None and src["path"] != path_str:
+                clone_specs.append((path_str, src["id"], img_hash, mtime))
+            elif src is not None and src["path"] == path_str:
+                # same content at same path but mtime moved: just refresh mtime
+                keep_ids.append(src["id"])
+                self.db.update_file(src["id"], {"mtime": mtime})
             else:
-                # TRULY NEW or MODIFIED content
-                files_to_actually_process.append((path_str, img_hash, mtime))
+                to_process.append((path_str, img_hash, mtime))
 
-            if prog.abort_requested:
-                print("[progress] Indexing aborted during hashing phase.")
-                prog.is_running = False
-                prog.phase = "idle"
-                return len(self.image_paths)
+        self._progress(job_id, phase="embedding", total=len(to_process), processed=0)
+        print(f"[index] {len(current_disk)} on disk, {len(keep_ids)} kept, "
+              f"{len(clone_specs)} cloned by hash, {len(to_process)} to process, {len(deleted_ids)} deleted")
 
-        prog.new_or_modified = len(files_to_actually_process)
-        prog.total = len(files_to_actually_process)
-        prog.processed = 0 # Reset processed count for the next phase
-        prog.from_cache += (len(disk_paths_set) - len(files_to_actually_process) - (len(disk_paths_set - owned_paths_set))) # rough count
-        
-        # 5. Rebuild progress index with kept items
-        if kept_embeddings:
-            stacked = np.vstack(kept_embeddings)
-            self.index = faiss.IndexFlatIP(stacked.shape[1])
-            self.index.add(stacked)
-        else:
-            self.index = None
-            
-        self.image_paths = kept_paths
-        self.ocr_texts = kept_ocr
-        self.metadata = kept_metadata
-        self.file_hashes = kept_hashes
-        self.file_mtimes = kept_mtimes
-        
-        if not files_to_actually_process:
-            print("[progress] All images resolved from cache or mtime.")
-            self._save_index()
-            prog.done()
-            return len(self.image_paths)
+        # 4. Clone rows for moved/duplicated content first (reuse vector, OCR, tags, thumb),
+        #    because the source row may be deleted right after.
+        # 5. Apply deletions
+        for new_path, src_id, img_hash, mtime in clone_specs:
+            self._check_cancel(queue, job_id)
+            src = self.db.get_file(src_id)
+            if src is None:
+                continue
+            vec = self.index.reconstruct(src_id)
+            row = {
+                "path": new_path, "folder": folder_str, "hash": img_hash, "mtime": mtime,
+                "size_bytes": src["size_bytes"], "width": src["width"], "height": src["height"],
+                "date_taken": src["date_taken"], "camera_model": src["camera_model"],
+                "gps_lat": src["gps_lat"], "gps_lon": src["gps_lon"],
+                "ocr_text": src["ocr_text"], "thumb": src["thumb"], "indexed_at": utcnow(),
+            }
+            new_id = self.db.insert_file(row)
+            self.index.add_with_ids(np.asarray([vec], dtype=np.float32), np.asarray([new_id], dtype=np.int64))
+            tags = self.db.tags_for_files([src_id]).get(src_id, [])
+            if tags:
+                self.db.add_tags(new_id, [(t["name"], t["score"]) for t in tags])
+            # if the old row's path no longer exists on disk, drop it
+            if src["path"] not in current_disk:
+                self.remove_vector_ids([src_id])
+                self.db.delete_file_ids([src_id])
 
-        # 6. Process new images in batches
-        print(f"[progress] Processing {len(files_to_actually_process)} new/modified images...")
-        for i in range(0, len(files_to_actually_process), self.BATCH_SIZE):
-            if prog.abort_requested:
-                print("[progress] Indexing aborted between batches.")
-                break
-            batch = files_to_actually_process[i : i + self.BATCH_SIZE]
-            batch_images = []
-            batch_paths = []
-            batch_ocr = []
-            batch_metadata = []
-            batch_hashes = []
-            batch_mtimes = {}
-            
-            prog.phase = "ocr"
+        # 5. Apply deletions (paths that vanished from disk)
+        if deleted_ids:
+            self.remove_vector_ids(deleted_ids)
+            self.db.delete_file_ids(deleted_ids)
+
+        # 6. Process genuinely new/changed files in batches
+        for i in range(0, len(to_process), self.BATCH_SIZE):
+            self._check_cancel(queue, job_id)
+            batch = to_process[i:i + self.BATCH_SIZE]
+
+            self._progress(job_id, phase="ocr", total=len(to_process), processed=i)
+            images, rows, hashes = [], [], []
             for path_str, img_hash, mtime in batch:
-                if prog.abort_requested: break
                 try:
-                    img_path = Path(path_str)
-                    img = Image.open(img_path).convert('RGB')
-                    text = self._extract_text(img_path) if self.use_ocr else ""
-                    meta = MetadataService.extract_metadata(img_path)
-                    
-                    batch_images.append(img)
-                    batch_paths.append(path_str)
-                    batch_ocr.append(text)
-                    batch_metadata.append(meta)
-                    batch_hashes.append(img_hash)
-                    batch_mtimes[path_str] = mtime
-                    
-                    prog.processed += 1
+                    p = Path(path_str)
+                    img = Image.open(p).convert("RGB")
+                    ocr_text = self._extract_text(p) if self.use_ocr else ""
+                    meta = MetadataService.extract_metadata(p)
+                    thumb = ensure_thumb(p, self.thumbs_dir, img_hash)
+                    images.append(img)
+                    rows.append({
+                        "path": path_str, "folder": folder_str, "hash": img_hash, "mtime": mtime,
+                        "size_bytes": meta["size_bytes"], "width": meta["width"], "height": meta["height"],
+                        "date_taken": meta["date_taken"], "camera_model": meta["camera_model"],
+                        "gps_lat": meta["gps_lat"], "gps_lon": meta["gps_lon"],
+                        "ocr_text": ocr_text, "thumb": thumb, "indexed_at": utcnow(),
+                    })
+                    hashes.append(img_hash)
                 except Exception as e:
                     print(f"[!] Error processing {path_str}: {e}")
-            
-            if not batch_images: continue
-            
-            prog.phase = "embedding"
-            if prog.abort_requested: break
-            embeddings = self.model.encode_images(batch_images)
+
+            if not images:
+                continue
+
+            self._progress(job_id, phase="embedding", total=len(to_process), processed=i + len(batch))
+            embeddings = np.asarray(self.model.encode_images(images), dtype=np.float32)
             faiss.normalize_L2(embeddings)
-            
-            prog.phase = "saving"
-            if self.index is None:
-                self.index = faiss.IndexFlatIP(embeddings.shape[1])
-            
-            self.index.add(embeddings)
-            self.image_paths.extend(batch_paths)
-            self.ocr_texts.extend(batch_ocr)
-            self.metadata.extend(batch_metadata)
-            self.file_hashes.extend(batch_hashes)
-            self.file_mtimes.update(batch_mtimes)
-            
+
+            ids = []
+            for row in rows:
+                ids.append(self.db.insert_file(row))
+            id_arr = np.asarray(ids, dtype=np.int64)
+            self.index.add_with_ids(embeddings, id_arr)
+
+            if self.classifier is not None:
+                tag_lists = self.classifier.classify(embeddings)
+                for fid, tags in zip(ids, tag_lists):
+                    if tags:
+                        self.db.add_tags(fid, tags)
+
             self._save_index()
-            print(f"[progress] Checkpoint: {len(self.image_paths)} total images")
+            self._progress(job_id, phase="saving", total=len(to_process), processed=i + len(batch))
+            print(f"[index] Checkpoint: {self.db.count_files()} files, {self.index.ntotal} vectors")
 
-        print(f"[progress] Incremental update complete. Total: {len(self.image_paths)} images")
-        prog.done()
-        return len(self.image_paths)
+        self._save_index()
+        self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
+        print(f"[index] Done. Total: {self.db.count_files()} files")
+        return self.db.count_files()
 
-    def _model_changed(self) -> bool:
-        """Check if model has changed"""
-        if not self.last_model_name:
-            return True # Assume changed if no previous record
-        return self.last_model_name != self.model.model_name
-    
-    def search(self, query: str, top_k: int = 20, use_hybrid: bool = True, folder_filters: Optional[List[str]] = None) -> List[dict]:
-        """
-        Search for images matching the query, optionally filtered by multiple folders.
-        """
-        if not self.is_indexed():
-            raise ValueError("No index loaded")
-        
-        # If hybrid search is disabled or OCR not available, use semantic search only
-        if not use_hybrid or not self.use_ocr or len(self.ocr_texts) == 0:
-            results = self._semantic_search(query, top_k, folder_filters)
-        else:
-            # Hybrid search: combine semantic and text matching
-            results = self._hybrid_search(query, top_k, folder_filters)
-            
-        return self._format_results(results)
-
-    def search_by_image(self, image: Image.Image, top_k: int = 20, folder_filters: Optional[List[str]] = None) -> List[dict]:
-        """
-        Visual search: find images similar to the provided PIL Image, optionally filtered by folders.
-        """
-        if not self.is_indexed():
-            raise ValueError("No index loaded")
-            
-        # Generate embedding for the input image
-        embedding = self.model.encode_images([image])
-        embedding = embedding.reshape(1, -1)
-        
-        # Normalize for cosine similarity
-        faiss.normalize_L2(embedding)
-        
-        # Search the index for a larger candidate pool if filtering is active
-        search_k = min(top_k * 10 if folder_filters else top_k, len(self.image_paths))
-        scores, indices = self.index.search(embedding, search_k)
-        
-        results = []
-        # Pre-resolve and resolve all filters for faster matching
-        resolved_filters = [str(Path(f).resolve()) for f in folder_filters] if folder_filters else []
-        
-        for i, idx in enumerate(indices[0]):
-            if idx != -1 and idx < len(self.image_paths):
-                path = self.image_paths[idx]
-                
-                # Apply folder filters
-                if resolved_filters:
-                    if not any(path.startswith(f) for f in resolved_filters):
-                        continue
-                    
-                score = scores[0][i]
-                ocr_text = self.ocr_texts[idx] if idx < len(self.ocr_texts) else ""
-                results.append((path, score, ocr_text, score, 0.0))
-                
-                if len(results) >= top_k:
-                    break
-                    
-        return self._format_results(results)
-
-    def search_similar(self, image_path: str, top_k: int = 20, folder_filters: Optional[List[str]] = None) -> List[dict]:
-        """
-        Visual search: find images similar to the one at the given path, optionally filtered by folders.
-        """
-        path = Path(image_path)
-        if not path.exists():
-            raise FileNotFoundError(f"Image not found: {image_path}")
-            
-        with Image.open(path) as img:
-            rgb_img = img.convert("RGB")
-            return self.search_by_image(rgb_img, top_k, folder_filters)
-
-    def _format_results(self, results: List[tuple]) -> List[dict]:
-        """Convert result tuples to a list of dicts matching the SearchResult schema"""
-        formatted = []
-        for item in results:
-            if len(item) == 5:
-                img_path, score, ocr_text, semantic_score, text_score = item
-            else:
-                img_path, score, ocr_text = item
-                semantic_score = score
-                text_score = 0.0
-                
-            formatted.append({
-                "image_path": str(img_path),
-                "score": float(score),
-                "semantic_score": float(semantic_score),
-                "text_score": float(text_score),
-                "ocr_text": ocr_text
-            })
-        return formatted
-
-    def _semantic_search(self, query: str, top_k: int, folder_filters: Optional[List[str]] = None) -> List[Tuple[str, float, str]]:
-        """Perform semantic search, optionally filtered by multiple folders"""
-        query_embedding = self.model.encode_text(query)
-        query_embedding = query_embedding.reshape(1, -1)
-        faiss.normalize_L2(query_embedding)
-        
-        # Search a larger pool if filtering to ensure we find top_k matches in the target folder
-        search_k = min(top_k * 10 if folder_filters else top_k, len(self.image_paths))
-        scores, indices = self.index.search(query_embedding, search_k)
-        
-        results = []
-        resolved_filters = [str(Path(f).resolve()) for f in folder_filters] if folder_filters else []
-
-        for i, idx in enumerate(indices[0]):
-            if idx != -1 and idx < len(self.image_paths):
-                path = self.image_paths[idx]
-                
-                # Apply folder filters
-                if resolved_filters:
-                    if not any(path.startswith(f) for f in resolved_filters):
-                        continue
-                    
-                score = scores[0][i]
-                ocr_text = self.ocr_texts[idx] if idx < len(self.ocr_texts) else ""
-                results.append((path, score, ocr_text, score, 0.0))
-                
-                if len(results) >= top_k:
-                    break
-        
-        return results
-    
-    def _hybrid_search(self, query: str, top_k: int, folder_filters: Optional[List[str]] = None) -> List[tuple]:
-        """Hybrid search, optionally filtered by folder"""
-        # Expand candidate pool
-        candidate_count = min(max(top_k * 20, 1000), len(self.image_paths))
-        semantic_results = self._semantic_search(query, candidate_count, folder_filters)
-        
-        query_lower = query.lower()
-        
-        # Prepare regex for whole word match
-        try:
-            # Escape to handle special characters, \b for word boundaries
-            word_pattern = re.compile(r'\b' + re.escape(query_lower) + r'\b', re.IGNORECASE)
-        except:
-            word_pattern = None
-
-        hybrid_results = []
-        
-        for img_path, semantic_score, ocr_text, _, _ in semantic_results:
-            ocr_text_lower = ocr_text.lower()
-            text_score = 0.0
-            
-            if ocr_text_lower:
-                # Tier 1: Whole word match (Highest Priority)
-                if word_pattern and word_pattern.search(ocr_text_lower):
-                    text_score = 1.0
-                # Tier 2: Query is a prefix of a word in the text (Medium-High)
-                elif any(word.startswith(query_lower) for word in ocr_text_lower.split()):
-                    text_score = 0.7
-                # Tier 1.5: Substring match in a "conglomerate" (joined words)
-                elif query_lower in ocr_text_lower:
-                    # If it's a substring match and the text has very few spaces, 
-                    # it's likely a concatenated word match.
-                    if ocr_text_lower.count(' ') < 3:
-                        text_score = 0.9 # High priority for conglomerate matches
-                    else:
-                        # Tier 3: Substring match (Medium)
-                        # ratio allows us to distinguish between exact match and 'needle in haystack'
-                        length_ratio = len(query_lower) / len(ocr_text_lower)
-                        text_score = 0.4 + (0.1 * min(length_ratio, 1.0))
-                # Tier 4: Fuzzy match (Low)
-                else:
-                    matcher = SequenceMatcher(None, query_lower, ocr_text_lower)
-                    text_score = matcher.ratio() * 0.3 # Keep fuzzy matches low priority
-            
-            # FUSION LOGIC
-            # If we have a high-quality text match, it should significantly boost the result
-            if text_score > 0.6:
-                # Strong text match: 70% text weight, 30% semantic
-                combined_score = (0.7 * text_score) + (0.3 * semantic_score)
-            elif text_score > 0.3:
-                # Moderate/Substring match: 40% text, 60% semantic
-                combined_score = (0.4 * text_score) + (0.6 * semantic_score)
-            else:
-                # Fallback to semantic
-                combined_score = semantic_score
-            
-            hybrid_results.append((img_path, float(combined_score), ocr_text, float(semantic_score), float(text_score)))
-        
-        # Sort and return top_k
-        hybrid_results.sort(key=lambda x: x[1], reverse=True)
-        return hybrid_results[:top_k]
-    
-    def _get_ocr_reader(self):
-        """Lazily initialize RapidOCR on first call (must run in the worker thread).
-
-        RapidOCR uses prefixed kwargs (det_use_dml, cls_use_dml, rec_use_dml)
-        to route settings to each sub-model's InferSession via UpdateParameters.
-        """
-        if self.ocr_reader is None:
-            print("Loading RapidOCR (provider=DmlExecutionProvider)...")
-            self.ocr_reader = RapidOCR(
-                det_use_dml=True,
-                cls_use_dml=True,
-                rec_use_dml=True,
+    def remove_folder(self, folder_path: Union[Path, str], queue=None, job_id=None) -> int:
+        folder_path = Path(folder_path).resolve()
+        folder_str = str(folder_path)
+        with self.lock:
+            rows = self.db.query(
+                "SELECT id FROM files WHERE folder = ? OR path LIKE ?",
+                (folder_str, folder_str.rstrip("\\/") + "/" + "%"),
             )
-            print("[+] RapidOCR loaded (DmlExecutionProvider)")
+            ids = [r["id"] for r in rows]
+            num = len(ids)
+            if ids:
+                self.remove_vector_ids(ids)
+                self.db.delete_file_ids(ids)
+            self.db.remove_folder_row(folder_str)
+            self._save_index()
+        print(f"[index] Removed {num} files for {folder_str}")
+        return num
+
+    # ------------------------------------------------------------- OCR
+
+    def _get_ocr_reader(self):
+        if self.ocr_reader is None:
+            from rapidocr_onnxruntime import RapidOCR
+            print("Loading RapidOCR ...")
+            try:
+                self.ocr_reader = RapidOCR(det_use_dml=True, cls_use_dml=True, rec_use_dml=True)
+            except Exception:
+                self.ocr_reader = RapidOCR()
+            print("[+] RapidOCR loaded")
         return self.ocr_reader
 
     def _extract_text(self, image_path: Path) -> str:
-        """Extract text from image using RapidOCR"""
         try:
             reader = self._get_ocr_reader()
             result, _ = reader(str(image_path))
             if not result:
                 return ""
-            texts = [line[1] for line in result if line and len(line) > 1 and line[1]]
-            return '\n'.join(texts)
+            return "\n".join(line[1] for line in result if line and len(line) > 1 and line[1])
         except Exception as e:
             print(f"OCR failed for {image_path}: {e}")
             return ""
-    
+
+    # ------------------------------------------------------------- search
+
     def is_indexed(self) -> bool:
-        """Check if index is loaded"""
-        return self.index is not None and len(self.image_paths) > 0
-    
+        return self.db.count_files() > 0
+
     def num_images(self) -> int:
-        """Return number of indexed images"""
-        return len(self.image_paths)
-    
-    def _save_index(self):
-        """Save FAISS index and metadata"""
-        faiss.write_index(self.index, str(self.index_path))
-        
-        with open(self.metadata_path, 'w') as f:
-            json.dump({
-                'image_paths': self.image_paths,
-                'model_name': self.model.model_name,
-                'ocr_texts': self.ocr_texts,
-                'metadata': self.metadata,
-                'file_hashes': self.file_hashes,
-                'use_ocr': self.use_ocr,
-                'file_mtimes': self.file_mtimes,
-                'indexed_folders': self.indexed_folders
-            }, f)
-        
-        self.last_model_name = self.model.model_name
-        print(f"[+] Index saved to {self.index_path}")
-    
-    def _load_index(self):
-        """Load existing FAISS index and metadata"""
-        if self.index_path.exists() and self.metadata_path.exists():
-            try:
-                self.index = faiss.read_index(str(self.index_path))
-                
-                with open(self.metadata_path, 'r') as f:
-                    metadata = json.load(f)
-                    self.image_paths = metadata['image_paths']
-                    self.ocr_texts = metadata.get('ocr_texts', [])
-                    self.metadata = metadata.get('metadata', [])
-                    self.file_hashes = metadata.get('file_hashes', [])
-                    self.file_mtimes = metadata.get('file_mtimes', {})
-                    
-                    # Migrate from single indexed_folder to list
-                    if 'indexed_folders' in metadata:
-                        self.indexed_folders = metadata['indexed_folders']
-                    elif 'indexed_folder' in metadata:
-                        self.indexed_folders = [metadata['indexed_folder']] if metadata['indexed_folder'] else []
-                    
-                    self.use_ocr = metadata.get('use_ocr', self.use_ocr)
-                    self.last_model_name = metadata.get('model_name')
-                    
-                    # Data migration for older versions
-                    if not self.ocr_texts:
-                        self.ocr_texts = [''] * len(self.image_paths)
-                    
-                    if not self.metadata:
-                        self.metadata = [{} for _ in range(len(self.image_paths))]
-                    
-                    # CRITICAL: If hashes are missing (migration), we need to generate them once
-                    if not self.file_hashes or len(self.file_hashes) != len(self.image_paths):
-                        print("[!] Missing hashes in index. Generating them now (one-time migration)...")
-                        self.file_hashes = []
-                        valid_indices = []
-                        new_paths = []
-                        new_ocr = []
-                        new_mtimes = {}
-                        
-                        for i, path_str in enumerate(self.image_paths):
-                            p = Path(path_str)
-                            if p.exists():
-                                self.file_hashes.append(self._calculate_hash(p))
-                                valid_indices.append(i)
-                                new_paths.append(path_str)
-                                new_ocr.append(self.ocr_texts[i])
-                                new_mtimes[path_str] = self.file_mtimes.get(path_str, 0)
-                        
-                        # If we lost some files, we must filter the FAISS index too
-                        if len(valid_indices) < len(self.image_paths) and self.index:
-                            embeddings = []
-                            for idx in valid_indices:
-                                embeddings.append(self.index.reconstruct(idx))
-                            stacked = np.vstack(embeddings)
-                            self.index = faiss.IndexFlatIP(stacked.shape[1])
-                            self.index.add(stacked)
-                            self.image_paths = new_paths
-                            self.ocr_texts = new_ocr
-                            self.file_mtimes = new_mtimes
-                        
-                        self._save_index()
-                
-                print(f"[+] Loaded existing index with {len(self.image_paths)} images from {len(self.indexed_folders)} folders")
-            except Exception as e:
-                print(f"Failed to load index: {e}")
-                import traceback
-                traceback.print_exc()
-                self.index = None
-                self.image_paths = []
-                self.ocr_texts = []
-                self.file_hashes = []
+        return self.db.count_files()
+
+    @property
+    def indexed_folders(self) -> list[str]:
+        return self.db.list_folders()
+
+    def _resolve_filters(self, folder_filters: Optional[List[str]]) -> list[str]:
+        if not folder_filters:
+            return []
+        return [str(Path(f).resolve()) for f in folder_filters]
+
+    def _faiss_search(self, query_vec: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
+        q = np.asarray(query_vec, dtype=np.float32).reshape(1, -1)
+        faiss.normalize_L2(q)
+        ntotal = self.index.ntotal
+        if ntotal == 0:
+            return np.asarray([], dtype=np.float32), np.asarray([], dtype=np.int64)
+        # over-fetch to compensate for tombstoned vectors, then filter them out
+        fetch_k = max(1, min(k + len(self.tombstones), ntotal))
+        scores, ids = self.index.search(q, fetch_k)
+        keep_s, keep_i = [], []
+        for s, i in zip(scores[0], ids[0]):
+            if i == -1 or int(i) in self.tombstones:
+                continue
+            keep_s.append(float(s))
+            keep_i.append(int(i))
+            if len(keep_i) >= k:
+                break
+        return np.asarray(keep_s, dtype=np.float32), np.asarray(keep_i, dtype=np.int64)
+
+    @staticmethod
+    def _text_tier_score(query_lower: str, ocr_text: str) -> float:
+        if not ocr_text:
+            return 0.0
+        ocr_lower = ocr_text.lower()
+        try:
+            word_pattern = re.compile(r"\b" + re.escape(query_lower) + r"\b", re.IGNORECASE)
+        except re.error:
+            word_pattern = None
+        if word_pattern and word_pattern.search(ocr_lower):
+            return 1.0
+        if any(w.startswith(query_lower) for w in ocr_lower.split()):
+            return 0.7
+        if query_lower in ocr_lower:
+            if ocr_lower.count(" ") < 3:
+                return 0.9
+            length_ratio = len(query_lower) / max(len(ocr_lower), 1)
+            return 0.4 + 0.1 * min(length_ratio, 1.0)
+        matcher = SequenceMatcher(None, query_lower, ocr_lower)
+        return matcher.ratio() * 0.3
+
+    @staticmethod
+    def _fuse(semantic_score: float, text_score: float) -> float:
+        if text_score > 0.6:
+            return 0.7 * text_score + 0.3 * semantic_score
+        if text_score > 0.3:
+            return 0.4 * text_score + 0.6 * semantic_score
+        return semantic_score
+
+    def _row_to_result(self, row, score, semantic_score, text_score) -> dict:
+        return {
+            "id": row["id"],
+            "image_path": row["path"],
+            "score": float(score),
+            "semantic_score": float(semantic_score),
+            "text_score": float(text_score),
+            "ocr_text": row["ocr_text"] or "",
+            "thumb": row["thumb"],
+            "date_taken": row["date_taken"],
+            "width": row["width"],
+            "height": row["height"],
+        }
+
+    def _search_ids(self, query_vec, top_k, folder_filters, use_hybrid, query_text="") -> list[dict]:
+        if self.index.ntotal == 0:
+            return []
+        resolved = self._resolve_filters(folder_filters)
+
+        semantic_k = min(max(top_k * 20, 1000), self.index.ntotal)
+        sem_scores, sem_ids = self._faiss_search(query_vec, semantic_k)
+        sem_map = {int(i): float(s) for i, s in zip(sem_ids, sem_scores) if i != -1}
+
+        candidate_ids = set(sem_map)
+        fts_map: dict[int, float] = {}
+        if use_hybrid and query_text:
+            fts_map = self.db.fts_search(query_text, limit=2000)
+            candidate_ids |= set(fts_map)
+
+        rows = self.db.files_by_ids(list(candidate_ids))
+        query_lower = query_text.lower()
+        results = []
+        for fid, row in rows.items():
+            if resolved and not any(row["path"].startswith(f) for f in resolved):
+                continue
+            sem = sem_map.get(fid, 0.0)
+            text = self._text_tier_score(query_lower, row["ocr_text"]) if query_lower else 0.0
+            if fid in fts_map and text == 0.0:
+                text = 0.35  # FTS matched a token the tier logic missed
+            combined = self._fuse(sem, text) if use_hybrid else sem
+            results.append(self._row_to_result(row, combined, sem, text))
+
+        results.sort(key=lambda r: r["score"], reverse=True)
+        return results[:top_k]
+
+    def search(self, query: str, top_k: int = 20, use_hybrid: bool = True,
+               folder_filters: Optional[List[str]] = None) -> List[dict]:
+        if not self.is_indexed():
+            raise ValueError("No index loaded")
+        emb = self.model.encode_text(query)
+        return self._search_ids(emb, top_k, folder_filters, use_hybrid, query)
+
+    def search_by_image(self, image: Image.Image, top_k: int = 20,
+                        folder_filters: Optional[List[str]] = None) -> List[dict]:
+        if not self.is_indexed():
+            raise ValueError("No index loaded")
+        emb = self.model.encode_images([image])
+        return self._search_ids(emb[0], top_k, folder_filters, False, "")
+
+    def search_similar(self, image_path: str, top_k: int = 20,
+                       folder_filters: Optional[List[str]] = None) -> List[dict]:
+        path = Path(image_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Image not found: {image_path}")
+        with Image.open(path) as img:
+            return self.search_by_image(img.convert("RGB"), top_k, folder_filters)
+
+    # ------------------------------------------------------- duplicates etc.
+
+    def find_duplicates(self, threshold: Optional[float] = None, max_files: int = 50000) -> dict:
+        """Exact duplicates by content hash + near-duplicates by embedding cosine."""
+        threshold = self.NEAR_DUP_THRESHOLD if threshold is None else threshold
+        result = {"exact": self.db.duplicate_hash_groups(), "near": []}
+
+        ids = [r["id"] for r in self.db.query(
+            "SELECT id FROM files ORDER BY id LIMIT ?", (max_files,))]
+        if len(ids) < 2:
+            return result
+
+        parent = {i: i for i in ids}
+
+        def find(x):
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        def union(a, b):
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+        chunk = 1000
+        for start in range(0, len(ids), chunk):
+            batch_ids = ids[start:start + chunk]
+            vecs = np.stack([self.index.reconstruct(i) for i in batch_ids]).astype(np.float32)
+            faiss.normalize_L2(vecs)
+            k = min(10, len(ids))
+            scores, nn = self.index.search(vecs, k)
+            for row_i, bid in enumerate(batch_ids):
+                for s, nid in zip(scores[row_i], nn[row_i]):
+                    if nid == -1 or int(nid) == bid or int(nid) in self.tombstones:
+                        continue
+                    if float(s) >= threshold:
+                        union(bid, int(nid))
+
+        groups: dict[int, list[int]] = {}
+        for i in ids:
+            groups.setdefault(find(i), []).append(i)
+
+        near = []
+        for members in groups.values():
+            if len(members) > 1:
+                # skip groups that are already exact-duplicate groups
+                hashes = {self.db.get_file(m)["hash"] for m in members}
+                if len(hashes) == 1:
+                    continue
+                rows = self.db.files_by_ids(members)
+                near.append({
+                    "kind": "near",
+                    "count": len(members),
+                    "files": [dict(rows[m]) for m in members],
+                })
+        near.sort(key=lambda g: g["count"], reverse=True)
+        result["near"] = near[:200]
+        return result
+
+    def timeline(self) -> list[dict]:
+        buckets = self.db.timeline_buckets()
+        sample_ids = [b["sample_id"] for b in buckets if b["sample_id"] is not None]
+        rows = self.db.files_by_ids(sample_ids)
+        for b in buckets:
+            sid = b["sample_id"]
+            b["sample_thumb"] = rows[sid]["thumb"] if sid in rows else None
+        return buckets
+
+    def locations(self) -> list[dict]:
+        clusters = self.db.location_clusters()
+        sample_ids = [c["sample_id"] for c in clusters if c["sample_id"] is not None]
+        rows = self.db.files_by_ids(sample_ids)
+        for c in clusters:
+            sid = c["sample_id"]
+            c["sample_thumb"] = rows[sid]["thumb"] if sid in rows else None
+        return clusters
+
+    def list_tags(self, limit: int = 60) -> list[dict]:
+        return self.db.list_tags(limit)
+
+    def browse(self, folder: Optional[str] = None, tag: Optional[str] = None,
+               month: Optional[str] = None, limit: int = 200, offset: int = 0) -> dict:
+        rows, total = self.db.list_files(folder=folder, tag=tag, month=month, limit=limit, offset=offset)
+        return {
+            "total": total,
+            "files": [{
+                "id": r["id"], "image_path": r["path"], "thumb": r["thumb"],
+                "date_taken": r["date_taken"], "width": r["width"], "height": r["height"],
+                "ocr_text": r["ocr_text"],
+            } for r in rows],
+        }

@@ -13,10 +13,16 @@ wheels/
 
 # Project Specific Data
 backend/index_data/
+backend/.pytest-tmp/
 
 # Frontend dependencies and builds
 frontend/node_modules/
 frontend/dist/
+node_modules/
+
+# Tauri / Rust
+src-tauri/target/
+src-tauri/gen/
 
 # IDE and OS
 .vscode/

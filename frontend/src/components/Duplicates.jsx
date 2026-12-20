@@ -1,0 +1,107 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Copy, Trash2 } from 'lucide-react'
+import Thumb from './Thumb'
+import { ErrorBanner, NoDuplicates } from './States'
+import { getDuplicates, trashFiles } from '../api'
+
+/** Duplicates view: groups of exact and near-duplicate images with cleanup actions. */
+export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
+  const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [armed, setArmed] = useState(null) // group key awaiting confirm (two-step destructive action)
+
+  const askOrTrash = (group, key) => {
+    if (armed !== key) {
+      setArmed(key)
+      setTimeout(() => setArmed((a) => (a === key ? null : a)), 3000)
+      return
+    }
+    setArmed(null)
+    void trashRest(group)
+  }
+
+  const load = useCallback(async (signal) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const d = await getDuplicates(0.97, signal)
+      setData(d)
+    } catch (e) {
+      if (e.name !== 'AbortError') setError(e)
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    const ac = new AbortController()
+    load(ac.signal)
+    return () => ac.abort()
+  }, [load, live])
+
+  const trashRest = async (group) => {
+    setBusy(true)
+    try {
+      const rest = group.files.slice(1).map((f) => f.path)
+      const res = await trashFiles(rest)
+      if (res.failed.length > 0) throw new Error(`Could not trash ${res.failed.length} file(s)`)
+      onTrashDone?.(res.trashed.length)
+      await load()
+    } catch (e) {
+      setError(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const groups = data ? [...data.exact, ...data.near] : []
+
+  return (
+    <div>
+      <div className="gallery-head">
+        <h1 className="gallery-title">Duplicates</h1>
+        <span className="gallery-sub">
+          {loading ? 'checking\u2026' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}
+        </span>
+      </div>
+      <ErrorBanner error={error} onDismiss={() => setError(null)} />
+      {loading && !data && <div className="loading-inline"><div className="spinner" /> Comparing images\u2026</div>}
+      {!loading && data && groups.length === 0 && <NoDuplicates />}
+      {groups.map((g, gi) => (
+        <section className="dup-group" key={`${g.kind}-${gi}`} aria-label={`${g.kind} duplicate group of ${g.count}`}>
+          <div className="dup-head">
+            <span className={`dup-kind ${g.kind}`}>{g.kind}</span>
+            <span className="dup-count">{g.count} files</span>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={busy}
+              aria-label={armed === `${g.kind}-${gi}` ? 'Confirm: trash all but the first file' : `Trash all but the first of ${g.count} files`}
+              onClick={() => askOrTrash(g, `${g.kind}-${gi}`)}
+            >
+              <Trash2 size={13} /> {armed === `${g.kind}-${gi}` ? 'Click again to confirm' : 'Trash all but first'}
+            </button>
+          </div>
+          <div className="dup-thumbs">
+            {g.files.map((f, fi) => (
+              <Thumb
+                key={f.id ?? f.path}
+                item={{ id: f.id, image_path: f.path }}
+                onOpen={onOpen}
+                onReveal={onReveal}
+                badge={fi === 0 ? 'keep' : undefined}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
+      {!loading && data && groups.length > 0 && (
+        <p style={{ color: 'var(--text-3)', fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Copy size={13} /> Exact groups match by file content; near groups are visually almost identical.
+        </p>
+      )}
+    </div>
+  )
+}

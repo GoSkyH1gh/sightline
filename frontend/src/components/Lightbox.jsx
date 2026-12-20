@@ -1,0 +1,100 @@
+import { useEffect, useRef, useState } from 'react'
+import { X, ChevronLeft, ChevronRight, FolderOpen, Copy } from 'lucide-react'
+import { imageUrl } from '../api'
+
+/**
+ * Modal image viewer. Focus is moved into the dialog on open and returned to
+ * the trigger on close; arrows navigate, Escape closes.
+ */
+export default function Lightbox({ items, index, onClose, onNavigate, onSimilar, onReveal }) {
+  const [src, setSrc] = useState(null)
+  const [loadedFor, setLoadedFor] = useState(null)
+  const closeRef = useRef(null)
+  const backdropRef = useRef(null)
+  const item = items[index]
+
+  useEffect(() => {
+    closeRef.current?.focus()
+    if (!item || loadedFor === item.image_path) return
+    let cancelled = false
+    imageUrl(item.image_path)
+      .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [item, index, loadedFor])
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose()
+      else if (e.key === 'ArrowRight') onNavigate(Math.min(items.length - 1, index + 1))
+      else if (e.key === 'ArrowLeft') onNavigate(Math.max(0, index - 1))
+      else if (e.key === 'Tab') {
+        // keep focus inside the dialog
+        const focusables = backdropRef.current?.querySelectorAll('button')
+        if (!focusables || focusables.length === 0) return
+        const first = focusables[0]
+        const last = focusables[focusables.length - 1]
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = ''
+    }
+  }, [index, items.length, onClose, onNavigate])
+
+  if (!item) return null
+  const meta = []
+  if (item.date_taken) meta.push(new Date(item.date_taken).toLocaleString())
+  if (item.width && item.height) meta.push(`${item.width}\u00D7${item.height}`)
+  if (item.score != null) meta.push(`match ${(item.score * 100).toFixed(0)}%`)
+
+  return (
+    <div
+      ref={backdropRef}
+      className="lightbox-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Image viewer: ${item.image_path}`}
+      onClick={onClose}
+    >
+      <div className="lightbox-top" onClick={(e) => e.stopPropagation()}>
+        <span className="path" title={item.image_path}>{item.image_path}</span>
+        <button type="button" className="icon-btn" aria-label="Find similar images" title="Find similar images"
+          onClick={() => onSimilar?.(item)}>
+          <Copy size={15} />
+        </button>
+        <button type="button" className="icon-btn" aria-label="Show in folder" title="Show in folder"
+          onClick={() => onReveal?.(item)}>
+          <FolderOpen size={15} />
+        </button>
+        <button type="button" className="icon-btn" ref={closeRef} aria-label="Close viewer" onClick={onClose}>
+          <X size={16} />
+        </button>
+      </div>
+      <div className="lightbox-stage" onClick={(e) => e.stopPropagation()}>
+        {loadedFor === item.image_path && src
+          ? <img src={src} alt={item.image_path} />
+          : <div className="spinner" aria-label="Loading image" />}
+        {index > 0 && (
+          <button type="button" className="lightbox-nav prev" aria-label="Previous image"
+            onClick={() => onNavigate(index - 1)}>
+            <ChevronLeft size={20} />
+          </button>
+        )}
+        {index < items.length - 1 && (
+          <button type="button" className="lightbox-nav next" aria-label="Next image"
+            onClick={() => onNavigate(index + 1)}>
+            <ChevronRight size={20} />
+          </button>
+        )}
+      </div>
+      <div className="lightbox-meta">
+        {index + 1} / {items.length}{meta.length > 0 && ` \u00B7 ${meta.join(' \u00B7 ')}`}
+      </div>
+    </div>
+  )
+}

@@ -1,39 +1,22 @@
 @echo off
-:: Set UTF-8 encoding for the terminal
+:: Dev mode: backend (127.0.0.1:8000, SIGHTLINE_DEV=1 exposes /dev/token) + Vite frontend (:5173)
 chcp 65001 > nul
 
 echo.
 echo ==========================================
-echo    Sightline - Startup Script
+echo    Sightline - Dev Mode
 echo ==========================================
 echo.
 
-:: Check for backend folder
-if not exist "backend" (
-    echo [!] Error: backend folder not found.
-    pause
-    exit /b
-)
+echo [+] Launching Backend (127.0.0.1:8000)...
+start "Sightline Backend" cmd /k "cd backend && set SIGHTLINE_DEV=1 && uv run python main.py"
 
-:: Check for frontend folder
-if not exist "frontend" (
-    echo [!] Error: frontend folder not found.
-    pause
-    exit /b
-)
-
-echo [+] Launching Backend (uv run fastapi)...
-start "Sightline Backend" cmd /k "cd backend && uv run fastapi dev"
-
-echo [+] Launching Frontend (pnpm dev)...
+echo [+] Launching Frontend (http://localhost:5173)...
 start "Sightline Frontend" cmd /k "cd frontend && pnpm dev"
 
 echo.
-echo ------------------------------------------
-echo    Services are starting in separate windows.
-echo    - Backend: http://localhost:8000
+echo    - Backend: http://127.0.0.1:8000 (token in backend\index_data\.token)
 echo    - Frontend: http://localhost:5173
+echo    - Desktop app: run "pnpm dev" in the repo root (tauri dev)
 echo.
-echo    Close the separate windows to stop services.
-echo ------------------------------------------
-echo.
+pause

@@ -2,57 +2,81 @@ from abc import ABC, abstractmethod
 import numpy as np
 from PIL import Image
 from typing import List
-from sentence_transformers import SentenceTransformer
+
+
+def _pick_providers(preferred_device: str) -> list:
+    """Intersect preferred providers with what onnxruntime actually has."""
+    try:
+        import onnxruntime
+        available = set(onnxruntime.get_available_providers())
+    except Exception:
+        available = {"CPUExecutionProvider"}
+    preference = {
+        "cuda": ["CUDAExecutionProvider", "CPUExecutionProvider"],
+        "directml": ["DmlExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"],
+        "cpu": ["CPUExecutionProvider"],
+    }.get(preferred_device, ["DmlExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"])
+    providers = [p for p in preference if p in available]
+    if not providers:
+        providers = ["CPUExecutionProvider"]
+    return providers
+
 
 class EmbeddingModel(ABC):
     """Abstract base class for embedding models - easy to swap implementations"""
-    
+
     @abstractmethod
     def encode_images(self, images: List[Image.Image]) -> np.ndarray:
         """Encode images to embeddings"""
         pass
-    
+
     @abstractmethod
     def encode_text(self, text: str) -> np.ndarray:
         """Encode text to embeddings"""
         pass
-    
+
+    def encode_texts(self, texts: List[str]) -> np.ndarray:
+        """Encode a batch of texts (default: one by one)."""
+        return np.stack([self.encode_text(t) for t in texts])
+
     @property
     @abstractmethod
     def model_name(self) -> str:
         """Return model name"""
         pass
 
+    @property
+    @abstractmethod
+    def embedding_dim(self) -> int:
+        """Dimensionality of the embeddings this model produces."""
+        pass
+
 
 class CLIPModel(EmbeddingModel):
-    """CLIP model using sentence-transformers ONNX backend with DirectML GPU acceleration.
-    
-    On first run the model is auto-exported to ONNX and cached locally.
-    Subsequent runs load from cache instantly.
+    """CLIP model using the sentence-transformers ONNX backend.
+
+    Execution provider is chosen automatically from what onnxruntime has
+    available (DirectML on AMD Windows, CUDA on NVIDIA, CPU otherwise).
+    On first run the model is auto-exported to ONNX and cached locally;
+    subsequent runs load from cache instantly.
     """
-    
+
     def __init__(self, model_name: str = "clip-ViT-B-32", device: str = "directml"):
+        # Imported lazily so tests and tooling can run without torch installed.
+        from sentence_transformers import SentenceTransformer
         self._model_name = model_name
         self.device = device
 
-        # Map device string to ONNX Runtime execution provider
-        if device == "directml":
-            provider = "DmlExecutionProvider"
-        elif device == "cuda":
-            provider = "CUDAExecutionProvider"
-        else:
-            provider = "CPUExecutionProvider"
-
-        print(f"Loading {model_name} (ONNX backend, provider={provider})...")
+        providers = _pick_providers(device)
+        print(f"Loading {model_name} (ONNX backend, providers={providers})...")
         self.model = SentenceTransformer(
             model_name,
             backend="onnx",
-            model_kwargs={"provider": provider},
+            model_kwargs={"provider": providers},
         )
-        print(f"[+] Model loaded on {provider}")
-    
+        print(f"[+] Model loaded on {providers[0]}")
+
     def encode_images(self, images: List[Image.Image]) -> np.ndarray:
-        """Encode images to embeddings"""
         embeddings = self.model.encode(
             images,
             batch_size=128,
@@ -60,15 +84,21 @@ class CLIPModel(EmbeddingModel):
             convert_to_numpy=True,
         )
         return embeddings
-    
+
     def encode_text(self, text: str) -> np.ndarray:
-        """Encode text to embeddings"""
         embedding = self.model.encode(
             [text],
             convert_to_numpy=True,
         )
         return embedding[0]
-    
+
+    def encode_texts(self, texts: List[str]) -> np.ndarray:
+        return self.model.encode(texts, convert_to_numpy=True)
+
     @property
     def model_name(self) -> str:
         return self._model_name
+
+    @property
+    def embedding_dim(self) -> int:
+        return int(self.model.get_sentence_embedding_dimension())

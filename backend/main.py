@@ -1,240 +1,386 @@
-import sys
+"""Sightline API.
+
+Local-first: binds to 127.0.0.1 by default and requires a per-launch bearer
+token (written to index_data/.token, mode 0600) so nothing on the network can
+reach the index. In dev mode (SIGHTLINE_DEV=1) the token is also exposed at
+/dev/token for the Vite dev server.
+"""
+
 import os
+import secrets
+import sys
+from pathlib import Path
 
 # Fix Unicode output on Windows cp1252 terminals
-if sys.stdout.encoding and sys.stdout.encoding.lower() != 'utf-8':
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-if sys.stderr.encoding and sys.stderr.encoding.lower() != 'utf-8':
-    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
-from pathlib import Path
-import json
+from typing import List, Optional
 import asyncio
 import io
 import subprocess
+
 from PIL import Image
-from typing import List, Optional
+
+from db import Database
+from jobs import JobQueue
 from models import EmbeddingModel, CLIPModel
-from indexer import ImageIndexer, IndexProgress
+from indexer import ImageIndexer
+from tags import TagClassifier
 from watcher import FolderWatcher
 
-app = FastAPI(title="Sightline API")
+# ---------------------------------------------------------------- config
 
-# CORS middleware for frontend
+HOST = os.environ.get("SIGHTLINE_HOST", "127.0.0.1")
+PORT = int(os.environ.get("SIGHTLINE_PORT", "8000"))
+DEV_MODE = os.environ.get("SIGHTLINE_DEV", "") == "1"
+DATA_DIR = Path(os.environ.get("SIGHTLINE_DATA_DIR", "./index_data")).resolve()
+ACTIVE_MODEL = os.environ.get("SIGHTLINE_MODEL", "clip-ViT-L-14")
+
+# ---------------------------------------------------------------- app
+
+app = FastAPI(title="Sightline API", docs_url="/docs" if DEV_MODE else None,
+              openapi_url="/openapi.json" if DEV_MODE else None)
+
+TAURI_ORIGINS = ["tauri://localhost", "http://tauri.localhost"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:5174"],
-    allow_credentials=True,
+    allow_origins=["http://localhost:5173", "http://localhost:5174"] + TAURI_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configuration: Models
-# available_models = ["fast": "clip-ViT-B-32", "accurate": "clip-ViT-L-14"]
-ACTIVE_MODEL = "clip-ViT-L-14" 
+# Token: from env (set by the desktop shell) or generated per launch.
+TOKEN = os.environ.get("SIGHTLINE_TOKEN") or secrets.token_urlsafe(32)
+TOKEN_FILE = DATA_DIR / ".token"
+
+bearer = HTTPBearer(auto_error=False)
+
+
+def _norm_path(p: str) -> str:
+    """Normalize a client-supplied path the same way indexed paths are stored."""
+    try:
+        return str(Path(p).resolve())
+    except OSError:
+        return str(Path(p))
+
+
+PUBLIC_PATHS = {"/"}
+if DEV_MODE:
+    PUBLIC_PATHS |= {"/dev/token", "/docs", "/openapi.json"}
+
+
+async def require_token(request: Request, creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
+    if request.url.path in PUBLIC_PATHS:
+        return
+    if creds is None or creds.credentials != TOKEN:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
 
 # Global state
+db: Optional[Database] = None
+queue: Optional[JobQueue] = None
 indexer: Optional[ImageIndexer] = None
 model: Optional[EmbeddingModel] = None
 watcher: Optional[FolderWatcher] = None
-progress = IndexProgress()  # Shared progress state — written by indexer thread, read by /progress
 
-# Models
+
+# ---------------------------------------------------------------- models
+
 class IndexRequest(BaseModel):
     folder_path: str
+
 
 class SearchRequest(BaseModel):
     query: str
     top_k: int = 20
-    use_hybrid: bool = True  # Enable hybrid search by default
+    use_hybrid: bool = True
     folder_paths: Optional[List[str]] = None
+
 
 class ShowInFolderRequest(BaseModel):
     path: str
+
 
 class SimilarSearchRequest(BaseModel):
     image_path: str
     top_k: int = 100
     folder_paths: Optional[List[str]] = None
 
-class SearchResult(BaseModel):
-    image_path: str
-    score: float
-    semantic_score: Optional[float] = None
-    text_score: Optional[float] = None
-    ocr_text: Optional[str] = None
-    metadata: Optional[dict] = None
+
+class TrashRequest(BaseModel):
+    paths: List[str]
+
+
+# ---------------------------------------------------------------- startup
 
 @app.on_event("startup")
 async def startup_event():
-    """Initialize the embedding model and watcher on startup"""
-    global model, indexer, watcher
-    model = CLIPModel(model_name=ACTIVE_MODEL, device="directml")
-    indexer = ImageIndexer(model, progress=progress)
-    
-    # Start the folder watcher
-    watcher = FolderWatcher(indexer)
+    global db, queue, model, indexer, watcher
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        TOKEN_FILE.write_text(TOKEN)
+        os.chmod(TOKEN_FILE, 0o600)
+    except OSError:
+        pass  # e.g. non-Windows without chmod semantics
+
+    db = Database(DATA_DIR / "sightline.db")
+
+    if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
+        from testing import FakeModel
+        model = FakeModel()
+    else:
+        model = CLIPModel(model_name=ACTIVE_MODEL, device=os.environ.get("SIGHTLINE_DEVICE", "directml"))
+
+    classifier = TagClassifier(model) if os.environ.get("SIGHTLINE_TAGS", "1") == "1" else None
+    use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
+    queue = JobQueue(db)
+    indexer = ImageIndexer(model, db, index_dir=str(DATA_DIR), use_ocr=use_ocr,
+                           classifier=classifier, queue=queue)
+
+    # Job handlers: the indexer runs inside the persistent queue
+    queue.register("index_folder", lambda payload, q: indexer.index_folder(
+        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+    queue.register("remove_folder", lambda payload, q: indexer.remove_folder(
+        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+    queue.start()
+
+    watcher = FolderWatcher(indexer, queue=queue)
     watcher.start()
-    
-    print(f"[+] Model '{ACTIVE_MODEL}' loaded successfully")
-    print(f"[+] Folder watcher started for {len(indexer.indexed_folders)} folders")
+
+    print(f"[+] Model '{model.model_name}' loaded")
+    print(f"[+] {db.count_files()} files in index, {len(indexer.indexed_folders)} folders watched")
+    print(f"[+] Listening on http://{HOST}:{PORT} (token in {TOKEN_FILE})")
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    if queue:
+        queue.stop()
+    if watcher:
+        watcher.stop()
+
+
+# ---------------------------------------------------------------- routes
 
 @app.get("/")
 async def root():
     return {"message": "Sightline API", "status": "running"}
 
-@app.post("/index")
+
+@app.get("/dev/token")
+async def dev_token():
+    if not DEV_MODE:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"token": TOKEN}
+
+
+@app.post("/index", dependencies=[Depends(require_token)])
 async def index_folder(request: IndexRequest):
-    """Index all images in a folder"""
+    """Enqueue an incremental index job for a folder (resumable, non-blocking)."""
     folder = Path(request.folder_path).resolve()
-    
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(status_code=400, detail="Invalid folder path")
-    
-    try:
-        num_indexed = await asyncio.to_thread(indexer.index_folder, folder)
-        # Add a watch for this new folder if it's not already being watched
-        if watcher:
-            watcher.add_watch(str(folder))
-            
-        return {
-            "status": "success",
-            "images_indexed": num_indexed,
-            "index_path": str(indexer.index_path)
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    job_id = queue.enqueue("index_folder", {"folder_path": str(folder)})
+    if watcher:
+        watcher.add_watch(str(folder))
+    return {"status": "accepted", "job_id": job_id}
 
-@app.post("/api/stop-indexing")
+
+@app.post("/api/stop-indexing", dependencies=[Depends(require_token)])
 async def stop_indexing():
-    """Abort in-progress indexing"""
-    if progress:
-        progress.abort_requested = True
-        return {"status": "success", "message": "Abort requested..."}
-    return {"status": "error", "message": "No indexer running"}
+    queue.request_cancel()
+    queue.db.cancel_pending_or_running(None)
+    return {"status": "success", "message": "Cancellation requested"}
 
-@app.post("/api/remove-folder")
+
+@app.post("/api/remove-folder", dependencies=[Depends(require_token)])
 async def remove_folder_api(request: IndexRequest):
-    """Remove a folder from the index"""
-    folder_path = request.folder_path
-    
-    try:
-        # 1. Remove from index
-        num_removed = await asyncio.to_thread(indexer.remove_folder, folder_path)
-        
-        # 2. Stop watching
-        if watcher:
-            watcher.remove_watch(folder_path)
-            
-        return {
-            "status": "success",
-            "images_removed": num_removed,
-            "message": f"Successfully removed {folder_path} from search."
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    job_id = queue.enqueue("remove_folder", {"folder_path": request.folder_path})
+    if watcher:
+        watcher.remove_watch(request.folder_path)
+    return {"status": "accepted", "job_id": job_id}
 
-@app.post("/search", response_model=List[SearchResult])
+
+@app.post("/search", dependencies=[Depends(require_token)])
 async def search_images(request: SearchRequest):
-    """Search for images using text query"""
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
-    
     try:
-        results = await asyncio.to_thread(
+        return await asyncio.to_thread(
             indexer.search, request.query, request.top_k, request.use_hybrid, request.folder_paths
         )
-        return results
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/image")
+
+@app.get("/image", dependencies=[Depends(require_token)])
 async def get_image(path: str):
-    """Serve an indexed image"""
-    image_path = Path(path)
-    
+    image_path = Path(_norm_path(path))
     if not image_path.exists():
         raise HTTPException(status_code=404, detail="Image not found")
-    
     return FileResponse(image_path)
 
-@app.get("/status")
+
+@app.get("/api/thumb", dependencies=[Depends(require_token)])
+async def get_thumb(path: str):
+    """Serve the pre-generated thumbnail for an indexed image."""
+    row = db.get_file_by_path(_norm_path(path))
+    if row is None or not row["thumb"]:
+        raise HTTPException(status_code=404, detail="No thumbnail")
+    thumb_path = DATA_DIR / "thumbs" / row["thumb"]
+    if not thumb_path.exists():
+        raise HTTPException(status_code=404, detail="Thumbnail missing")
+    return FileResponse(thumb_path, media_type="image/jpeg",
+                        headers={"Cache-Control": "public, max-age=86400, immutable"})
+
+
+@app.get("/status", dependencies=[Depends(require_token)])
 async def get_status():
-    """Get indexing status"""
     return {
         "model_loaded": model is not None,
         "indexed": indexer.is_indexed() if indexer else False,
-        "num_images": indexer.num_images() if indexer and indexer.is_indexed() else 0,
+        "num_images": indexer.num_images() if indexer else 0,
         "model_name": model.model_name if model else None,
-        "indexed_folders": indexer.indexed_folders if indexer else []
+        "indexed_folders": indexer.indexed_folders if indexer else [],
+        "dev_mode": DEV_MODE,
     }
 
-@app.get("/progress")
+
+@app.get("/progress", dependencies=[Depends(require_token)])
 async def get_progress():
-    """Get live indexing progress — non-blocking, reads shared state updated by the indexer thread"""
-    return {
-        "is_running": progress.is_running,
-        "phase": progress.phase,
-        "total": progress.total,
-        "processed": progress.processed,
-        "from_cache": progress.from_cache,
-        "new_or_modified": progress.new_or_modified,
-    }
+    snap = queue.snapshot()
+    snap["num_images"] = indexer.num_images()
+    return snap
 
-@app.post("/api/show-in-folder")
+
+@app.get("/api/jobs", dependencies=[Depends(require_token)])
+async def get_jobs():
+    return queue.db.list_jobs()
+
+
+@app.post("/api/show-in-folder", dependencies=[Depends(require_token)])
 async def show_in_folder(request: ShowInFolderRequest):
-    """Open Windows Explorer and select the file"""
     path = Path(request.path)
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found")
-    
     try:
-        # /select tells explorer to open the parent folder and highlight the file
-        # We use a list to avoid shell injection
-        subprocess.run(['explorer.exe', '/select,', str(path.absolute())], check=True)
+        subprocess.run(["explorer.exe", "/select,", str(path.absolute())], check=True)
         return {"status": "success"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open explorer: {e}")
 
-@app.post("/api/search-image", response_model=List[SearchResult])
-async def search_by_image(file: UploadFile = File(...), top_k: int = 100, folder_paths: Optional[List[str]] = None):
-    """Search for images using an uploaded image (visual similarity)"""
+
+@app.post("/api/search-image", dependencies=[Depends(require_token)])
+async def search_by_image(file: UploadFile = File(...), top_k: int = 100,
+                          folder_paths: Optional[List[str]] = None):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
-    
     try:
-        # Read uploaded file
         content = await file.read()
         image = Image.open(io.BytesIO(content)).convert("RGB")
-        
-        # Perform visual search
-        results = await asyncio.to_thread(indexer.search_by_image, image, top_k, folder_paths)
-        return results
+        return await asyncio.to_thread(indexer.search_by_image, image, top_k, folder_paths)
     except Exception as e:
-        print(f"Image search error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/search-similar", response_model=List[SearchResult])
+
+@app.post("/api/search-similar", dependencies=[Depends(require_token)])
 async def search_similar(request: SimilarSearchRequest):
-    """Search for images similar to one already in the index"""
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
-    
     try:
-        results = await asyncio.to_thread(
-            indexer.search_similar, request.image_path, request.top_k, request.folder_paths
+        return await asyncio.to_thread(
+            indexer.search_similar, _norm_path(request.image_path), request.top_k, request.folder_paths
         )
-        return results
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
-        print(f"Similar search error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ------------------------------------------------------- library browsing
+
+@app.get("/api/files", dependencies=[Depends(require_token)])
+async def list_files(folder: Optional[str] = None, tag: Optional[str] = None,
+                     month: Optional[str] = None, limit: int = 200, offset: int = 0):
+    limit = max(1, min(limit, 1000))
+    return await asyncio.to_thread(indexer.browse, folder, tag, month, limit, offset)
+
+
+@app.get("/api/timeline", dependencies=[Depends(require_token)])
+async def timeline():
+    return await asyncio.to_thread(indexer.timeline)
+
+
+@app.get("/api/locations", dependencies=[Depends(require_token)])
+async def locations():
+    return await asyncio.to_thread(indexer.locations)
+
+
+@app.get("/api/tags", dependencies=[Depends(require_token)])
+async def tags():
+    return await asyncio.to_thread(indexer.list_tags)
+
+
+@app.get("/api/duplicates", dependencies=[Depends(require_token)])
+async def duplicates(threshold: float = 0.97):
+    return await asyncio.to_thread(indexer.find_duplicates, threshold)
+
+
+@app.post("/api/trash", dependencies=[Depends(require_token)])
+async def trash_files(request: TrashRequest):
+    """Move files to the OS recycle bin (fallback: delete)."""
+    removed, failed = [], []
+    for p in request.paths:
+        path = Path(_norm_path(p))
+        try:
+            _recycle_or_delete(path)
+            row = db.get_file_by_path(str(path))
+            if row is not None:
+                indexer.remove_vector_ids([row["id"]])
+                db.delete_file_ids([row["id"]])
+            removed.append(str(path))
+        except Exception as e:
+            failed.append({"path": str(path), "error": str(e)})
+    indexer._save_index()
+    return {"trashed": removed, "failed": failed}
+
+
+def _recycle_or_delete(path: Path) -> None:
+    if os.name == "nt":
+        try:
+            import ctypes
+            # SHFileOperationW with FO_DELETE moves to the recycle bin (FO_ALLOWUNDO)
+            class SHFILEOPSTRUCT(ctypes.Structure):
+                _fields_ = [("hwnd", ctypes.c_void_p), ("wFunc", ctypes.c_uint),
+                            ("pFrom", ctypes.c_wchar_p), ("pTo", ctypes.c_wchar_p),
+                            ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", ctypes.c_int),
+                            ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", ctypes.c_wchar_p)]
+            FO_DELETE = 0x3
+            FOF_ALLOWUNDO = 0x40
+            FOF_NOCONFIRMATION = 0x10
+            FOF_SILENT = 0x4
+            op = SHFILEOPSTRUCT()
+            op.wFunc = FO_DELETE
+            op.pFrom = str(path.resolve()) + "\0\0"
+            op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT
+            result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+            if result == 0:
+                return
+        except Exception as e:
+            print(f"Recycle bin failed for {path}: {e}; deleting instead")
+    path.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host=HOST, port=PORT)
