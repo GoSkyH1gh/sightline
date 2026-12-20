@@ -17,7 +17,7 @@
   --accent-ink: #221703;
   --danger: #e5534b;
   --danger-hover: #f06058;
-  --ok: #57ab5a;
+
   --radius: 8px;
   --radius-sm: 6px;
   --header-h: 56px;
@@ -152,8 +152,7 @@ input, select { font: inherit; color: inherit; }
   font-family: var(--font-mono);
   font-size: 10px;
   color: var(--text-3);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.04em;
 }
 
 .nav { padding: 4px 8px; display: flex; flex-direction: column; gap: 2px; }
@@ -194,9 +193,8 @@ input, select { font: inherit; color: inherit; }
   justify-content: space-between;
   padding: 0 10px 6px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
+  font-size: 11px;
+  letter-spacing: 0.02em;
   color: var(--text-3);
 }
 .side-label button {
@@ -263,9 +261,7 @@ input, select { font: inherit; color: inherit; }
   font-size: 11.5px;
   color: var(--text-3);
 }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
-.status-dot.busy { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: 0.35; } }
+
 
 /* ---------------------------------------------------------------- topbar */
 
@@ -535,18 +531,6 @@ input, select { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- progress */
 
-.progress-card {
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
-  border-radius: var(--radius);
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.progress-top { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; }
-.progress-top .phase { color: var(--text-2); font-weight: 500; text-transform: capitalize; }
-.progress-top .icon-btn { margin-left: auto; }
 .progress-bar {
   height: 5px;
   border-radius: 999px;
@@ -602,8 +586,7 @@ input, select { font: inherit; color: inherit; }
 .dup-kind {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.03em;
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--bg-active);

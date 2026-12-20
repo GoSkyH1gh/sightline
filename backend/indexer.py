@@ -80,7 +80,10 @@ class ImageIndexer:
             self.queue.progress(job_id, **kw)
 
     def _check_cancel(self, queue, job_id):
-        if queue is not None and queue.cancel_requested:
+        if queue is None:
+            return
+        queue.wait_if_paused(job_id)
+        if queue.cancel_requested:
             raise JobCancelled()
 
     # ------------------------------------------------------------- load/save

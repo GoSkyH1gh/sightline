@@ -1,22 +1,22 @@
-import { Search, Images, CalendarDays, Copy, FolderPlus, Folder, X } from 'lucide-react'
-import ProgressCard from './ProgressCard'
+import { Search, Images, CalendarDays, Copy, FolderPlus, Folder, X, Activity as ActivityIcon } from 'lucide-react'
 
 const NAV = [
   { id: 'search', label: 'Search', icon: Search },
   { id: 'library', label: 'Library', icon: Images },
   { id: 'timeline', label: 'Timeline', icon: CalendarDays },
   { id: 'duplicates', label: 'Duplicates', icon: Copy },
+  { id: 'activity', label: 'Activity', icon: ActivityIcon },
 ]
 
 /**
- * App sidebar: brand, navigation, indexed folders, top tags, and the live
- * indexing progress card pinned to the bottom.
+ * App sidebar: brand, navigation, indexed folders, and top tags.
+ * Live indexing progress lives in the Activity view.
  */
 export default function Sidebar({
   view, onNavigate, numImages, numFolders,
   folders, onAddFolder, onRemoveFolder, folderInput, setFolderInput,
   tags, activeTag, onTagClick,
-  progress, onCancelIndexing,
+  activeJobs,
 }) {
   return (
     <nav className="sidebar" aria-label="Sidebar">
@@ -43,6 +43,9 @@ export default function Sidebar({
             {entry.label}
             {entry.id === 'library' && numImages > 0 && (
               <span className="nav-count">{numImages.toLocaleString()}</span>
+            )}
+            {entry.id === 'activity' && activeJobs > 0 && (
+              <span className="nav-count">{activeJobs}</span>
             )}
           </button>
           )
@@ -116,16 +119,11 @@ export default function Sidebar({
       )}
 
       <div className="side-foot">
-        {progress?.is_running ? (
-          <ProgressCard progress={progress} onCancel={onCancelIndexing} />
-        ) : (
-          <div className="status-line">
-            <span className={`status-dot ${progress?.phase === 'running' ? 'busy' : ''}`} aria-hidden="true" />
-            <span>
-              {numImages.toLocaleString()} images &middot; {numFolders} folder{numFolders === 1 ? '' : 's'}
-            </span>
-          </div>
-        )}
+        <div className="status-line">
+          <span>
+            {numImages.toLocaleString()} images in {numFolders} folder{numFolders === 1 ? '' : 's'}
+          </span>
+        </div>
       </div>
     </nav>
   )

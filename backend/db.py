@@ -384,14 +384,36 @@ class Database:
     def cancel_pending_or_running(self, job_id: Optional[int] = None) -> int:
         """Mark jobs cancelled. If job_id is None, cancel all pending and the running one."""
         if job_id is not None:
-            self.update_job(job_id, status="cancelled", phase="cancelled")
-            return 1
+            cur = self.execute(
+                "UPDATE jobs SET status = 'cancelled', phase = 'cancelled', updated_at = ? "
+                "WHERE id = ? AND status IN ('pending', 'running')",
+                (utcnow(), job_id),
+            )
+            return cur.rowcount
         cur = self.execute(
             "UPDATE jobs SET status = 'cancelled', phase = 'cancelled', updated_at = ? "
             "WHERE status IN ('pending', 'running')",
             (utcnow(),),
         )
         return cur.rowcount
+
+    def pause_job(self, job_id: int) -> bool:
+        """Pause a running job. Status stays 'running' so the worker does not
+        re-claim it; the handler blocks in wait_if_paused until resumed."""
+        cur = self.execute(
+            "UPDATE jobs SET phase = 'paused', updated_at = ? "
+            "WHERE id = ? AND status = 'running' AND phase != 'paused'",
+            (utcnow(), job_id),
+        )
+        return cur.rowcount > 0
+
+    def resume_job(self, job_id: int) -> bool:
+        cur = self.execute(
+            "UPDATE jobs SET phase = 'running', updated_at = ? "
+            "WHERE id = ? AND status = 'running' AND phase = 'paused'",
+            (utcnow(), job_id),
+        )
+        return cur.rowcount > 0
 
     def reset_running_jobs(self) -> int:
         """Called at startup: anything left 'running' from a previous process goes back to pending."""

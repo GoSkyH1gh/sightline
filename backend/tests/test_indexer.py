@@ -168,3 +168,70 @@ def test_job_cancel(db, queue):
     time.sleep(0.5)
     job = db.list_jobs()[0]
     assert job["status"] == "cancelled"
+
+
+def test_job_pause_resume(db, queue):
+    import threading
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def handler(payload, q):
+        entered.set()
+        job_id = q.snapshot()["job_id"]
+        for _ in range(300):
+            q.wait_if_paused(job_id)
+            if q.cancel_requested or release.is_set():
+                return
+            time.sleep(0.02)
+
+    queue.register("slow", handler)
+    queue.start()
+    queue.enqueue("slow", {})
+    assert entered.wait(timeout=5)
+    job_id = db.list_jobs()[0]["id"]
+
+    # pause: the worker blocks inside wait_if_paused, the job stays 'running'
+    assert db.pause_job(job_id)
+    time.sleep(0.3)
+    job = db.query_one("SELECT status, phase FROM jobs WHERE id = ?", (job_id,))
+    assert job["status"] == "running" and job["phase"] == "paused"
+    assert not db.pause_job(job_id)  # already paused
+
+    # resume lets the handler finish and the worker marks the job done
+    assert db.resume_job(job_id)
+    release.set()
+    for _ in range(50):
+        if db.query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))["status"] == "done":
+            break
+        time.sleep(0.05)
+    assert db.query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))["status"] == "done"
+    assert not db.pause_job(job_id)  # finished jobs cannot be paused
+
+
+def test_job_cancel_while_paused(db, queue):
+    import threading
+
+    entered = threading.Event()
+
+    def handler(payload, q):
+        entered.set()
+        job_id = q.snapshot()["job_id"]
+        for _ in range(300):
+            q.wait_if_paused(job_id)
+            if q.cancel_requested:
+                return
+            time.sleep(0.02)
+
+    queue.register("slow", handler)
+    queue.start()
+    queue.enqueue("slow", {})
+    assert entered.wait(timeout=5)
+    job_id = db.list_jobs()[0]["id"]
+    assert db.pause_job(job_id)
+    time.sleep(0.2)
+
+    queue.request_cancel(job_id)
+    time.sleep(0.5)
+    job = db.query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))
+    assert job["status"] == "cancelled"

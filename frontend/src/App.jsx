@@ -6,11 +6,13 @@ import Gallery from './components/Gallery'
 import Lightbox from './components/Lightbox'
 import Timeline from './components/Timeline'
 import Duplicates from './components/Duplicates'
+
+import Activity from './components/Activity'
 import { OnboardingEmpty, NoResults, SearchIdle, BackendDown, ErrorBanner } from './components/States'
 import * as api from './api'
 
-const VIEWS = ['search', 'library', 'timeline', 'duplicates']
-const VIEW_TITLES = { search: 'Search', library: 'Library', timeline: 'Timeline', duplicates: 'Duplicates' }
+const VIEWS = ['search', 'library', 'timeline', 'duplicates', 'activity']
+const VIEW_TITLES = { search: 'Search', library: 'Library', timeline: 'Timeline', duplicates: 'Duplicates', activity: 'Activity' }
 
 function parseHash() {
   const h = window.location.hash.replace(/^#\/?/, '')
@@ -25,7 +27,7 @@ export default function App() {
   const [ready, setReady] = useState(false)
   const [fatal, setFatal] = useState(null)
   const [status, setStatus] = useState(null)
-  const [progress, setProgress] = useState(null)
+  const [jobs, setJobs] = useState(null)
   const [tags, setTags] = useState([])
   const [view, setView] = useState(() => parseHash().view)
   const [activeTag, setActiveTag] = useState(null)
@@ -84,16 +86,16 @@ export default function App() {
     connect().catch((e) => setFatal(e))
   }, [connect])
 
-  // poll status + progress (local, cheap); refresh tags when the index size changes
+  // poll status + jobs (local, cheap); refresh tags when the index size changes
   useEffect(() => {
     if (!ready) return
     let cancelled = false
     const tick = async () => {
       try {
-        const [s, p] = await Promise.all([api.getStatus(), api.getProgress()])
+        const [s, j] = await Promise.all([api.getStatus(), api.getJobs()])
         if (cancelled) return
         setStatus(s)
-        setProgress(p)
+        setJobs(j)
         setFatal(null)
         if (s.num_images !== lastCountRef.current) {
           lastCountRef.current = s.num_images
@@ -215,14 +217,51 @@ export default function App() {
     }
   }, [handleAddFolder])
 
-  const handleCancelIndexing = useCallback(async () => {
+  const refreshJobs = useCallback(async () => {
+    try {
+      setJobs(await api.getJobs())
+    } catch { /* next poll retries */ }
+  }, [])
+
+  const handlePauseJob = useCallback(async (id) => {
+    try {
+      await api.pauseJob(id)
+      toast.success('Indexing paused')
+      await refreshJobs()
+    } catch (e) {
+      toast.error(`Could not pause: ${e.message}`)
+    }
+  }, [refreshJobs])
+
+  const handleResumeJob = useCallback(async (id) => {
+    try {
+      await api.resumeJob(id)
+      toast.success('Indexing resumed')
+      await refreshJobs()
+    } catch (e) {
+      toast.error(`Could not resume: ${e.message}`)
+    }
+  }, [refreshJobs])
+
+  const handleCancelJob = useCallback(async (id) => {
+    try {
+      await api.cancelJob(id)
+      toast.info('Indexing stopped')
+      await refreshJobs()
+    } catch (e) {
+      toast.error(`Could not stop: ${e.message}`)
+    }
+  }, [refreshJobs])
+
+  const handleStopAll = useCallback(async () => {
     try {
       await api.stopIndexing()
-      toast.info('Cancelling indexing\u2026')
+      toast.info('Stopping all indexing')
+      await refreshJobs()
     } catch (e) {
       toast.error(e.message)
     }
-  }, [])
+  }, [refreshJobs])
 
   const handleReveal = useCallback(async (item) => {
     try {
@@ -271,6 +310,18 @@ export default function App() {
 
   const folders = status?.indexed_folders || []
   const numImages = status?.num_images || 0
+
+  const activeJobs = (jobs || []).filter((j) => j.status === 'pending' || j.status === 'running')
+  const runningJob = activeJobs.find((j) => j.status === 'running')
+  let statusText = 'Idle'
+  if (runningJob) {
+    const verb = runningJob.phase === 'paused' ? 'Paused' : 'Indexing'
+    statusText = runningJob.total > 0
+      ? `${verb} ${runningJob.processed}/${runningJob.total}`
+      : verb
+  } else if (activeJobs.length > 0) {
+    statusText = `${activeJobs.length} queued`
+  }
 
   const openLightbox = (items, index) => setLightbox({ items, index })
 
@@ -355,8 +406,7 @@ export default function App() {
         tags={tags}
         activeTag={activeTag}
         onTagClick={handleTagClick}
-        progress={progress}
-        onCancelIndexing={handleCancelIndexing}
+        activeJobs={activeJobs.length}
       />
 
       <header className="topbar">
@@ -380,9 +430,15 @@ export default function App() {
             <span className="switch-track" aria-hidden="true" />
             Text match
           </label>
-          <div className="status-line" role="status">
-            <span className={`status-dot ${progress?.is_running ? 'busy' : ''}`} aria-hidden="true" />
-            <span>{progress?.is_running ? 'Indexing' : 'Ready'}</span>
+          <div role="status">
+            <button
+              type="button"
+              className={`index-status ${runningJob ? 'active' : ''}`}
+              onClick={() => navigate('activity')}
+              title="View indexing activity"
+            >
+              {statusText}
+            </button>
           </div>
         </div>
       </header>
@@ -422,6 +478,15 @@ export default function App() {
             onOpen={(item) => openLightbox([item], 0)}
             onReveal={handleReveal}
             onTrashDone={handleTrashDone}
+          />
+        )}
+        {view === 'activity' && (
+          <Activity
+            jobs={jobs}
+            onPause={handlePauseJob}
+            onResume={handleResumeJob}
+            onCancel={handleCancelJob}
+            onStopAll={handleStopAll}
           />
         )}
       </main>

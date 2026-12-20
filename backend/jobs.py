@@ -56,7 +56,8 @@ class JobQueue:
     def request_cancel(self, job_id: Optional[int] = None) -> int:
         """Cancel the running job (and optionally a specific one)."""
         with self._lock:
-            self._cancel_requested = True
+            if job_id is None or job_id == self.current_job_id:
+                self._cancel_requested = True
         if job_id is None:
             return self.db.cancel_pending_or_running(None)
         return self.db.cancel_pending_or_running(job_id)
@@ -70,6 +71,16 @@ class JobQueue:
         with self._lock:
             self._cancel_requested = False
 
+    def wait_if_paused(self, job_id: int) -> None:
+        """Block while this job is paused; returns once it runs again or leaves 'running'."""
+        while True:
+            row = self.db.query_one("SELECT status, phase FROM jobs WHERE id = ?", (job_id,))
+            if not row or row["status"] != "running" or row["phase"] != "paused":
+                return
+            if self.cancel_requested:
+                return
+            time.sleep(0.2)
+
     def snapshot(self) -> dict:
         """Current progress for the /progress endpoint."""
         with self._lock:
@@ -80,6 +91,8 @@ class JobQueue:
             )["c"]
             return {
                 "is_running": False,
+                "paused": False,
+                "status": None,
                 "phase": "idle",
                 "total": 0,
                 "processed": 0,
@@ -94,6 +107,8 @@ class JobQueue:
         )["c"]
         return {
             "is_running": row["status"] == "running",
+            "paused": row["phase"] == "paused",
+            "status": row["status"],
             "phase": row["phase"],
             "total": row["total"],
             "processed": row["processed"],

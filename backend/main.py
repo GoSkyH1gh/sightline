@@ -265,7 +265,28 @@ async def get_progress():
 
 @app.get("/api/jobs", dependencies=[Depends(require_token)])
 async def get_jobs():
-    return queue.db.list_jobs()
+    return queue.db.list_jobs(50)
+
+
+@app.post("/api/jobs/{job_id}/pause", dependencies=[Depends(require_token)])
+async def pause_job(job_id: int):
+    if not queue.db.pause_job(job_id):
+        raise HTTPException(status_code=409, detail="Job is not running")
+    return {"status": "paused", "job_id": job_id}
+
+
+@app.post("/api/jobs/{job_id}/resume", dependencies=[Depends(require_token)])
+async def resume_job(job_id: int):
+    if not queue.db.resume_job(job_id):
+        raise HTTPException(status_code=409, detail="Job is not paused")
+    queue._wake.set()
+    return {"status": "resumed", "job_id": job_id}
+
+
+@app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+async def cancel_job(job_id: int):
+    queue.request_cancel(job_id)
+    return {"status": "success", "job_id": job_id}
 
 
 @app.post("/api/show-in-folder", dependencies=[Depends(require_token)])

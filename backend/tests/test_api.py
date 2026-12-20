@@ -94,3 +94,52 @@ def test_index_and_search_flow(client, tmp_path):
     assert r.status_code == 200
     assert len(r.json()["trashed"]) == 1
     assert c.get("/status", headers=h).json()["num_images"] == 1
+
+
+def test_job_pause_resume_cancel_endpoints(client):
+    import threading
+
+    c, main = client
+    h = auth_headers(c)
+
+    # unknown job ids
+    assert c.post("/api/jobs/999/pause", headers=h).status_code == 409
+    assert c.post("/api/jobs/999/resume", headers=h).status_code == 409
+    assert c.post("/api/jobs/999/cancel", headers=h).status_code == 200
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def handler(payload, q):
+        entered.set()
+        job_id = q.snapshot()["job_id"]
+        for _ in range(500):
+            q.wait_if_paused(job_id)
+            if q.cancel_requested or release.is_set():
+                return
+            time.sleep(0.02)
+
+    main.queue.register("slow", handler)
+    job_id = main.queue.enqueue("slow", {})
+    assert entered.wait(timeout=5)
+
+    r = c.post(f"/api/jobs/{job_id}/pause", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "paused"
+    time.sleep(0.3)
+    job = [j for j in c.get("/api/jobs", headers=h).json() if j["id"] == job_id][0]
+    assert job["status"] == "running" and job["phase"] == "paused"
+    assert c.post(f"/api/jobs/{job_id}/pause", headers=h).status_code == 409
+
+    r = c.post(f"/api/jobs/{job_id}/resume", headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "resumed"
+
+    # pause again, then cancel while paused
+    assert c.post(f"/api/jobs/{job_id}/pause", headers=h).status_code == 200
+    time.sleep(0.2)
+    r = c.post(f"/api/jobs/{job_id}/cancel", headers=h)
+    assert r.status_code == 200
+    release.set()
+    time.sleep(0.5)
+    job = [j for j in c.get("/api/jobs", headers=h).json() if j["id"] == job_id][0]
+    assert job["status"] == "cancelled"
+    assert c.post(f"/api/jobs/{job_id}/resume", headers=h).status_code == 409

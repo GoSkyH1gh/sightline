@@ -96,6 +96,12 @@ export const searchImageFile = (file, { topK = 100, signal } = {}) => {
 export const indexFolder = (folderPath) => api('/index', { method: 'POST', body: { folder_path: folderPath } })
 export const removeFolder = (folderPath) => api('/api/remove-folder', { method: 'POST', body: { folder_path: folderPath } })
 export const stopIndexing = () => api('/api/stop-indexing', { method: 'POST' })
+
+export const pauseJob = (jobId) => api(`/api/jobs/${jobId}/pause`, { method: 'POST' })
+
+export const resumeJob = (jobId) => api(`/api/jobs/${jobId}/resume`, { method: 'POST' })
+
+export const cancelJob = (jobId) => api(`/api/jobs/${jobId}/cancel`, { method: 'POST' })
 export const listFiles = ({ folder = null, tag = null, month = null, limit = 200, offset = 0, signal } = {}) =>
   api('/api/files', { params: { folder, tag, month, limit, offset }, signal })
 export const getTimeline = (signal) => api('/api/timeline', { signal })
