@@ -171,6 +171,7 @@ export default function App() {
   const [searchFailed, setSearchFailed] = useState<{ message: string } | null>(null)
   const [library, setLibrary] = useState<{ files: FileRow[]; total: number; loading: boolean; error: Error | null }>({ files: [], total: 0, loading: false, error: null })
   const libraryLenRef = useRef(0)
+  const libraryCursorRef = useRef<string | null>(null)
   useEffect(() => { libraryLenRef.current = library.files.length }, [library.files.length])
   const [libFailed, setLibFailed] = useState<{ message: string } | null>(null)
   const [libRefresh, setLibRefresh] = useState(0)
@@ -556,7 +557,10 @@ export default function App() {
     setLibrary((l) => ({ ...l, loading: true, error: null }))
     setLibFailed(null)
     api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: 0, signal: ac.signal })
-      .then((r) => setLibrary({ files: r.files, total: r.total, loading: false, error: null }))
+      .then((r) => {
+        libraryCursorRef.current = r.next_cursor ?? null
+        setLibrary({ files: r.files, total: r.total, loading: false, error: null })
+      })
       .catch((e) => { if ((e as Error).name !== 'AbortError') { setLibrary((l) => ({ ...l, loading: false, error: e as Error })); setLibFailed({ message: (e as Error).message }) } })
     return () => ac.abort()
   }, [ready, libFolder, libMonth, libKind, libRefresh])
@@ -568,7 +572,11 @@ export default function App() {
     const ac = new AbortController()
     loadMoreAbortRef.current = ac
     try {
-      const r = await api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: libraryLenRef.current, signal: ac.signal })
+      // keyset cursor when available: deep OFFSET pages are O(offset) on the
+      // backend, the cursor is O(limit)
+      const before = libraryCursorRef.current
+      const r = await api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: before ? 0 : libraryLenRef.current, before, signal: ac.signal })
+      libraryCursorRef.current = r.next_cursor ?? libraryCursorRef.current
       setLibrary((l) => {
         const seen = new Set(l.files.map((f) => f.id))
         const fresh = r.files.filter((f) => !seen.has(f.id))

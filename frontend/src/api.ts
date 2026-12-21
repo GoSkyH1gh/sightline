@@ -143,6 +143,7 @@ export interface FileDetail extends FileRow {
 export interface FilePage {
   total: number
   files: FileRow[]
+  next_cursor?: string | null // keyset cursor for the next page (O(limit), unlike deep OFFSET)
 }
 
 export interface TimelineBucket {
@@ -501,8 +502,8 @@ export const resumeJob = (jobId: number) => api<{ status: string; job_id: number
 
 export const cancelJob = (jobId: number) => api<{ status: string; job_id: number }>(`/api/jobs/${jobId}/cancel`, { method: 'POST' })
 
-export const listFiles = ({ folder = null, month = null, limit = 200, offset = 0, cluster = null, kind = null, signal }: { folder?: string | null; month?: string | null; limit?: number; offset?: number; cluster?: string | null; kind?: string | null; signal?: AbortSignal } = {}) =>
-  api<FilePage>('/api/files', { params: { folder, month, limit, offset, cluster, kind }, signal })
+export const listFiles = ({ folder = null, month = null, limit = 200, offset = 0, cluster = null, kind = null, before = null, signal }: { folder?: string | null; month?: string | null; limit?: number; offset?: number; cluster?: string | null; kind?: string | null; before?: string | null; signal?: AbortSignal } = {}) =>
+  api<FilePage>('/api/files', { params: { folder, month, limit, offset, cluster, kind, before }, signal })
 
 // full row incl. OCR text (list/search payloads omit it to stay small)
 export const getFile = (path: string, signal?: AbortSignal) => api<FileDetail>('/api/file', { params: { path }, signal })

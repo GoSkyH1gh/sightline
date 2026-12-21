@@ -287,13 +287,32 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       const kind = url.searchParams.get('kind')
       const limit = Number(url.searchParams.get('limit') || 200)
       const offset = Number(url.searchParams.get('offset') || 0)
+      const before = url.searchParams.get('before')
       let out = state.rows
       if (folder) out = out.filter((r) => r.folder === folder)
       if (month) out = out.filter((r) => (r.date_taken || '').startsWith(month))
       if (kind === 'image') out = out.filter((r) => r.kind === 'image')
       if (kind === 'doc') out = out.filter((r) => r.kind !== 'image')
+      // same ordering as the backend: sort_date DESC, id DESC
+      out = [...out].sort((a, b) => {
+        const d = (b.date_taken || '').localeCompare(a.date_taken || '')
+        return d !== 0 ? d : b.id - a.id
+      })
+      const total = out.length // full filter match, before the cursor narrows it
+      if (before) {
+        const [bd, bi] = before.split('|')
+        const bid = Number(bi)
+        out = out.filter((r) => {
+          const d = r.date_taken || ''
+          return d < bd || (d === bd && r.id < bid)
+        })
+        const slice = out.slice(0, limit).map((r) => { const { folder: _f, hash: _h, mtime: _m, size_bytes: _s, ocr_text: _o, ...rest } = r; return rest })
+        const last = out[Math.min(limit, out.length) - 1]
+        return json(route, { total, files: slice, next_cursor: last ? `${last.date_taken || ''}|${last.id}` : null })
+      }
       const slice = out.slice(offset, offset + limit).map((r) => { const { folder: _f, hash: _h, mtime: _m, size_bytes: _s, ocr_text: _o, ...rest } = r; return rest })
-      return json(route, { total: out.length, files: slice })
+      const last = out[offset + limit - 1]
+      return json(route, { total, files: slice, next_cursor: last ? `${last.date_taken || ''}|${last.id}` : null })
     }
     if (p === '/api/file' && method === 'GET') {
       const row = state.rows.find((r) => r.image_path === url.searchParams.get('path'))

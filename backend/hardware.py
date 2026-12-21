@@ -156,9 +156,67 @@ def detect() -> dict:
     }
 
 
+_HW_CACHE_FILE = "hardware.json"
+_HW_TTL_S = 24 * 3600
+_HW_KEYS = ("cpu_cores", "ram_gb", "gpu", "directml")
+
+
+def _hw_cache_path() -> "Path":
+    from pathlib import Path
+    return Path(os.environ.get("SIGHTLINE_DATA_DIR") or Path(__file__).resolve().parent / "index_data") / _HW_CACHE_FILE
+
+
+def _hw_from_cache() -> dict | None:
+    if os.environ.get("SIGHTLINE_NO_HW_CACHE") == "1":
+        return None
+    try:
+        import time
+        data = json.loads(_hw_cache_path().read_text(encoding="utf-8"))
+        if time.time() - float(data.get("ts", 0)) < _HW_TTL_S and all(k in data for k in _HW_KEYS):
+            return {k: data[k] for k in _HW_KEYS}
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _write_hw_cache(hw: dict) -> None:
+    if os.environ.get("SIGHTLINE_NO_HW_CACHE") == "1":
+        return
+    try:
+        import time
+        f = _hw_cache_path()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f.name + ".tmp")
+        tmp.write_text(json.dumps({**hw, "ts": time.time()}), encoding="utf-8")
+        tmp.replace(f)
+    except OSError:
+        pass
+
+
+@functools.lru_cache(maxsize=1)
+def _detect_cached_once() -> dict:
+    hw = _hw_from_cache()
+    if hw is None:
+        hw = detect()
+        _write_hw_cache(hw)
+    return hw
+
+
+def detect_cached(refresh: bool = False) -> dict:
+    """detect() with a 24h disk cache + in-process memo: the CIM/dxdiag probes
+    can take ~10s on some machines and the hardware doesn't change per launch.
+    refresh=True re-probes and rewrites the cache."""
+    if refresh:
+        hw = detect()
+        _write_hw_cache(hw)
+        _detect_cached_once.cache_clear()
+        return _detect_cached_once()
+    return _detect_cached_once()
+
+
 def recommend(hw: dict | None = None) -> dict:
     """Pick a model + device for this machine. Conservative by default."""
-    hw = hw or detect()
+    hw = hw or detect_cached()
     gpu = hw.get("gpu")
     ram = hw.get("ram_gb") or 0
     vram = (gpu or {}).get("vram_gb") or 0
@@ -195,7 +253,7 @@ def recommend(hw: dict | None = None) -> dict:
 
 def resolve_device(pref: str, hw: dict | None = None) -> str:
     """Map a device preference to what onnxruntime can actually use."""
-    hw = hw or detect()
+    hw = hw or detect_cached()
     if pref == "cpu":
         return "cpu"
     if pref == "directml":
@@ -204,7 +262,7 @@ def resolve_device(pref: str, hw: dict | None = None) -> str:
 
 
 def device_label(resolved: str, hw: dict | None = None) -> str:
-    hw = hw or detect()
+    hw = hw or detect_cached()
     if resolved == "directml" and hw.get("gpu"):
         return f"GPU: {hw['gpu']['name']} (DirectML)"
     if resolved == "directml":

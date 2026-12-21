@@ -46,3 +46,24 @@ test('huge library: loaded pages stay windowed and status polls cause no long ta
   }))
   expect(maxGap, `no long task while polling a loaded grid (max rAF gap ${maxGap.toFixed(0)} ms)`).toBeLessThan(500)
 })
+
+
+test('load more uses the keyset cursor (before param) instead of deep offsets', async ({ page }) => {
+  await installMock(page, { onboarded: true, huge: 500 })
+  await page.goto('/')
+  await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 30_000 })
+  const requests: string[] = []
+  page.on('request', (r) => { if (r.url().includes('/api/files')) requests.push(r.url()) })
+  const btn = page.getByRole('button', { name: /Load more/ })
+  await expect(btn).toBeVisible()
+  await btn.click()
+  await page.waitForTimeout(300)
+  await btn.click()
+  await page.waitForTimeout(300)
+  const beforeReqs = requests.filter((u) => u.includes('before='))
+  expect(beforeReqs.length, 'pages after the first must send the before cursor').toBeGreaterThanOrEqual(2)
+  expect(requests.some((u) => /offset=[1-9]/.test(u)), 'no deep offset pagination').toBe(false)
+  // no duplicate tiles after paging
+  const ids = await page.evaluate(() => Array.from(document.querySelectorAll('.grid button.thumb')).map((b) => b.getAttribute('aria-label')))
+  expect(new Set(ids).size).toBe(ids.length)
+})

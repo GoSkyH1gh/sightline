@@ -353,12 +353,12 @@ class Database:
     def list_files(self, folder: Optional[str] = None,
                    month: Optional[str] = None, limit: int = 200, offset: int = 0,
                    cluster: Optional[str] = None, kind: Optional[str] = None,
-                   include_ocr: bool = False) -> tuple[list[sqlite3.Row], int]:
+                   include_ocr: bool = False, before: Optional[tuple] = None) -> tuple[list[sqlite3.Row], int]:
         where, params = "1=1", []
         if folder:
-            # folder always stores the indexed root, so this hits idx_files_folder;
-            # the old `OR path LIKE` branch forced a full scan on every page
-            where += " AND folder = ? COLLATE NOCASE"
+            # paths are stored resolved, so plain = uses idx_files_folder_sort;
+            # COLLATE NOCASE forces a temp b-tree sort on every page
+            where += " AND folder = ?"
             params += [folder]
         if month:
             where += " AND substr(sort_date, 1, 7) = ?"
@@ -372,12 +372,26 @@ class Database:
         elif kind == "doc":
             where += " AND kind <> 'image'"
         cols = FILE_COLUMNS if include_ocr else FILE_COLUMNS_LITE
+        # total counts the FULL filter match (the UI shows "X of Y"), so the
+        # cursor clause must not shrink it
         total = int(self.query_one(f"SELECT COUNT(*) AS c FROM files WHERE {where}", tuple(params))["c"])
-        rows = self.query(
-            f"SELECT {cols} FROM files WHERE {where} "
-            "ORDER BY sort_date DESC, id DESC LIMIT ? OFFSET ?",
-            tuple(params) + (limit, offset),
-        )
+        if before is not None:
+            # keyset pagination: O(limit) via idx_files_sort — deep pages cost the
+            # same as the first instead of an O(offset) scan
+            where += " AND (sort_date, id) < (?, ?)"
+            params += [before[0], before[1]]
+        if before is not None:
+            rows = self.query(
+                f"SELECT {cols}, sort_date FROM files WHERE {where} "
+                "ORDER BY sort_date DESC, id DESC LIMIT ?",
+                tuple(params) + (limit,),
+            )
+        else:
+            rows = self.query(
+                f"SELECT {cols}, sort_date FROM files WHERE {where} "
+                "ORDER BY sort_date DESC, id DESC LIMIT ? OFFSET ?",
+                tuple(params) + (limit, offset),
+            )
         return rows, total
 
     # --- full-text search ---------------------------------------------------
@@ -422,12 +436,27 @@ class Database:
         return groups
 
     def timeline_buckets(self) -> list[dict]:
+        # the covering index idx_files_ym serves the GROUP BY without a table
+        # scan; one indexed LIMIT 1 per bucket picks the sample (MIN(id) used
+        # to force a full fetch of every row just to pick one id per month)
         rows = self.query(
-            "SELECT substr(sort_date, 1, 7) AS ym, COUNT(*) AS c, "
-            "MIN(id) AS sample_id FROM files "
+            "SELECT substr(sort_date, 1, 7) AS ym, COUNT(*) AS c FROM files "
             "GROUP BY ym ORDER BY ym DESC"
         )
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            if d["ym"] is None:
+                s = self.query_one(
+                    "SELECT id FROM files WHERE substr(sort_date, 1, 7) IS NULL "
+                    "ORDER BY sort_date DESC, id DESC LIMIT 1")
+            else:
+                s = self.query_one(
+                    "SELECT id FROM files WHERE substr(sort_date, 1, 7) = ? "
+                    "ORDER BY sort_date DESC, id DESC LIMIT 1", (d["ym"],))
+            d["sample_id"] = s["id"] if s else None
+            out.append(d)
+        return out
 
     # --- jobs ---------------------------------------------------------------
 

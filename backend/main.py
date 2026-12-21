@@ -585,7 +585,7 @@ async def get_thumb(path: str):
 
 @app.get("/status")
 async def get_status():
-    hw = await asyncio.to_thread(hardware.detect)
+    hw = await asyncio.to_thread(hardware.detect_cached)
     saved = settings_mod.load_all(db)
     resolved = hardware.resolve_device(saved.get("device", "auto"), hw)
     return {
@@ -606,8 +606,8 @@ async def get_status():
 
 
 @app.get("/api/hardware")
-async def get_hardware():
-    hw = await asyncio.to_thread(hardware.detect)
+async def get_hardware(refresh: bool = False):
+    hw = await asyncio.to_thread(hardware.detect_cached, refresh)
     saved = settings_mod.load_all(db)
     return {
         **hw,
@@ -851,7 +851,8 @@ async def search_similar(request: SimilarSearchRequest):
 @app.get("/api/files")
 async def list_files(folder: Optional[str] = None,
                      month: Optional[str] = None, limit: int = 200, offset: int = 0,
-                     cluster: Optional[str] = None, kind: Optional[str] = None):
+                     cluster: Optional[str] = None, kind: Optional[str] = None,
+                     before: Optional[str] = None):
     limit = max(1, min(limit, 1000))
     offset = max(0, offset)
     if kind is not None and kind not in ("image", "doc"):
@@ -866,7 +867,16 @@ async def list_files(folder: Optional[str] = None,
             float(lat_s); float(lon_s)
         except (ValueError, AttributeError):
             raise HTTPException(status_code=400, detail="That link isn't valid.")
-    return await asyncio.to_thread(indexer.browse, folder, month, limit, offset, cluster, kind)
+    before_pair = None
+    if before is not None:
+        parts = before.split("|")
+        if len(parts) != 2:
+            raise HTTPException(status_code=400, detail="Invalid cursor")
+        try:
+            before_pair = (parts[0], int(parts[1]))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid cursor")
+    return await asyncio.to_thread(indexer.browse, folder, month, limit, offset, cluster, kind, before_pair)
 
 
 @app.get("/api/file")
