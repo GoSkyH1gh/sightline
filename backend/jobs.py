@@ -15,7 +15,7 @@ from db import Database, utcnow
 
 class JobQueue:
     # job types where a second enqueue for the same payload is a no-op
-    DEDUPE_TYPES = {"index_folder", "remove_folder", "switch_model", "compact"}
+    DEDUPE_TYPES = {"index_folder", "remove_folder", "switch_model", "download_model", "compact"}
 
     def __init__(self, db: Database):
         self.db = db

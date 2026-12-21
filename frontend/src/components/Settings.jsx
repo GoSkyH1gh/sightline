@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import {
-  ChevronDown, Cpu, Database, FolderOpen, HardDrive, Info, Loader2, Palette, RotateCcw, Scale, Search,
+  ChevronDown, Cpu, Database, Download, FolderOpen, HardDrive, Info, Loader2, Palette, RotateCcw, Scale, Search,
   Sparkles, Trash2,
 } from 'lucide-react'
 
@@ -80,12 +80,13 @@ const SECTIONS = [
  */
 export default function Settings({
   settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onFactoryReset, onCompact, onOpenDataDir,
-  theme, onThemeChange, status,
+  theme, onThemeChange, status, models, jobs, onDownloadModel, onDeleteModel,
 }) {
   const [section, setSection] = useState('model')
   const [busy, setBusy] = useState(null) // 'reset' | 'factory' | 'compact'
   const [armed, setArmed] = useState(false)
   const [armedAll, setArmedAll] = useState(false)
+  const [armedDelete, setArmedDelete] = useState(null) // model id armed for deletion
   const [batchInput, setBatchInput] = useState(String(settings?.batch_size ?? 200))
   const [threshold, setThreshold] = useState(settings?.near_dup_threshold ?? 0.97)
   const [pendingModel, setPendingModel] = useState(null) // { model, device } awaiting confirm
@@ -167,12 +168,13 @@ export default function Settings({
     }
   }
 
-  const modelOptions = hardware?.model_options?.length
-    ? hardware.model_options.map((o) => ({
-        value: o.id,
-        label: `${o.label}${o.size ? ` (${o.size})` : ''}${hardware?.recommended?.model === o.id ? ', recommended for this PC' : ''}`,
+  // model list: from /api/models when loaded, else fall back to the hardware options
+  const modelRows = models?.models?.length
+    ? models.models
+    : (hardware?.model_options ?? []).map((o) => ({
+        ...o, size_hint: o.size, installed: false, bytes: 0,
+        active: o.id === settings.model, job: null,
       }))
-    : [{ value: settings.model, label: settings.model }]
   const pending = pendingModel ?? { model: settings.model, device: settings.device }
   const modelDirty = pendingModel && (pending.model !== settings.model || pending.device !== settings.device)
 
@@ -218,22 +220,92 @@ export default function Settings({
             <SectionCard
               icon={Cpu}
               title="Model & performance"
-              description="What powers search and where it runs."
+              description="Models download from Hugging Face into the app's data folder on first use and run fully locally; nothing is installed with pip. Switching the active model re-indexes your folders."
             >
               <Row label="Running on" hint="Where search runs right now.">
                 <span className="setting-stat">{status?.device_label ?? '…'}</span>
               </Row>
-              <Row
-                label="Model"
-                hint={hardware?.recommended?.reason ?? 'Larger models find more, but use more memory and take longer.'}
-              >
-                <Select
-                  ariaLabel="Embedding model"
-                  value={pending.model}
-                  options={modelOptions}
-                  onChange={(v) => setPendingModel({ ...pending, model: v })}
-                />
-              </Row>
+              <div className="model-manager" aria-label="Available models">
+                {modelRows.map((m) => {
+                  const job = (jobs || []).find((j) =>
+                    (j.type === 'download_model' || j.type === 'switch_model') &&
+                    j.payload?.model === m.id && (j.status === 'pending' || j.status === 'running'))
+                    ?? m.job ?? null
+                  const pct = job && job.total > 0 ? Math.min(100, Math.round((job.processed / job.total) * 100)) : null
+                  return (
+                    <div
+                      key={m.id}
+                      className={`model-card${m.active ? ' active' : ''}${pending.model === m.id && modelDirty ? ' pending' : ''}`}
+                    >
+                      <div className="model-card-head">
+                        <span className="model-card-label">
+                          {m.label} <span className="model-card-size mono">{m.size_hint}</span>
+                          {hardware?.recommended?.model === m.id && (
+                            <span className="recommended-chip">recommended</span>
+                          )}
+                        </span>
+                        {m.active
+                          ? <span className="model-chip active">Active</span>
+                          : m.installed
+                            ? <span className="model-chip">On disk, {fmtBytes(m.bytes)}</span>
+                            : <span className="model-chip">Not downloaded</span>}
+                      </div>
+                      <div className="model-card-id mono">{m.id}</div>
+                      {job && (
+                        <div className="model-card-progress">
+                          <div
+                            className={`progress-bar${pct === null ? ' indeterminate' : ''}`}
+                            role="progressbar"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={pct ?? undefined}
+                            aria-label={`Progress for ${m.label}`}
+                          >
+                            <div style={pct === null ? undefined : { width: `${pct}%` }} />
+                          </div>
+                          <span className="model-card-phase">
+                            {job.phase}{job.total > 0 ? `, ${fmtBytes(job.processed)} of ${fmtBytes(job.total)}` : ''}
+                          </span>
+                        </div>
+                      )}
+                      <div className="model-card-actions">
+                        {!m.active && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => setPendingModel({ ...pending, model: m.id })}
+                          >
+                            Set active
+                          </button>
+                        )}
+                        {!m.installed && !job && (
+                          <button type="button" className="btn btn-sm" onClick={() => onDownloadModel(m.id)}>
+                            <Download size={13} /> Download
+                          </button>
+                        )}
+                        {m.installed && !m.active && (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            aria-label={armedDelete === m.id ? `Confirm: delete ${m.label}` : `Delete ${m.label}`}
+                            onClick={() => {
+                              if (armedDelete === m.id) {
+                                setArmedDelete(null)
+                                onDeleteModel(m.id)
+                              } else {
+                                setArmedDelete(m.id)
+                                setTimeout(() => setArmedDelete((a) => (a === m.id ? null : a)), 4000)
+                              }
+                            }}
+                          >
+                            <Trash2 size={13} /> {armedDelete === m.id ? 'Click again to confirm' : 'Delete'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
               <Row label="Device" hint="Automatic uses the GPU when one is available, otherwise the CPU.">
                 <Select
                   ariaLabel="Device"
@@ -391,7 +463,7 @@ export default function Settings({
               {storage && (
                 <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}, ${storage.vector_count.toLocaleString()} vectors${storage.num_tombstones ? ` (${storage.num_tombstones.toLocaleString()} pending removal)` : ''}`}>
                   <span className="setting-stat">
-                    {fmtBytes(storage.db_bytes)} database, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails,{' '}
+                    {fmtBytes(storage.db_bytes)} database, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails, {fmtBytes(storage.models_bytes ?? 0)} models,{' '}
                     <strong>{fmtBytes(storage.total_bytes)} total</strong>
                     <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
                       <RotateCcw size={13} />

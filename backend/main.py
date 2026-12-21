@@ -43,6 +43,7 @@ from indexer import ImageIndexer
 from watcher import FolderWatcher
 import hardware
 import settings as settings_mod
+import model_store
 
 # ---------------------------------------------------------------- config
 
@@ -50,6 +51,7 @@ HOST = os.environ.get("SIGHTLINE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SIGHTLINE_PORT", "8000"))
 DEV_MODE = os.environ.get("SIGHTLINE_DEV", "") == "1"
 DATA_DIR = Path(os.environ.get("SIGHTLINE_DATA_DIR", "./index_data")).resolve()
+MODELS_DIR = DATA_DIR / "models"
 ACTIVE_MODEL = os.environ.get("SIGHTLINE_MODEL", "clip-ViT-L-14")
 
 # ---------------------------------------------------------------- app
@@ -169,7 +171,10 @@ async def startup_event():
         from testing import FakeModel
         model = FakeModel(name=model_name)
     else:
-        model = CLIPModel(model_name=model_name, device=resolved_device)
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        model = CLIPModel(model_name=model_name, device=resolved_device,
+                          hf_repo=settings_mod.repo_for_id(model_name),
+                          cache_folder=str(MODELS_DIR))
 
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
     queue = JobQueue(db)
@@ -184,6 +189,37 @@ async def startup_event():
         payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
     queue.register("compact", lambda payload, q: indexer.compact())
 
+    def _ensure_model_downloaded(name: str, q) -> None:
+        """Download the HF repo into MODELS_DIR with byte progress on the job,
+        unless tests run with the fake model. Raises DownloadCancelled on cancel."""
+        if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
+            # fake "download": create the cache marker so the UI can show installed
+            snap = model_store.repo_dir(MODELS_DIR, settings_mod.repo_for_id(name)) / "snapshots" / "fake"
+            snap.mkdir(parents=True, exist_ok=True)
+            (snap / "config.json").write_text("{}")
+            return
+        repo = settings_mod.repo_for_id(name)
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        job_id = q.snapshot().get("job_id")
+
+        def report(done: int, total) -> None:
+            q.progress(job_id, phase=f"Downloading {name}", total=total or 0, processed=done)
+
+        model_store.ensure_downloaded(repo, MODELS_DIR, progress=report, cancel=lambda: q.cancel_requested)
+
+    def _download_model(payload, q):
+        """Standalone download (Settings 'Download' button), no model switch."""
+        name = payload["model"]
+        try:
+            _ensure_model_downloaded(name, q)
+        except model_store.DownloadCancelled:
+            job_id = q.snapshot().get("job_id")
+            db.finish_job(job_id, "cancelled", error="cancelled")
+            return
+        job_id = q.snapshot().get("job_id")
+        q.progress(job_id, phase="Downloaded", total=1, processed=1)
+        print(f"[model] Downloaded {name}")
+
     def _switch_model(payload, q):
         """Swap the embedding model, wipe the index and re-enqueue every folder.
 
@@ -195,11 +231,14 @@ async def startup_event():
         resolved = hardware.resolve_device(payload.get("device", "auto"))
         old = settings_mod.load_all(db)
         try:
+            _ensure_model_downloaded(name, q)  # downloads first if not cached, with progress
             if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
                 from testing import FakeModel
                 new_model = FakeModel(name=name)
             else:
-                new_model = CLIPModel(model_name=name, device=resolved)
+                new_model = CLIPModel(model_name=name, device=resolved,
+                                      hf_repo=settings_mod.repo_for_id(name),
+                                      cache_folder=str(MODELS_DIR))
             indexer.set_model(new_model)
             model = new_model
             indexer.reset_index()
@@ -212,6 +251,7 @@ async def startup_event():
             settings_mod.save(db, {"model": old.get("model", ACTIVE_MODEL), "device": old.get("device", "auto")})
             raise
 
+    queue.register("download_model", _download_model)
     queue.register("switch_model", _switch_model)
     watcher = FolderWatcher(indexer, queue=queue)
     # wire the dirty-set flush before the worker starts: a resumed job that
@@ -394,6 +434,65 @@ async def switch_model(request: ModelPatch):
         raise HTTPException(status_code=400, detail=str(e))
     job_id, _created = queue.enqueue("switch_model", {"model": merged["model"], "device": merged["device"]})
     return {"status": "accepted", "job_id": job_id, "settings": merged}
+
+
+def _active_model_job(model_id: str) -> Optional[dict]:
+    """The pending/running download or switch job for a model, if any (drives
+    the download progress shown in the UI)."""
+    for j in db.list_jobs(50):
+        if (j["type"] in ("download_model", "switch_model")
+                and j["payload"].get("model") == model_id
+                and j["status"] in ("pending", "running")):
+            return {"id": j["id"], "type": j["type"], "status": j["status"],
+                    "phase": j["phase"], "total": j["total"], "processed": j["processed"]}
+    return None
+
+
+@app.get("/api/models", dependencies=[Depends(require_token)])
+async def list_models_api():
+    """All selectable models with install state, on-disk size and any running
+    download/switch job (for progress). Files live in <data_dir>/models."""
+    active = settings_mod.load_all(db).get("model", ACTIVE_MODEL)
+    models = await asyncio.to_thread(model_store.list_models, MODELS_DIR, settings_mod.MODEL_OPTIONS, active)
+    for m in models:
+        m["job"] = _active_model_job(m["id"])
+    return {"models": models, "models_dir": str(MODELS_DIR), "active": active}
+
+
+@app.post("/api/models/download", dependencies=[Depends(require_token)])
+async def download_model_api(request: ModelPatch):
+    """Queue a background download of a model into the app's data folder."""
+    try:
+        repo = settings_mod.repo_for_id(request.model)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if (os.environ.get("SIGHTLINE_FAKE_MODEL") != "1"
+            and model_store.is_installed(MODELS_DIR, repo)):
+        return {"status": "already_installed"}
+    job_id, created = queue.enqueue("download_model", {"model": request.model})
+    return {"status": "accepted" if created else "already_queued", "job_id": job_id}
+
+
+@app.post("/api/models/delete", dependencies=[Depends(require_token)])
+async def delete_model_api(request: ModelPatch):
+    """Delete a downloaded model's files. The active model and models with a
+    running download/switch are refused."""
+    try:
+        repo = settings_mod.repo_for_id(request.model)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    active = settings_mod.load_all(db).get("model", ACTIVE_MODEL)
+    if request.model == active:
+        raise HTTPException(status_code=409,
+                            detail="The active model cannot be deleted; switch to another model first")
+    if _active_model_job(request.model) is not None:
+        raise HTTPException(status_code=409,
+                            detail="A download or model switch for this model is in progress")
+    try:
+        freed = await asyncio.to_thread(model_store.delete_model, MODELS_DIR, repo)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Model is not downloaded")
+    return {"status": "ok", "freed_bytes": freed}
 
 
 @app.get("/progress", dependencies=[Depends(require_token)])
@@ -669,17 +768,20 @@ async def get_storage():
 
     def collect():
         thumbs = DATA_DIR / "thumbs"
+        models = DATA_DIR / "models"
         db_bytes = sum((DATA_DIR / n).stat().st_size for n in ("sightline.db", "sightline.db-wal", "sightline.db-shm") if (DATA_DIR / n).exists())
         faiss_bytes = (DATA_DIR / "faiss.index").stat().st_size if (DATA_DIR / "faiss.index").exists() else 0
         thumbs_bytes = dir_size(thumbs) if thumbs.exists() else 0
-        return db_bytes, faiss_bytes, thumbs_bytes
-    db_bytes, faiss_bytes, thumbs_bytes = await asyncio.to_thread(collect)
+        models_bytes = dir_size(models) if models.exists() else 0
+        return db_bytes, faiss_bytes, thumbs_bytes, models_bytes
+    db_bytes, faiss_bytes, thumbs_bytes, models_bytes = await asyncio.to_thread(collect)
     return {
         "data_dir": str(DATA_DIR),
         "db_bytes": db_bytes,
         "vector_bytes": faiss_bytes,
         "thumbs_bytes": thumbs_bytes,
-        "total_bytes": db_bytes + faiss_bytes + thumbs_bytes,
+        "models_bytes": models_bytes,
+        "total_bytes": db_bytes + faiss_bytes + thumbs_bytes + models_bytes,
         "num_files": db.count_files(),
         "num_folders": len(db.list_folders()),
         "num_tombstones": len(indexer.tombstones) if indexer else 0,

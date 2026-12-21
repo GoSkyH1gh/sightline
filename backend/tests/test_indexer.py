@@ -433,15 +433,15 @@ def test_model_wipe_clears_tombstones_so_reused_ids_stay_searchable(indexer, pho
 
 
 def test_enqueue_dedupes_identical_pending_jobs(db, queue):
-    queue.register("noop", lambda payload, q: None)
-    queue.start()
+    # no worker start: the dedup is a DB-level check and must not depend on
+    # whether the worker happened to claim a job before the count below
     a, a_created = queue.enqueue("index_folder", {"folder_path": "x"})
     b, b_created = queue.enqueue("index_folder", {"folder_path": "x"})
     c, c_created = queue.enqueue("index_folder", {"folder_path": "y"})
     assert a == b and a_created and not b_created
     assert c != a and c_created
     active = db.query_one("SELECT COUNT(*) c FROM jobs WHERE type='index_folder' AND status IN ('pending','running')")["c"]
-    assert active == 2  # the worker may already have claimed one; either way no duplicates
+    assert active == 2
 
 
 def test_reset_clears_tombstones_and_model_marker(indexer, photo_folder, db, model):

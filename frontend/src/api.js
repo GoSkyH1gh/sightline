@@ -214,6 +214,12 @@ export const resetIndex = () => api('/api/reset', { method: 'POST' })
 
 export const factoryReset = () => api('/api/factory-reset', { method: 'POST', body: { confirm: 'reset everything' } })
 
+// --- models -----------------------------------------------------------------
+
+export const getModels = (signal) => api('/api/models', { signal })
+export const downloadModel = (model) => api('/api/models/download', { method: 'POST', body: { model } })
+export const deleteModel = (model) => api('/api/models/delete', { method: 'POST', body: { model } })
+
 export const compactIndex = () => api('/api/compact', { method: 'POST' })
 
 // --- media (auth header required, so fetch as blob and hand out object URLs) --

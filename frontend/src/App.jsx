@@ -530,6 +530,9 @@ export default function App() {
     try {
       const r = await api.setModel(patch)
       setSettings(r.settings)
+      // flip the active chip immediately; installed flags refresh via the
+      // settings-view models poll once the switch job finishes
+      setModels((m) => (m ? { ...m, active: r.settings.model, models: m.models.map((x) => ({ ...x, active: x.id === r.settings.model })) } : m))
       toast.success('Model switch queued; re-indexing all folders.')
     } catch (e) {
       toast.error(`Could not switch model: ${e.message}`)
@@ -656,6 +659,52 @@ export default function App() {
       setStorageError(e) // keep the stale stats; the row stays usable
     }
   }, [])
+
+  const [models, setModels] = useState(null)
+  const modelsRef = useRef(null)
+  useEffect(() => { modelsRef.current = models }, [models])
+  const modelsFetchedAtRef = useRef(0)
+  const refreshModels = useCallback(async () => {
+    try {
+      const m = await api.getModels()
+      setModels(m)
+      modelsRef.current = m
+      modelsFetchedAtRef.current = Date.now()
+    } catch { /* retried on the next settings visit */ }
+  }, [])
+  // on the settings view: load the model list, and keep it fresh (throttled) so
+  // installed flags clear when a download/switch job finishes even if a status
+  // poll was skipped because the window is hidden
+  useEffect(() => {
+    if (!ready || !status || view !== 'settings') return
+    const active = (jobs || []).some((j) =>
+      (j.type === 'download_model' || j.type === 'switch_model') &&
+      (j.status === 'pending' || j.status === 'running'))
+    if (!modelsRef.current || (!active && Date.now() - modelsFetchedAtRef.current > 8000)) {
+      refreshModels()
+    }
+  }, [ready, status, view, jobs, refreshModels])
+
+  const handleDownloadModel = useCallback(async (modelId) => {
+    try {
+      const r = await api.downloadModel(modelId)
+      toast.success(r.status === 'already_installed' ? 'Model is already downloaded' : 'Download queued')
+      await refreshModels()
+    } catch (e) {
+      toast.error(`Could not start the download: ${e.message}`)
+    }
+  }, [refreshModels])
+
+  const handleDeleteModel = useCallback(async (modelId) => {
+    try {
+      await api.deleteModel(modelId)
+      toast.success('Model files deleted')
+      await refreshModels()
+      await refreshStorage()
+    } catch (e) {
+      toast.error(`Could not delete the model: ${e.message}`)
+    }
+  }, [refreshModels, refreshStorage])
 
   const handleSaveSettings = useCallback(async (patch, opts = {}) => {
     try {
@@ -1139,6 +1188,10 @@ export default function App() {
             onReset={handleReset}
             onFactoryReset={handleFactoryReset}
             onCompact={handleCompact}
+            models={models}
+            jobs={jobs}
+            onDownloadModel={handleDownloadModel}
+            onDeleteModel={handleDeleteModel}
             onOpenDataDir={handleOpenDataDir}
             theme={themePref}
             onThemeChange={handleThemeChange}

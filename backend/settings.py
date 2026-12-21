@@ -10,13 +10,20 @@ from typing import Any, Optional
 # The three embedding models users can pick from (see /api/hardware for the
 # hardware-based recommendation). Sizes are the downloaded weights on disk.
 MODEL_OPTIONS: list[dict] = [
-    {"id": "clip-ViT-B-32", "label": "Fast", "size": "~350 MB",
+    {"id": "clip-ViT-B-32", "repo": "sentence-transformers/clip-ViT-B-32", "label": "Fast", "size": "~350 MB",
      "hint": "Good quality and quick on any machine. Best for CPU-only or older PCs."},
-    {"id": "clip-ViT-L-14", "label": "Balanced", "size": "~1.7 GB",
+    {"id": "clip-ViT-L-14", "repo": "sentence-transformers/clip-ViT-L-14", "label": "Balanced", "size": "~1.7 GB",
      "hint": "Good quality-to-speed trade-off for most desktops with a GPU."},
-    {"id": "laion/CLIP-ViT-H-14-laion2B-s32B-b79K", "label": "Highest quality", "size": "~3.9 GB",
+    {"id": "laion/CLIP-ViT-H-14-laion2B-s32B-b79K", "repo": "laion/CLIP-ViT-H-14-laion2B-s32B-b79K", "label": "Highest quality", "size": "~3.9 GB",
      "hint": "Sharpest results, but slow and large. Needs a strong GPU (12 GB+ VRAM) and plenty of RAM."},
 ]
+
+
+def repo_for_id(model_id: str) -> str:
+    for o in MODEL_OPTIONS:
+        if o["id"] == model_id:
+            return o["repo"]
+    raise ValueError(f"Unknown model: {model_id}")
 
 DEVICE_OPTIONS = ["auto", "directml", "cpu"]
 

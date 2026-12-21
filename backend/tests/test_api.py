@@ -440,3 +440,43 @@ def test_search_image_upload_validation(client, tmp_path):
         r = c.post("/api/search-image", files={"file": ("note.txt", f, "text/plain")}, headers=h)
     assert r.status_code == 400
     assert "not a readable image" in r.json()["detail"]
+
+
+def test_models_list_download_delete(client, tmp_path):
+    c, main = client
+    h = auth_headers(c)
+
+    r = c.get("/api/models", headers=h)
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data["models"]) == 3
+    assert data["models_dir"].endswith("models")
+    assert all(m["installed"] is False and m["bytes"] == 0 for m in data["models"])
+    active = data["active"]
+    assert next(m for m in data["models"] if m["id"] == active)["active"] is True
+
+    # unknown model ids are rejected
+    assert c.post("/api/models/download", json={"model": "nope"}, headers=h).status_code == 400
+    assert c.post("/api/models/delete", json={"model": "nope"}, headers=h).status_code == 400
+
+    # fake-model download creates the cache marker and the job completes
+    target = next(m["id"] for m in data["models"] if m["id"] != active)
+    r = c.post("/api/models/download", json={"model": target}, headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "accepted"
+    wait_job(c, h, r.json()["job_id"])
+    data = c.get("/api/models", headers=h).json()
+    m = next(m for m in data["models"] if m["id"] == target)
+    assert m["installed"] is True and m["bytes"] > 0
+
+    # the active model cannot be deleted
+    assert c.post("/api/models/delete", json={"model": active}, headers=h).status_code == 409
+
+    # deleting a non-active installed model removes its files
+    r = c.post("/api/models/delete", json={"model": target}, headers=h)
+    assert r.status_code == 200 and r.json()["freed_bytes"] > 0
+    data = c.get("/api/models", headers=h).json()
+    assert next(m for m in data["models"] if m["id"] == target)["installed"] is False
+
+    # deleting a model that was never downloaded is a 404
+    other = next(m["id"] for m in data["models"] if m["id"] not in (target, active))
+    assert c.post("/api/models/delete", json={"model": other}, headers=h).status_code == 404

@@ -61,7 +61,8 @@ class CLIPModel(EmbeddingModel):
     subsequent runs load from cache instantly.
     """
 
-    def __init__(self, model_name: str = "clip-ViT-B-32", device: str = "directml"):
+    def __init__(self, model_name: str = "clip-ViT-B-32", device: str = "directml",
+                 hf_repo: str | None = None, cache_folder: str | None = None):
         # Imported lazily so tests and tooling can run without torch installed.
         from sentence_transformers import SentenceTransformer
         self._model_name = model_name
@@ -70,11 +71,13 @@ class CLIPModel(EmbeddingModel):
 
         providers = _pick_providers(device)
         print(f"Loading {model_name} (ONNX backend, providers={providers})...")
-        self.model = SentenceTransformer(
-            model_name,
-            backend="onnx",
-            model_kwargs={"provider": providers},
-        )
+        kwargs = {"backend": "onnx", "model_kwargs": {"provider": providers}}
+        # hf_repo is the Hugging Face repo id (short names resolve to the
+        # sentence-transformers org); cache_folder keeps all model files inside
+        # the app's data dir so they can be inspected and deleted from the app
+        if cache_folder:
+            kwargs["cache_folder"] = cache_folder
+        self.model = SentenceTransformer(hf_repo or model_name, **kwargs)
         print(f"[+] Model loaded on {providers[0]}")
 
     def encode_images(self, images: List[Image.Image]) -> np.ndarray:
