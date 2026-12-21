@@ -65,6 +65,55 @@ impl LogRing {
         let start = q.len().saturating_sub(n);
         q.iter().skip(start).cloned().collect::<Vec<_>>().join("\n")
     }
+    /// The newest `[progress] phase|pct|message` line, if any (backend boot
+    /// progress; the stream tags are `[stdout] `/`[stderr] `).
+    pub fn last_progress(&self) -> Option<String> {
+        let q = lock(&self.lines);
+        q.iter().rev().find_map(|l| l.split_once("[progress] ").map(|(_, rest)| rest.to_string()))
+    }
+}
+
+/// Parse a `phase|pct|message` progress payload (already stripped of the
+/// `[progress] ` marker). Returns None on malformed input.
+pub fn parse_progress(raw: &str) -> Option<(String, i32, String)> {
+    let mut parts = raw.splitn(3, '|');
+    let phase = parts.next()?.to_string();
+    let pct = parts.next()?.parse().ok()?;
+    let message = parts.next().unwrap_or("").to_string();
+    if phase.is_empty() {
+        return None;
+    }
+    Some((phase, pct, message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_progress_payload() {
+        assert_eq!(
+            parse_progress("download|42|Downloading the model: 300 MB of 700 MB"),
+            Some(("download".into(), 42, "Downloading the model: 300 MB of 700 MB".into()))
+        );
+        assert_eq!(parse_progress("load-model|-1|Loading the model"), Some(("load-model".into(), -1, "Loading the model".into())));
+        assert_eq!(parse_progress("ready|100|Ready"), Some(("ready".into(), 100, "Ready".into())));
+        assert_eq!(parse_progress("bad"), None);
+        assert_eq!(parse_progress("|5|x"), None);
+        assert_eq!(parse_progress("phase|notanumber|x"), None);
+    }
+
+    #[test]
+    fn ring_returns_latest_progress_line() {
+        let ring = LogRing::new(10, None);
+        ring.push_line("[stdout] hello");
+        ring.push_line("[stdout] [progress] start|0|Starting");
+        ring.push_line("[stderr] [progress] download|55|Downloading");
+        ring.push_line("[stdout] noise");
+        assert_eq!(ring.last_progress().as_deref(), Some("download|55|Downloading"));
+        let (phase, pct, msg) = parse_progress(&ring.last_progress().unwrap()).unwrap();
+        assert_eq!((phase.as_str(), pct, msg.as_str()), ("download", 55, "Downloading"));
+    }
 }
 
 /// sys.stdout/sys.stderr replacement: splits arbitrary write chunks into lines

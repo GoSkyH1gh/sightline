@@ -4,7 +4,8 @@ import type { ReactNode } from 'react'
 import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus } from 'lucide-react'
 
 import Select from './Select'
-import type { DeviceId, Hardware, ModelOption } from '../api'
+import { bootProgress } from '../api'
+import type { BootProgress, DeviceId, Hardware, ModelOption } from '../api'
 
 /** Hardware info as onboarding needs it; a settings-only fallback provides just the options. */
 export interface OnboardingHardware extends Partial<Hardware> {
@@ -55,12 +56,46 @@ interface BootScreenProps {
   phase?: 'boot' | 'settings'
 }
 
+// Backend boot phases mapped to an overall percentage, so the bar keeps moving
+// even through phases that have no measurable sub-progress (pct -1).
+const BOOT_PHASE_PCT: Record<string, number> = {
+  start: 2,
+  db: 6,
+  hardware: 12,
+  download: 12, // scaled by the real pct up to 72
+  'load-model': 78,
+  'load-index': 90,
+  watcher: 95,
+  ready: 100,
+}
+
+function bootOverallPct(p: BootProgress): number {
+  if (p.phase === 'download' && p.pct >= 0) return Math.min(72, 12 + Math.round((p.pct * 60) / 100))
+  return BOOT_PHASE_PCT[p.phase] ?? (p.pct >= 0 ? p.pct : 4)
+}
+
 /**
  * Fullscreen first-boot screen shown while the local backend is starting
- * (model load can take a minute on first launch). Rendered instead of the
- * app shell, so no skeletons wait on the backend.
+ * (model download/load can take a minute on first launch). Rendered instead of
+ * the app shell, so no skeletons wait on the backend. Polls the shell's
+ * boot_progress command to show real phase text and a progress bar.
  */
 export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
+  const isBoot = (phase ?? 'boot') === 'boot'
+  const [progress, setProgress] = useState<BootProgress | null>(null)
+  useEffect(() => {
+    if (!isBoot || error) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      const p = await bootProgress()
+      if (!cancelled && p) setProgress(p)
+      timer = setTimeout(poll, 800)
+    }
+    void poll()
+    return () => { cancelled = true; if (timer) clearTimeout(timer) }
+  }, [isBoot, error])
+  const overall = progress ? bootOverallPct(progress) : null
   return (
     <main className="boot-screen">
       <div className="empty-state">
@@ -77,15 +112,34 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
               <RetryButton onRetry={onRetry} />
             </>
           )
-          : (
+          : isBoot ? (
             <>
               <div className="empty-icon"><Loader2 size={26} className="spin" aria-hidden="true" /></div>
-              <h2>{phase === 'settings' ? 'Loading your settings' : 'Setting things up'}</h2>
-              <p>
-                {phase === 'settings'
-                  ? 'Connecting to the local server.'
-                  : 'Starting the local server and loading the model on this machine. The first launch can take a minute.'}
+              <h2>Setting things up</h2>
+              <div className="boot-progress">
+                <div
+                  className={`progress-bar boot-progress-bar${overall === null ? ' indeterminate' : ''}`}
+                  role="progressbar"
+                  aria-label="Startup progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={overall ?? undefined}
+                >
+                  <div style={overall === null ? undefined : { width: `${overall}%` }} />
+                </div>
+                <p className="boot-progress-label" role="status" aria-live="polite">
+                  {progress?.message ?? 'Starting the local server'}
+                </p>
+              </div>
+              <p className="boot-progress-hint">
+                The first launch can take a minute while the model is prepared on this machine.
               </p>
+            </>
+          ) : (
+            <>
+              <div className="empty-icon"><Loader2 size={26} className="spin" aria-hidden="true" /></div>
+              <h2>Loading your settings</h2>
+              <p>Connecting to the local server.</p>
             </>
           )}
       </div>

@@ -143,10 +143,30 @@ class FactoryResetRequest(BaseModel):
 
 # ---------------------------------------------------------------- startup
 
+def fmt_bytes(n: float) -> str:
+    if n < 1024:
+        return f"{n:.0f} B"
+    for unit in ("KB", "MB", "GB"):
+        n /= 1024
+        if n < 1024:
+            return f"{n:.1f} {unit}"
+    return f"{n:.1f} TB"
+
+
+def boot_progress(phase: str, pct: int, message: str) -> None:
+    """Emit a boot progress line. The desktop shell captures stdout, parses
+    `[progress] phase|pct|message` lines and exposes the latest one to the
+    boot screen via the boot_progress command, so the UI can show real
+    progress while the model downloads/loads (the HTTP API only answers after
+    startup completes). pct is -1 for phases without a measurable amount."""
+    print(f"[progress] {phase}|{pct}|{message}", flush=True)
+
+
 @app.on_event("startup")
 async def startup_event():
     global db, queue, model, indexer, watcher
 
+    boot_progress("start", 0, "Starting the local server")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     try:
         # create with 0600 from the start: write_text+chmod leaves a window
@@ -158,6 +178,7 @@ async def startup_event():
     except OSError:
         pass  # e.g. non-Windows without chmod semantics
 
+    boot_progress("db", -1, "Opening the local database")
     db = Database(DATA_DIR / "sightline.db")
 
     # model/device come from persisted settings; env vars override (dev/testing)
@@ -166,6 +187,7 @@ async def startup_event():
     device_pref = os.environ.get("SIGHTLINE_DEVICE") or saved.get("device", "auto")
     # detect() can shell out to dxdiag (tens of seconds on some machines);
     # keep it off the event loop so the API answers immediately at boot
+    boot_progress("hardware", -1, "Checking this machine's hardware")
     resolved_device = await asyncio.to_thread(hardware.resolve_device, device_pref)
     if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
         from testing import FakeModel
@@ -177,11 +199,19 @@ async def startup_event():
         repo = settings_mod.repo_for_id(model_name)
         if not model_store.is_installed(MODELS_DIR, repo):
             print(f"[model] Downloading {repo} into {MODELS_DIR} (first run)...")
-            model_store.ensure_downloaded(repo, MODELS_DIR)
+            boot_progress("download", 0, f"Downloading the model ({model_name})")
+
+            def _dl_progress(done: int, total) -> None:
+                pct = -1 if not total else min(100, round(done * 100 / total))
+                boot_progress("download", pct, f"Downloading the model: {fmt_bytes(done)} of {fmt_bytes(total) if total else '?'}")
+
+            model_store.ensure_downloaded(repo, MODELS_DIR, progress=_dl_progress)
+        boot_progress("load-model", -1, f"Loading the model into memory ({model_name})")
         model = CLIPModel(model_name=model_name, device=resolved_device,
                           hf_repo=repo, cache_folder=str(MODELS_DIR))
 
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
+    boot_progress("load-index", -1, "Loading the search index")
     queue = JobQueue(db)
     indexer = ImageIndexer(model, db, index_dir=str(DATA_DIR), use_ocr=use_ocr,
                            queue=queue)
@@ -277,7 +307,9 @@ async def startup_event():
             for folder in folders:
                 queue.enqueue("index_folder", {"folder_path": folder})
 
+    boot_progress("watcher", -1, "Watching folders for changes")
     watcher.start()
+    boot_progress("ready", 100, "Ready")
 
     print(f"[+] Model '{model.model_name}' loaded")
     print(f"[+] {db.count_files()} files in index, {len(indexer.indexed_folders)} folders watched")

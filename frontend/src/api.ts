@@ -297,6 +297,31 @@ export async function backendError(): Promise<string | null> {
   }
 }
 
+export interface BootProgress {
+  phase: string
+  pct: number // -1 = indeterminate phase
+  message: string
+}
+
+// Latest backend boot progress as `phase|pct|message`, null before the
+// backend has emitted anything (or in browser dev). The boot screen polls
+// this to show real progress while the model downloads/loads, because the
+// HTTP API only answers once startup has finished.
+export async function bootProgress(): Promise<BootProgress | null> {
+  if (!isTauri()) return null
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const raw = await invoke<string | null>('boot_progress')
+    if (!raw) return null
+    const [phase, pctRaw, ...rest] = raw.split('|')
+    const pct = Number.parseInt(pctRaw ?? '', 10)
+    if (!phase || Number.isNaN(pct)) return null
+    return { phase, pct, message: rest.join('|') }
+  } catch {
+    return null
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Init / token handling
 // ---------------------------------------------------------------------------

@@ -51,6 +51,15 @@ fn backend_base_url(state: tauri::State<'_, AppState>) -> Result<String, String>
         .clone())
 }
 
+/// Latest backend boot progress as `phase|pct|message` (pct -1 = indeterminate),
+/// or null when the backend hasn't emitted any yet. The boot screen polls this
+/// to show real progress while the model downloads/loads at startup.
+#[tauri::command]
+fn boot_progress(state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
+    // filter through parse_progress so a malformed line never reaches the UI
+    Ok(state.logs.last_progress().filter(|raw| embed::parse_progress(raw).is_some()))
+}
+
 /// Last `lines` lines of the backend log, so the in-app error screen can show
 /// the actual crash instead of a generic "not responding".
 #[tauri::command]
@@ -148,7 +157,7 @@ fn main() {
                 embed::stop(&st.backend);
             }
         })
-        .invoke_handler(tauri::generate_handler![backend_token, backend_base_url, backend_error, backend_log_tail])
+        .invoke_handler(tauri::generate_handler![backend_token, backend_base_url, backend_error, backend_log_tail, boot_progress])
         .build(tauri::generate_context!())
         .expect("error while building Sightline");
 
