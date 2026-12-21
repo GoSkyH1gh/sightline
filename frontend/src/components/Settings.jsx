@@ -300,7 +300,7 @@ export default function Settings({
               description="Defaults applied to every new search."
             >
               <Row
-                label="Text match"
+                label="Match text in images"
                 hint="Also match words found inside images and documents (OCR / extracted text), not just visual similarity."
               >
                 <Toggle
@@ -362,7 +362,7 @@ export default function Settings({
             <SectionCard
               icon={HardDrive}
               title="Storage & privacy"
-              description="Sightline runs entirely on this machine, and your files never leave the device."
+              description="The whole index lives in one folder on this device and can be wiped at any time."
             >
               <Row label="Data folder" hint="Database, vector index and thumbnails live here.">
                 <div className="setting-path">
@@ -397,7 +397,7 @@ export default function Settings({
               </Row>
               <Row
                 label="Clear entire index"
-                hint="Removes all indexed files and vectors from the database. Your original files are never touched. Indexed folders stay registered and are re-indexed on the next run."
+                hint="Removes all indexed files and vectors from the database. Your original files are never touched. Indexed folders stay registered; stop any running jobs first so they do not re-add files right after the wipe."
                 danger
               >
                 <button

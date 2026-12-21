@@ -674,7 +674,7 @@ async def trash_files(request: TrashRequest):
 
 
 def _trash_files_sync(paths: list) -> dict:
-    removed, failed = [], []
+    removed, deleted, failed = [], [], []
     rows = []
     for p in paths:
         path = Path(_norm_path(p))
@@ -686,9 +686,11 @@ def _trash_files_sync(paths: list) -> dict:
             continue
         try:
             # recycle the canonical DB path, not the client-supplied spelling
-            _recycle_or_delete(Path(row["path"]))
+            outcome = _recycle_or_delete(Path(row["path"]))
             rows.append(row)
             removed.append(row["path"])
+            if outcome == "deleted":
+                deleted.append(row["path"])
         except Exception as e:
             failed.append({"path": str(path), "error": str(e)})
     if rows:
@@ -698,10 +700,12 @@ def _trash_files_sync(paths: list) -> dict:
             db.delete_file_ids(ids)
             indexer._cleanup_thumbs([r["hash"] for r in rows])
             indexer._save_index()
-    return {"trashed": removed, "failed": failed}
+    return {"trashed": removed, "deleted": deleted, "failed": failed}
 
 
-def _recycle_or_delete(path: Path) -> None:
+def _recycle_or_delete(path: Path) -> str:
+    """Move to the OS recycle bin; fall back to a permanent delete. Returns
+    'recycled' or 'deleted' so the API can report what actually happened."""
     if os.name == "nt":
         try:
             import ctypes
@@ -721,10 +725,11 @@ def _recycle_or_delete(path: Path) -> None:
             op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT
             result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
             if result == 0:
-                return
+                return "recycled"
         except Exception as e:
             print(f"Recycle bin failed for {path}: {e}; deleting instead")
     path.unlink(missing_ok=True)
+    return "deleted"
 
 
 if __name__ == "__main__":

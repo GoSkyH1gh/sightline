@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 
-import { FolderOpen, Copy } from 'lucide-react'
+import { FolderOpen, ScanSearch } from 'lucide-react'
 
 import { thumbUrl } from '../api'
 
@@ -83,7 +83,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, badge }) 
               title="Find similar images"
               onClick={() => onSimilar(item)}
             >
-              <Copy size={14} />
+              <ScanSearch size={14} />
             </button>
           )}
           {onReveal && (

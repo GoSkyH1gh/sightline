@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { X, ChevronLeft, ChevronRight, FolderOpen, Copy } from 'lucide-react'
+import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch } from 'lucide-react'
 import { imageUrl } from '../api'
 
 /**
@@ -41,11 +41,16 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
       else if (e.key === 'ArrowLeft') onNavigate(Math.max(0, index - 1))
       else if (e.key === 'Tab') {
         // keep focus inside the dialog
-        const focusables = backdropRef.current?.querySelectorAll('button')
-        if (!focusables || focusables.length === 0) return
+        const backdrop = backdropRef.current
+        const focusables = backdrop?.querySelectorAll('button')
+        if (!backdrop || !focusables || focusables.length === 0) return
         const first = focusables[0]
         const last = focusables[focusables.length - 1]
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+        // clicking the non-focusable stage drops focus on <body>; pull it back in
+        if (!backdrop.contains(document.activeElement)) {
+          e.preventDefault()
+          ;(e.shiftKey ? last : first).focus()
+        } else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
       }
     }
@@ -76,7 +81,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
         <span className="path" title={item.image_path}>{item.image_path}</span>
         <button type="button" className="icon-btn" aria-label="Find similar images" title="Find similar images"
           onClick={() => onSimilar?.(item)}>
-          <Copy size={15} />
+          <ScanSearch size={15} />
         </button>
         <button type="button" className="icon-btn" aria-label="Show in folder" title="Show in folder"
           onClick={() => onReveal?.(item)}>
@@ -113,7 +118,8 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
         )}
       </div>
       <div className="lightbox-meta">
-        {index + 1} of {items.length}{meta.length > 0 && `, ${meta.join(', ')}`}
+        <span>{index + 1} of {items.length}</span>
+        {meta.map((m) => <span key={m}>{m}</span>)}
       </div>
     </div>
   )

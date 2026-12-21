@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { Activity as ActivityIcon, Pause, Play, Square, FolderPlus, FolderX } from 'lucide-react'
+import { Activity as ActivityIcon, Pause, Play, Square, FolderPlus, FolderX, RotateCcw } from 'lucide-react'
 
 import { EmptyState } from './States'
 
@@ -93,6 +93,13 @@ function JobRow({ job, onPause, onResume, onCancel, onRetry, busy }) {
       {job.status === 'pending' && (
         <div className="progress-meta">
           <span>Waiting for the current job to finish</span>
+          <span>Job {job.id}</span>
+        </div>
+      )}
+
+      {job.status === 'done' && total > 0 && (
+        <div className="progress-meta">
+          <span>Done: {processed.toLocaleString()} of {total.toLocaleString()} files</span>
           <span>Job {job.id}</span>
         </div>
       )}

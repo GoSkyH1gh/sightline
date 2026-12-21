@@ -48,11 +48,16 @@ export default function DocumentView({ item, onClose, onReveal }) {
       else if (e.key === 'ArrowRight' && isPdf) setPage((p) => Math.min(pages, p + 1))
       else if (e.key === 'ArrowLeft' && isPdf) setPage((p) => Math.max(1, p - 1))
       else if (e.key === 'Tab') {
-        const focusables = backdropRef.current?.querySelectorAll('button')
-        if (!focusables || focusables.length === 0) return
+        const backdrop = backdropRef.current
+        const focusables = backdrop?.querySelectorAll('button')
+        if (!backdrop || !focusables || focusables.length === 0) return
         const first = focusables[0]
         const last = focusables[focusables.length - 1]
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+        // clicking the non-focusable stage drops focus on <body>; pull it back in
+        if (!backdrop.contains(document.activeElement)) {
+          e.preventDefault()
+          ;(e.shiftKey ? last : first).focus()
+        } else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
       }
     }
@@ -68,14 +73,16 @@ export default function DocumentView({ item, onClose, onReveal }) {
   // list/search payloads omit OCR text (they can be huge), so fetch the full
   // row on demand when the item didn't carry it
   const [fullText, setFullText] = useState(item.ocr_text ?? null)
+  const [textError, setTextError] = useState(false)
+  const [textReq, setTextReq] = useState(0)
   useEffect(() => {
     if (fullText !== null) return // already have the text
     let cancelled = false
     getFile(item.image_path)
-      .then((f) => { if (!cancelled) setFullText(f.ocr_text || '') })
-      .catch(() => { if (!cancelled) setFullText('') })
+      .then((f) => { if (!cancelled) { setFullText(f.ocr_text || ''); setTextError(false) } })
+      .catch(() => { if (!cancelled) setTextError(true) })
     return () => { cancelled = true }
-  }, [item.image_path, fullText])
+  }, [item.image_path, fullText, textReq])
   const text = (fullText || '').trim()
 
   return (
@@ -133,7 +140,16 @@ export default function DocumentView({ item, onClose, onReveal }) {
             <span>{isPdf ? `Extracted text (${pages} page${pages === 1 ? '' : 's'})` : 'File contents'}</span>
           </div>
           <div className="doc-text">
-            {text ? text : <span className="doc-text-empty">No text could be extracted from this file.</span>}
+            {textError
+              ? (
+                <div className="doc-text-empty" role="alert">
+                  <p>Couldn't load the extracted text.</p>
+                  <button type="button" className="btn btn-sm" onClick={() => setTextReq((n) => n + 1)}>Try again</button>
+                </div>
+              )
+              : text
+                ? text
+                : <span className="doc-text-empty">No text could be extracted from this file.</span>}
           </div>
         </aside>
       </div>

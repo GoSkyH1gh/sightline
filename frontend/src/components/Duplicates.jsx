@@ -61,7 +61,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
         // surface what could not be moved
         setError(new Error(`Moved ${res.trashed.length}, but could not trash ${res.failed.length} ${res.failed.length === 1 ? 'file' : 'files'}`))
       } else {
-        onTrashDone?.(res.trashed.length)
+        onTrashDone?.(res)
       }
       await load()
     } catch (e) {

@@ -685,8 +685,11 @@ input, select { font: inherit; color: inherit; }
   color: var(--text-3);
   font-size: 12px;
   font-family: var(--font-mono);
-  text-align: center;
   min-height: 20px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 14px;
 }
 
 /* ---------------------------------------------------------------- drop overlay */

@@ -28,7 +28,7 @@ export function OnboardingEmpty({ onChooseFolders }) {
       }
     >
       Point Sightline at folders of photos, screenshots, or scans. Everything is indexed
-      on this computer; nothing is uploaded anywhere.
+      on this computer.
     </EmptyState>
   )
 }
@@ -118,12 +118,12 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
             type="button"
             className="btn btn-primary"
             disabled={busy || !model}
-            onClick={async () => { await finish({ model, device }); onChooseFolders() }}
+            onClick={async () => { const ok = await finish({ model, device }); if (ok) onChooseFolders() }}
           >
             {busy ? <Loader2 size={14} className="spin" /> : <FolderOpen size={15} />}
             Choose folders to index
           </button>
-          <button type="button" className="btn" disabled={busy} onClick={() => finish({ model, device })}>
+          <button type="button" className="btn" disabled={busy} onClick={() => finish(null)}>
             Skip setup
           </button>
         </div>

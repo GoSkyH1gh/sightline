@@ -490,8 +490,10 @@ export default function App() {
         setSettings(r.settings)
       }
       setSettings(await api.updateSettings({ onboarded: true }))
+      return true
     } catch (e) {
       toast.error(`Could not save setup: ${e.message}`)
+      return false
     }
   }, [settings])
 
@@ -554,8 +556,14 @@ export default function App() {
     }
   }, [])
 
-  const handleTrashDone = useCallback((n) => {
-    toast.success(`Moved ${n} file${n === 1 ? '' : 's'} to the recycle bin`)
+  const handleTrashDone = useCallback((res) => {
+    const n = res.trashed.length
+    const perm = res.deleted?.length ?? 0
+    if (perm > 0) {
+      toast.success(`Moved ${n - perm} file${n - perm === 1 ? '' : 's'} to the recycle bin; permanently deleted ${perm} (recycle bin unavailable)`)
+    } else {
+      toast.success(`Moved ${n} file${n === 1 ? '' : 's'} to the recycle bin`)
+    }
     setDupLive((x) => x + 1)
   }, [])
 
@@ -745,10 +753,12 @@ export default function App() {
       )
     }
     if (!indexed) {
-      return settings && !settings.onboarded ? (
+      // settings may be null when the first fetch failed; a fresh user must
+      // still get the setup card, not the "index a folder" empty state
+      return !settings || !settings.onboarded ? (
         <OnboardingFlow
           hardware={hardware}
-          current={{ model: settings.model, device: settings.device }}
+          current={settings ? { model: settings.model, device: settings.device } : undefined}
           onChooseFolders={handleAddClick}
           onFinish={handleFinishOnboarding}
         />
@@ -822,10 +832,10 @@ export default function App() {
         </EmptyState>
       )}
       {library.files.length === 0 && !library.loading && !library.error && !libFolder && !libMonth && !libKind && (
-        settings && !settings.onboarded ? (
+        !settings || !settings.onboarded ? (
           <OnboardingFlow
             hardware={hardware}
-            current={{ model: settings.model, device: settings.device }}
+            current={settings ? { model: settings.model, device: settings.device } : undefined}
             onChooseFolders={handleAddClick}
             onFinish={handleFinishOnboarding}
           />
@@ -930,7 +940,7 @@ export default function App() {
                 }}
               />
               <span className="switch-track" aria-hidden="true" />
-              Text match
+              Match text in images
             </label>
             <div>
               <button

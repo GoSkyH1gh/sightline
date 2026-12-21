@@ -102,7 +102,8 @@ export default function Sidebar({
               <button
                 type="button"
                 className="icon-btn"
-                aria-label={`Remove folder ${f}`}
+                aria-label="Remove from index"
+                title={`Remove ${f} from the index`}
                 onClick={() => onRemoveFolder(f)}
               >
                 <X size={13} />
