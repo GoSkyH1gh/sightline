@@ -5,14 +5,10 @@ import { monthLabel } from '../format'
 
 import { SlidersHorizontal } from 'lucide-react'
 
-export type SortOrder = 'relevance' | 'date'
-
 export interface SearchFilterValues {
   folder: string
   month: string
   kind: string
-  sort: SortOrder
-  min: number
 }
 
 interface SearchFiltersProps {
@@ -23,15 +19,32 @@ interface SearchFiltersProps {
 }
 
 /**
- * Search filter popover: folder scope, type, month, sort order, and a
- * minimum match threshold. The button shows how many filters are active.
+ * Filter popover: folder scope, month (date), and file type — the filters
+ * VISION.md lists for the search row. The button shows how many are active.
  */
 export default function SearchFilters({ folders, months, value, onChange }: SearchFiltersProps) {
   const [open, setOpen] = useState(false)
+  const [popLeft, setPopLeft] = useState<number | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
+
+  // keep the popover inside the window at every width: it is 300px wide and
+  // right-aligned to the button, which overflows the left edge on narrow windows
+  const clampLeft = () => {
+    const wrap = wrapRef.current
+    if (!wrap) return
+    const r = wrap.getBoundingClientRect()
+    const w = 300
+    let left = r.right - w
+    const vw = window.innerWidth
+    if (left < 8) left = 8
+    if (left + w > vw - 8) left = Math.max(8, vw - 8 - w)
+    setPopLeft(left - r.left)
+  }
 
   useEffect(() => {
     if (!open) return
+    clampLeft()
+    window.addEventListener('resize', clampLeft)
     const onDoc = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false) }
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -42,18 +55,13 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
     document.addEventListener('mousedown', onDoc)
     document.addEventListener('keydown', onKey)
     return () => {
+      window.removeEventListener('resize', clampLeft)
       document.removeEventListener('mousedown', onDoc)
       document.removeEventListener('keydown', onKey)
     }
   }, [open])
 
-  const activeCount = [
-    value.folder,
-    value.month,
-    value.kind,
-    value.sort !== 'relevance' ? 1 : 0,
-    value.min > 0 ? 1 : 0,
-  ].filter(Boolean).length
+  const activeCount = [value.folder, value.month, value.kind].filter(Boolean).length
 
   const set = (patch: Partial<SearchFilterValues>) => onChange(patch)
 
@@ -72,7 +80,12 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
       </button>
 
       {open && (
-        <div className="filters-pop" role="dialog" aria-label="Search filters">
+        <div
+          className="filters-pop"
+          role="dialog"
+          aria-label="Search filters"
+          style={popLeft === null ? undefined : { left: popLeft, right: 'auto' }}
+        >
           <div className="filter-field">
             <span className="filter-label">Folder</span>
             <Select
@@ -80,16 +93,6 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
               value={value.folder}
               options={[{ value: '', label: 'All folders' }, ...folders.map((f) => ({ value: f, label: f.split(/[\\/]/).filter(Boolean).pop() || f }))]}
               onChange={(v) => set({ folder: v })}
-            />
-          </div>
-
-          <div className="filter-field">
-            <span className="filter-label">Type</span>
-            <Select
-              ariaLabel="Type"
-              value={value.kind}
-              options={[{ value: '', label: 'All types' }, { value: 'image', label: 'Images' }, { value: 'doc', label: 'Documents' }]}
-              onChange={(v) => set({ kind: v })}
             />
           </div>
 
@@ -104,25 +107,12 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
           </div>
 
           <div className="filter-field">
-            <span className="filter-label">Sort</span>
+            <span className="filter-label">Type</span>
             <Select
-              ariaLabel="Sort"
-              value={value.sort}
-              options={[{ value: 'relevance', label: 'Best match first' }, { value: 'date', label: 'Newest first' }]}
-              onChange={(v) => set({ sort: v as SortOrder })}
-            />
-          </div>
-
-          <div className="filter-field">
-            <label htmlFor="f-min">Minimum match: {value.min}%</label>
-            <input
-              id="f-min"
-              type="range"
-              min={0}
-              max={90}
-              step={5}
-              value={value.min}
-              onChange={(e) => set({ min: Number(e.target.value) })}
+              ariaLabel="Type"
+              value={value.kind}
+              options={[{ value: '', label: 'All types' }, { value: 'image', label: 'Images' }, { value: 'doc', label: 'Documents' }]}
+              onChange={(v) => set({ kind: v })}
             />
           </div>
 
@@ -130,7 +120,7 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => set({ folder: '', month: '', kind: '', sort: 'relevance', min: 0 })}
+              onClick={() => set({ folder: '', month: '', kind: '' })}
             >
               Reset filters
             </button>

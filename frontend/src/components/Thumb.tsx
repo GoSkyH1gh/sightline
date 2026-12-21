@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
 import { FolderOpen, ScanSearch } from 'lucide-react'
 
@@ -11,6 +11,7 @@ interface ThumbProps {
   onOpen?: (item: FileRow) => void
   onSimilar?: (item: FileRow) => void
   onReveal?: (item: FileRow) => void
+  onContextMenu?: (e: ReactMouseEvent) => void
   badge?: ReactNode
 }
 
@@ -21,7 +22,7 @@ interface ThumbProps {
  * are sibling buttons overlaid on top (no nested interactive elements).
  * Fetches start only when the cell scrolls near the viewport (IntersectionObserver).
  */
-const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, badge }: ThumbProps) {
+const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContextMenu, badge }: ThumbProps) {
   // `loadedFor` tracks which path the current src belongs to, so switching
   // images never flashes the previous picture (and no sync setState in effects).
   const [src, setSrc] = useState<string | null>(null)
@@ -73,6 +74,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, badge }: 
         type="button"
         className="thumb"
         onClick={() => onOpen?.(item)}
+        onContextMenu={onContextMenu}
         aria-label={`Open ${kind === 'image' ? 'image' : 'document'} ${item.image_path}`}
         title={item.image_path}
       >

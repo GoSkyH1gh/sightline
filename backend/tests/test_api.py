@@ -485,3 +485,33 @@ def test_models_list_download_delete(client, tmp_path):
     # deleting a model that was never downloaded is a 404
     other = next(m["id"] for m in data["models"] if m["id"] not in (target, active))
     assert c.post("/api/models/delete", json={"model": other}, headers=h).status_code == 404
+
+
+def test_remove_file_drops_from_index_but_keeps_file(client, tmp_path):
+    from conftest import make_image
+    c, main = client
+    h = auth_headers(c)
+
+    folder = tmp_path / "photos"
+    make_image(folder / "red.jpg", color=(220, 30, 30))
+    make_image(folder / "blue.png", color=(30, 30, 220))
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    wait_job(c, h, r.json()["job_id"])
+    assert c.get("/status", headers=h).json()["num_images"] == 2
+
+    target = str(folder / "red.jpg")
+    # unindexed path is refused
+    outside = tmp_path / "outside.jpg"
+    make_image(outside, color=(1, 2, 3))
+    r = c.post("/api/remove-file", json={"path": str(outside)}, headers=h)
+    assert r.status_code == 404
+
+    r = c.post("/api/remove-file", json={"path": target}, headers=h)
+    assert r.status_code == 200 and r.json()["removed"] == 1
+    assert c.get("/status", headers=h).json()["num_images"] == 1
+    assert c.get("/api/files?limit=10", headers=h).json()["total"] == 1
+    # the file itself is untouched
+    assert (folder / "red.jpg").exists()
+    # and it is no longer searchable/served
+    r = c.post("/search", json={"query": "red", "top_k": 5}, headers=h)
+    assert all(x["image_path"] != target for x in r.json())

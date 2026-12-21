@@ -403,6 +403,14 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       }
       return json(route, { status: 'ok', job_id: id })
     }
+    if (p === '/api/remove-file' && method === 'POST') {
+      const pth = String(body.path ?? '')
+      const i = state.rows.findIndex((r) => r.image_path === pth)
+      if (i < 0) return json(route, { detail: 'File is not in the index' }, 404)
+      state.rows.splice(i, 1)
+      state.status.num_images = state.rows.length
+      return json(route, { status: 'ok', removed: 1 })
+    }
     if (p === '/api/trash' && method === 'POST') {
       const paths = Array.isArray(body.paths) ? (body.paths as string[]) : []
       for (const pth of paths) {

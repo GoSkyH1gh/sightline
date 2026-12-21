@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { ChevronDown, Copy, Trash2 } from 'lucide-react'
+import { ChevronDown, Copy, Trash2, X } from 'lucide-react'
 
 import Thumb from './Thumb'
 
@@ -8,17 +8,18 @@ import { ErrorBanner, NoDuplicates } from './States'
 
 import { getDuplicates, trashFiles } from '../api'
 import type { DupGroup, FileRow, TrashResult } from '../api'
-import type { ItemHandler } from './Gallery'
+import type { ItemHandler } from './PhotoGrid'
 
 interface DuplicatesProps {
   onOpen?: (files: FileRow[], item: FileRow) => void
   onReveal?: ItemHandler
   onTrashDone?: (res: TrashResult) => void
+  onClose?: () => void
   live?: number
 }
 
 /** Duplicates view: groups of exact and near-duplicate images with cleanup actions. */
-export default function Duplicates({ onOpen, onReveal, onTrashDone, live }: DuplicatesProps) {
+export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, live }: DuplicatesProps) {
   const [data, setData] = useState<Awaited<ReturnType<typeof getDuplicates>> | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
@@ -92,6 +93,11 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }: Dupl
     <div>
       <div className="gallery-head">
         <h1 className="gallery-title">Duplicates</h1>
+        {onClose && (
+          <button type="button" className="icon-btn overlay-close" aria-label="Close duplicates" onClick={onClose}>
+            <X size={16} />
+          </button>
+        )}
         <span className="gallery-sub">
           {loading
             ? 'Checking\u2026'

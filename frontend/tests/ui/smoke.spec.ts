@@ -8,7 +8,10 @@ test('boots into the app shell with the search view', async ({ page }) => {
   await installMock(page, { onboarded: true })
   await page.goto('/')
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
-  await expect(page.getByText('Search your library')).toBeVisible()
+  await expect(page.locator('.titlebar .brand-name')).toHaveText('Sightline')
+  // indexed + no query = browse the library by date
+  await expect(page.getByRole('heading', { name: 'Your photos' })).toBeVisible()
+  await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
 })
 
 test('search returns fixture photos in the grid with real thumbnails', async ({ page }) => {

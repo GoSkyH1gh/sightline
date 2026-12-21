@@ -503,6 +503,9 @@ export const indexFolder = (folderPath: string, ocr = true) =>
 
 export const removeFolder = (folderPath: string) => api<{ status: string; job_id?: number }>('/api/remove-folder', { method: 'POST', body: { folder_path: folderPath } })
 
+// drop one file from the index without touching the file on disk
+export const removeFile = (path: string) => api<{ status: string; removed: number }>('/api/remove-file', { method: 'POST', body: { path } })
+
 export const stopIndexing = () => api<{ status: string; message: string }>('/api/stop-indexing', { method: 'POST' })
 
 export const pauseJob = (jobId: number) => api<{ status: string; job_id: number }>(`/api/jobs/${jobId}/pause`, { method: 'POST' })

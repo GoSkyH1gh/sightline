@@ -362,6 +362,28 @@ async def stop_indexing():
     return {"status": "success", "message": "Cancellation requested"}
 
 
+class RemoveFileRequest(BaseModel):
+    path: str
+
+
+@app.post("/api/remove-file", dependencies=[Depends(require_token)])
+async def remove_file_api(request: RemoveFileRequest):
+    """Drop one file from the index (tombstone + row + thumbnail) without
+    touching the file on disk. Used by the photo context menu."""
+    path = Path(_norm_path(request.path))
+    row = db.get_file_by_path(str(path))
+    if row is None:
+        raise HTTPException(status_code=404, detail="File is not in the index")
+    def _remove():
+        with indexer.lock:
+            indexer.remove_vector_ids([row["id"]])
+            db.delete_file_ids([row["id"]])
+            indexer._cleanup_thumbs([row["hash"]])
+            indexer._save_index()
+    await asyncio.to_thread(_remove)
+    return {"status": "ok", "removed": 1}
+
+
 @app.post("/api/remove-folder", dependencies=[Depends(require_token)])
 async def remove_folder_api(request: IndexRequest):
     folder = Path(_norm_path(request.folder_path))

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ChangeEvent } from 'react'
+import type { ChangeEvent, RefObject } from 'react'
 
 import { Search, X } from 'lucide-react'
 
@@ -8,13 +8,15 @@ interface SearchBarProps {
   disabled?: boolean
   onSearch: (query: string) => void
   onClear?: () => void
+  inputRef?: RefObject<HTMLInputElement | null>
 }
 
-/** Search field with 300 ms debounce; '/' focuses it from anywhere. */
-export default function SearchBar({ initialQuery = '', disabled, onSearch, onClear }: SearchBarProps) {
+/** Search field with 300 ms debounce; '/' and Ctrl+K focus it from anywhere. */
+export default function SearchBar({ initialQuery = '', disabled, onSearch, onClear, inputRef: externalRef }: SearchBarProps) {
   const [value, setValue] = useState(initialQuery)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const localRef = useRef<HTMLInputElement>(null)
+  const inputRef = externalRef ?? localRef
 
   useEffect(() => { setValue(initialQuery) }, [initialQuery])
 
@@ -27,7 +29,7 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch, onCle
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [inputRef])
 
   const submit = (q: string) => {
     const query = q.trim()

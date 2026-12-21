@@ -20,8 +20,11 @@ async function openSettingsWithModels(page: Page, models: Record<string, unknown
   const mock = await installMock(page, { onboarded: true, models })
   mock.state.models.active = active
   mock.state.settings.model = active
-  await page.goto('/#/settings')
-  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  await page.goto('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Search quality', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
   await expect(page.locator('.model-card').first()).toBeVisible({ timeout: 15_000 })
 }
 
@@ -58,7 +61,10 @@ test('state: downloading shows progress and Cancel, never Download', async ({ pa
   mock.state.models.active = 'clip-ViT-L-14'
   mock.state.settings.model = 'clip-ViT-L-14'
   mock.state.models.models.push(modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }))
-  await page.goto('/#/settings')
+  await page.goto('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Search quality', exact: true }).click()
   await expect(page.locator('.model-card').first()).toBeVisible({ timeout: 15_000 })
   const c = card(page, 'clip-ViT-B-32')
   await expect(c.getByRole('progressbar')).toBeVisible()
@@ -93,7 +99,10 @@ test('state: failed download says what went wrong and offers Retry', async ({ pa
   mock.state.models.active = 'clip-ViT-L-14'
   mock.state.settings.model = 'clip-ViT-L-14'
   mock.state.models.models.push(modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }))
-  await page.goto('/#/settings')
+  await page.goto('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Search quality', exact: true }).click()
   await expect(page.locator('.model-card').first()).toBeVisible({ timeout: 15_000 })
   const c = card(page, 'clip-ViT-B-32')
   await expect(c.locator('.model-card-error, [role="alert"]')).toContainText(/network unreachable/)

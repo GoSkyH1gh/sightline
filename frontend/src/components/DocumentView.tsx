@@ -4,7 +4,7 @@ import { X, ChevronLeft, ChevronRight, FolderOpen, FileText } from 'lucide-react
 
 import { getFile, renderUrl, thumbUrl } from '../api'
 import type { FileRow } from '../api'
-import type { ItemHandler } from './Gallery'
+import type { ItemHandler } from './PhotoGrid'
 
 /** A document item may carry OCR text (or not, if it came from a list payload). */
 export type DocumentItem = FileRow & { ocr_text?: string | null }

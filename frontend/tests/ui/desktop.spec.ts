@@ -95,20 +95,26 @@ test('no native <select> elements anywhere; no alert/confirm/prompt during a wal
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('Escape')
 
-  for (const v of ['library', 'timeline', 'duplicates', 'activity', 'settings']) {
-    await page.goto(`/#/${v}`)
-    await page.waitForTimeout(400)
-    expect(await page.locator('select').count(), `no <select> on ${v}`).toBe(0)
+  // open the settings overlay and its sections, plus the duplicates review
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+  for (const sec of ['Search quality', 'Indexing', 'Search', 'Appearance', 'Storage & privacy', 'About']) {
+    await page.getByRole('button', { name: sec, exact: true }).click()
+    await page.waitForTimeout(150)
+    expect(await page.locator('select').count(), `no <select> in settings/${sec}`).toBe(0)
   }
-  // poke destructive-looking buttons (armed delete, remove folder)
-  await page.goto('/#/settings')
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
+  await page.getByRole('button', { name: 'Review duplicates' }).click()
+  await expect(page.getByRole('dialog', { name: 'Find duplicates' })).toBeVisible()
+  await page.waitForTimeout(400)
+  expect(await page.locator('select').count(), 'no <select> in duplicates').toBe(0)
+  await page.keyboard.press('Escape')
+  // poke a destructive-looking button (armed delete on a model card)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Search quality', exact: true }).click()
   await page.waitForTimeout(500)
   const del = page.locator('.model-card .btn-danger').first()
   if (await del.count()) await del.click()
-  await page.goto('/')
-  await page.waitForTimeout(400)
-  const rm = page.getByRole('button', { name: 'Remove from index' }).first()
-  if (await rm.count()) await rm.click()
 
   const dialogs = await page.evaluate(() => (window as unknown as { __nativeDialogs: string[] }).__nativeDialogs)
   expect(dialogs, `native dialogs called: ${dialogs.join(', ')}`).toEqual([])

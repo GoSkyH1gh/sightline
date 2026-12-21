@@ -1,0 +1,143 @@
+import { useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+
+import { Search, Pause, Play, Square, Settings as SettingsIcon } from 'lucide-react'
+
+import type { Job } from '../api'
+
+interface IndexStatusProps {
+  jobs: Job[] | null
+  text: string
+  active: boolean
+  onPause: (id: number) => void
+  onResume: (id: number) => void
+  onCancel: (id: number) => void
+  onStopAll: () => void
+}
+
+/**
+ * Titlebar indexing status: one short sentence ("Idle", "Indexing 5 of 23",
+ * "Paused"), amber while active. Clicking opens a small popover with the
+ * active jobs and Pause/Resume/Stop controls. Replaces the Activity page.
+ */
+function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAll }: IndexStatusProps) {
+  const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); wrapRef.current?.querySelector<HTMLButtonElement>('.index-status')?.focus() } }
+    document.addEventListener('mousedown', onDoc)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey) }
+  }, [open])
+
+  const activeJobs = (jobs || []).filter((j) => j.status === 'pending' || j.status === 'running')
+
+  return (
+    <div className="index-status-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className={`index-status${active ? ' active' : ''}`}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-live="polite"
+        title="Indexing status — click for details"
+        onClick={() => setOpen((o) => !o)}
+      >
+        {text}
+      </button>
+      {open && (
+        <div className="index-pop" role="dialog" aria-label="Indexing status">
+          {activeJobs.length === 0 ? (
+            <p className="index-pop-empty">Nothing indexing right now. Add a folder in Settings to start.</p>
+          ) : (
+            <>
+              <ul className="index-pop-jobs">
+                {activeJobs.map((j) => {
+                  const paused = j.status === 'running' && j.phase === 'paused'
+                  const pct = j.total > 0 ? Math.min(100, Math.round((j.processed / j.total) * 100)) : null
+                  const folder = typeof j.payload?.folder_path === 'string' ? j.payload.folder_path : ''
+                  const folderName = folder.split(/[\\/]/).filter(Boolean).pop() || folder
+                  return (
+                    <li key={j.id} className="index-pop-job">
+                      <div className="index-pop-job-head">
+                        <span className="index-pop-folder" title={folder}>{folderName || 'Job'}</span>
+                        <span className="index-pop-phase">{paused ? 'Paused' : j.phase}{j.total > 0 ? ` — ${j.processed}/${j.total}` : ''}</span>
+                      </div>
+                      <div
+                        className={`progress-bar${pct === null ? ' indeterminate' : ''}`}
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={pct ?? undefined}
+                        aria-label={`Indexing ${folderName}`}
+                      >
+                        <div style={pct === null ? undefined : { width: `${pct}%` }} />
+                      </div>
+                      <div className="index-pop-actions">
+                        {!paused && j.status === 'running' && (
+                          <button type="button" className="btn btn-sm" onClick={() => onPause(j.id)}><Pause size={12} /> Pause</button>
+                        )}
+                        {paused && (
+                          <button type="button" className="btn btn-sm" onClick={() => onResume(j.id)}><Play size={12} /> Resume</button>
+                        )}
+                        <button type="button" className="btn btn-danger btn-sm" onClick={() => onCancel(j.id)}>
+                          <Square size={12} /> Stop
+                        </button>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+              {activeJobs.length > 0 && (
+                <button type="button" className="btn btn-danger btn-sm index-pop-stopall" onClick={onStopAll}>
+                  Stop all indexing
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+interface TitlebarProps {
+  statusText: string
+  statusActive: boolean
+  jobs: Job[] | null
+  onPause: (id: number) => void
+  onResume: (id: number) => void
+  onCancel: (id: number) => void
+  onStopAll: () => void
+  onOpenSettings: () => void
+  onKeyDown?: (e: ReactKeyboardEvent) => void
+}
+
+/** App titlebar: brand on the left, indexing status + settings on the right. */
+export default function Titlebar({ statusText, statusActive, jobs, onPause, onResume, onCancel, onStopAll, onOpenSettings }: TitlebarProps) {
+  return (
+    <header className="titlebar">
+      <div className="brand">
+        <span className="brand-mark" aria-hidden="true"><Search size={17} strokeWidth={2.6} /></span>
+        <span className="brand-name">Sightline</span>
+      </div>
+      <div className="titlebar-end">
+        <IndexStatus
+          jobs={jobs}
+          text={statusText}
+          active={statusActive}
+          onPause={onPause}
+          onResume={onResume}
+          onCancel={onCancel}
+          onStopAll={onStopAll}
+        />
+        <button type="button" className="icon-btn" aria-label="Settings" title="Settings" onClick={onOpenSettings}>
+          <SettingsIcon size={16} />
+        </button>
+      </div>
+    </header>
+  )
+}

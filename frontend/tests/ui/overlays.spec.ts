@@ -26,7 +26,7 @@ for (const [w, h] of SIZES) {
     test('filters popover stays inside the window and shifts nothing', async ({ page }) => {
       await bootWithResults(page)
       const searchBefore = await page.getByRole('searchbox', { name: 'Search your files' }).boundingBox()
-      const navBefore = await page.locator('.sidebar .nav-item').first().boundingBox()
+      const navBefore = await page.locator('.titlebar .brand').boundingBox()
       const scrollWBefore = await page.evaluate(() => document.documentElement.scrollWidth)
 
       await page.getByRole('button', { name: /Filters/ }).evaluate((el) => (el as HTMLElement).click())
@@ -35,7 +35,7 @@ for (const [w, h] of SIZES) {
       await expectInsideWindow(page, pop, 'filters popover')
 
       expectSameBox(await page.getByRole('searchbox', { name: 'Search your files' }).boundingBox(), searchBefore, 'search box')
-      expectSameBox(await page.locator('.sidebar .nav-item').first().boundingBox(), navBefore, 'sidebar nav')
+      expectSameBox(await page.locator('.titlebar .brand').boundingBox(), navBefore, 'titlebar brand')
       expect(await page.evaluate(() => document.documentElement.scrollWidth), 'no scrollbar toggled').toBe(scrollWBefore)
       await expectNoPageHScroll(page)
 
@@ -51,10 +51,13 @@ for (const [w, h] of SIZES) {
 
     test('settings device select stays inside the window and shifts nothing', async ({ page }) => {
       await installMock(page, { onboarded: true })
-      await page.goto('/#/settings')
+      await page.goto('/')
+      await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+      await page.getByRole('button', { name: 'Settings', exact: true }).click()
       const heading = page.getByRole('heading', { name: 'Settings', exact: true })
       await expect(heading).toBeVisible()
       await expect(page.locator('.settings-view')).toBeVisible()
+      await page.getByRole('button', { name: 'Search quality', exact: true }).click()
       const deviceBtn = page.getByRole('button', { name: 'Device', exact: true })
       await deviceBtn.scrollIntoViewIfNeeded() // a user scrolls to reach the control first
       await page.waitForTimeout(100)

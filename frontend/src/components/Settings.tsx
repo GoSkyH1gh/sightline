@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 
 import {
   ChevronDown, Cpu, Database, Download, FolderOpen, HardDrive, Info, Loader2, Palette, RotateCcw, Scale, Search,
-  Sparkles, Trash2,
+  Sparkles, Trash2, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 import { ErrorBanner } from './States'
 import Select from './Select'
+import LibrarySection from './LibrarySection'
 
 import type {
   DeviceId, Job, ModelInfo, Settings as SettingsData, SettingsPatch, Status, Storage,
@@ -88,7 +89,8 @@ const fmtBytes = (n: number): string => {
 interface SectionDef { id: string; icon: LucideIcon; label: string }
 
 const SECTIONS: SectionDef[] = [
-  { id: 'model', icon: Cpu, label: 'Model & performance' },
+  { id: 'library', icon: FolderOpen, label: 'Library' },
+  { id: 'model', icon: Cpu, label: 'Search quality' },
   { id: 'indexing', icon: Sparkles, label: 'Indexing' },
   { id: 'search', icon: Search, label: 'Search' },
   { id: 'appearance', icon: Palette, label: 'Appearance' },
@@ -128,13 +130,27 @@ interface SettingsProps {
   onDeleteModel: (id: string) => void
   onCancelJob: (id: number) => void
   onRetryJob: (id: number) => void
+  onClose: () => void
+  folders: string[]
+  onAddFolder: (path: string, ocr: boolean) => void
+  onRemoveFolder: (folder: string) => void
+  onReindexFolder: (folder: string) => void
+  folderInput: string
+  setFolderInput: (v: string) => void
+  folderInputRef: RefObject<HTMLInputElement | null>
+  ocrOnIndex: boolean
+  setOcrOnIndex: (v: boolean) => void
+  onAddClick: () => void
+  onFindDuplicates: () => void
 }
 
 export default function Settings({
   settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onFactoryReset, onCompact, onOpenDataDir,
   theme, onThemeChange, status, models, jobs, onDownloadModel, onDeleteModel, onCancelJob, onRetryJob,
+  onClose, folders, onAddFolder, onRemoveFolder, onReindexFolder, folderInput, setFolderInput, folderInputRef,
+  ocrOnIndex, setOcrOnIndex, onAddClick, onFindDuplicates,
 }: SettingsProps) {
-  const [section, setSection] = useState('model')
+  const [section, setSection] = useState('library')
   const [busy, setBusy] = useState<BusyAction | null>(null)
   const [armed, setArmed] = useState(false)
   const [armedAll, setArmedAll] = useState(false)
@@ -246,6 +262,9 @@ export default function Settings({
       <div className="gallery-head">
         <h1 className="gallery-title">Settings</h1>
         <span className="gallery-sub">Everything is stored locally on this device</span>
+        <button type="button" className="icon-btn overlay-close" aria-label="Close settings" onClick={onClose}>
+          <X size={16} />
+        </button>
       </div>
 
       <div className="settings-layout">
@@ -268,6 +287,27 @@ export default function Settings({
         </nav>
 
         <div className="settings-content">
+          {section === 'library' && (
+            <SectionCard
+              icon={FolderOpen}
+              title="Library"
+              description="Folders Sightline indexes and watches. You can also scope any search to one folder with the Folder filter."
+            >
+              <LibrarySection
+                folders={folders}
+                onAddFolder={onAddFolder}
+                onRemoveFolder={onRemoveFolder}
+                onReindexFolder={onReindexFolder}
+                folderInput={folderInput}
+                setFolderInput={setFolderInput}
+                folderInputRef={folderInputRef}
+                ocrOnIndex={ocrOnIndex}
+                setOcrOnIndex={setOcrOnIndex}
+                onAddClick={onAddClick}
+                onFindDuplicates={onFindDuplicates}
+              />
+            </SectionCard>
+          )}
           {section === 'model' && (
             <SectionCard
               icon={Cpu}

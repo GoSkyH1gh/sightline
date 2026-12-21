@@ -44,20 +44,31 @@ for (const w of [1024, 1920]) {
   })
 }
 
-const VIEWS = ['library', 'timeline', 'duplicates', 'activity', 'settings'] as const
+const SURFACES = ['grid', 'settings', 'duplicates'] as const
 
 for (const w of [640, 1280, 2560]) {
   test.describe(`width ${w} other views`, () => {
     test.use({ viewport: { width: w, height: 800 } })
-    for (const v of VIEWS) {
-      test(`${v} view has no overflow or clipped controls`, async ({ page }) => {
+    for (const v of SURFACES) {
+      test(`${v} surface has no overflow or clipped controls`, async ({ page }) => {
         await installMock(page, { onboarded: true, indexing: { processed: 5, total: 23 } })
-        await page.goto(`/#/${v}`)
-        await page.waitForTimeout(700)
+        await page.goto('/')
+        await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+        if (v === 'settings') {
+          await page.getByRole('button', { name: 'Settings', exact: true }).click()
+          await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+        } else if (v === 'duplicates') {
+          await page.getByRole('button', { name: 'Settings', exact: true }).click()
+          await page.getByRole('button', { name: 'Review duplicates' }).click()
+          await expect(page.getByRole('dialog', { name: 'Find duplicates' })).toBeVisible()
+        } else {
+          await page.getByRole('searchbox', { name: 'Search your files' }).fill('photo')
+          await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
+        }
+        await page.waitForTimeout(400)
         await expectNoPageHScroll(page)
         await expectNoHorizontalOverflow(page)
         await expectNoChromeOverlap(page)
-        if (v !== 'settings') await expectFolderInputNotClipped(page)
       })
     }
   })
@@ -82,6 +93,5 @@ test.describe('empty library (onboarded, nothing indexed)', () => {
     await expect(page.getByRole('heading', { name: 'Index a folder to get started' })).toBeVisible()
     await expectNoPageHScroll(page)
     await expectNoHorizontalOverflow(page)
-    await expectFolderInputNotClipped(page)
-  })
+      })
 })

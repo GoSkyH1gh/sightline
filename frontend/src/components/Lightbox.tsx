@@ -4,7 +4,7 @@ import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch } from 'lucide-rea
 
 import { imageUrl } from '../api'
 import type { FileRow } from '../api'
-import type { ItemHandler } from './Gallery'
+import type { ItemHandler } from './PhotoGrid'
 
 /** A lightbox item is a file row; search results additionally carry a score. */
 export type LightboxItem = FileRow & { score?: number }

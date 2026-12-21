@@ -46,7 +46,7 @@ export async function expectNoPageHScroll(page: Page): Promise<void> {
 /** Visible controls in chrome (topbar/sidebar) must not overlap each other. */
 export async function expectNoChromeOverlap(page: Page): Promise<void> {
   const overlaps = await page.evaluate(() => {
-    const els = Array.from(document.querySelectorAll<HTMLElement>('.topbar button, .topbar input, .sidebar button, .sidebar input, .sidebar a'))
+    const els = Array.from(document.querySelectorAll<HTMLElement>('.titlebar button, .titlebar input, .searchrow button, .searchrow input, .searchrow a'))
     const vis = els.filter((el) => {
       const r = el.getBoundingClientRect()
       const s = getComputedStyle(el)
@@ -55,7 +55,7 @@ export async function expectNoChromeOverlap(page: Page): Promise<void> {
     const out: string[] = []
     // controls that live inside the same widget (e.g. the clear button inside
     // the search form) intentionally sit on top of each other's box
-    const WIDGET = '.search-form,.thumb-wrap,.select,.filters-wrap,.folder-row,.ocr-toggle,.switch,.job-head,.model-card,.lightbox-top,.filters-pop,.side-label'
+    const WIDGET = '.search-form,.thumb-wrap,.select,.filters-wrap,.folder-row,.ocr-toggle,.switch,.job-head,.model-card,.lightbox-top,.filters-pop,.library-folder-row'
     for (let i = 0; i < vis.length; i++) {
       for (let j = i + 1; j < vis.length; j++) {
         const wa = vis[i].closest(WIDGET)
@@ -76,8 +76,10 @@ export async function expectNoChromeOverlap(page: Page): Promise<void> {
   expect(overlaps, `overlapping chrome controls:\n${overlaps.join('\n')}`).toEqual([])
 }
 
-/** The folder path input must be fully visible, not clipped by its container. */
+/** The folder path input (in Settings > Library) must be fully visible, not clipped. */
 export async function expectFolderInputNotClipped(page: Page): Promise<void> {
+  // the input lives in the Settings overlay
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
   const input = page.getByLabel('Folder path')
   await expect(input).toBeVisible()
   const info = await page.evaluate(() => {
@@ -93,6 +95,7 @@ export async function expectFolderInputNotClipped(page: Page): Promise<void> {
   expect(i.right, 'folder input right inside window').toBeLessThanOrEqual(i.vw + 0.5)
   expect(i.bottom, 'folder input bottom inside window').toBeLessThanOrEqual(i.vh + 0.5)
   expect(i.right, 'folder input not clipped by its row').toBeLessThanOrEqual((i.rowRight ?? i.right) + 0.5)
+  await page.keyboard.press('Escape')
 }
 
 /** Boot the app against the mock, onboarded, and run a search with results. */
@@ -100,11 +103,15 @@ export async function bootWithResults(page: Page, opts: MockOptions = {}): Promi
   await installMock(page, { onboarded: true, ...opts })
   await page.goto('/')
   await page.getByRole('searchbox', { name: 'Search your files' }).fill('photo')
+  // empty query now browses the library, so wait for the results header to
+  // make sure the search (not the library grid) is what rendered
+  await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
   await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
 }
 
 export async function openViewerFromSearch(page: Page, query: string, thumbIndex = 0): Promise<Locator> {
   await page.getByRole('searchbox', { name: 'Search your files' }).fill(query)
+  await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
   const thumbs = page.locator('.grid button.thumb')
   await expect(thumbs.nth(thumbIndex)).toBeVisible({ timeout: 20_000 })
   await thumbs.nth(thumbIndex).click()
