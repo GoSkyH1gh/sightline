@@ -89,3 +89,19 @@ test('finishing setup without changing the model skips /api/model and marks onbo
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible({ timeout: 15_000 })
   expect(modelPosts).toBe(0)
 })
+
+
+test('tauri boot: base URL is polled until the backend answers; no API request hits the default port', async ({ page }) => {
+  await installMock(page, { onboarded: true, tauri: true, tauriBaseDelay: 1500, bootDelay: 2500 })
+  let defaultHits = 0
+  let tauriHits = 0
+  page.on('request', (r) => {
+    const u = r.url()
+    if (u.includes(':8000/')) defaultHits += 1
+    if (u.includes(':8899/')) tauriHits += 1
+  })
+  await page.goto('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible({ timeout: 15_000 })
+  expect(tauriHits, 'API requests went to the shell-provided base URL').toBeGreaterThan(0)
+  expect(defaultHits, 'no request may go to the default :8000 port (the bearer token must not leak there)').toBe(0)
+})

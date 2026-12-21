@@ -307,20 +307,20 @@ export async function bootProgress(): Promise<BootProgress | null> {
 export async function initApi(): Promise<void> {
   if (isTauri()) {
     const { invoke } = await import('@tauri-apps/api/core')
-    // the shell starts the in-process backend on a per-launch port; learn it
-    try {
-      const base = await invoke<string>('backend_base_url')
-      if (base) API_URL = base
-    } catch { /* keep the default; the token poll below reports the real error */ }
-    // The backend loads the CLIP model on boot, which can take a while on
-    // first run (the shell only releases the token once the backend actually
-    // answers); poll until then. If the backend crashed during startup, fail
-    // fast with its error instead of polling until the deadline.
+    // The shell starts the in-process backend on a per-launch port, and the
+    // base URL stays empty until the backend answers — poll for it together
+    // with the token instead of reading it once. (Leaving the default port in
+    // place would send the bearer token to whatever else might listen there.)
+    // The backend loads the CLIP model on boot, which can take a while on first
+    // run; if it crashed during startup, fail fast with its error instead of
+    // polling until the deadline.
     const deadline = Date.now() + 600_000
     for (;;) {
+      let base = ''
       try {
+        base = await invoke<string>('backend_base_url')
+        if (base) API_URL = base
         token = await invoke<string>('backend_token')
-        break
       } catch {
         const berr = await backendError()
         if (berr) {
@@ -328,9 +328,10 @@ export async function initApi(): Promise<void> {
           err.fatalBackend = true
           throw err
         }
-        if (Date.now() > deadline) throw new ApiError(0, 'The indexer did not start in time. Restart the app to try again.')
-        await new Promise((r) => setTimeout(r, 1000))
       }
+      if (token && base) return
+      if (Date.now() > deadline) throw new ApiError(0, 'The indexer did not start in time. Restart the app to try again.')
+      await new Promise((r) => setTimeout(r, 1000))
     }
   } else {
     // Dev backend: the port only answers once uvicorn finishes its startup

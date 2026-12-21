@@ -55,6 +55,8 @@ export interface MockOptions {
   hardwareFail?: boolean
   settingsFail?: boolean
   bootDelay?: number // ms to delay /dev/token, simulating a slow backend boot
+  tauri?: boolean // emulate the Tauri shell via a __TAURI_INTERNALS__.invoke mock
+  tauriBaseDelay?: number // ms before backend_base_url returns a non-empty URL
   huge?: number // synthesize N extra rows (thumbs served from placeholder.jpg)
   searchDelay?: number // ms to hold /search responses (for observing busy states)
 }
@@ -449,5 +451,42 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
 
   await page.route(`${API}/**`, handler)
   await page.route(API, handler)
+
+  // Tauri-shell emulation: the app takes the invoke() path and learns the
+  // backend base URL from the shell. The base URL stays empty for
+  // tauriBaseDelay ms (as on a cold boot) and then points at a SEPARATE mock
+  // origin, so tests can prove no request ever hits the default port.
+  const tauriBase = opts.tauri ? 'http://127.0.0.1:8899' : null
+  if (tauriBase) {
+    await page.route(`${tauriBase}/**`, handler)
+    await page.addInitScript(
+      (cfg: { base: string; baseDelay: number; tokenDelay: number }) => {
+        const started = Date.now()
+        interface TauriInternals { invoke: (cmd: string, args?: unknown) => Promise<unknown> }
+        const w = window as unknown as { __TAURI_INTERNALS__?: TauriInternals }
+        w.__TAURI_INTERNALS__ = {
+          invoke: (cmd: string): Promise<unknown> => {
+            switch (cmd) {
+              case 'backend_base_url':
+                return Promise.resolve(Date.now() - started < cfg.baseDelay ? '' : cfg.base)
+              case 'backend_token':
+                // the shell releases the token only once the backend answers
+                if (Date.now() - started < cfg.tokenDelay) return Promise.reject(new Error('backend not ready'))
+                return Promise.resolve('ui-test-token')
+              case 'backend_error':
+                return Promise.resolve(null)
+              case 'boot_progress':
+                return Promise.resolve(null)
+              case 'backend_log_tail':
+                return Promise.resolve('')
+              default:
+                return Promise.reject(new Error('unexpected invoke: ' + cmd))
+            }
+          },
+        }
+      },
+      { base: tauriBase, baseDelay: opts.tauriBaseDelay ?? 1500, tokenDelay: opts.bootDelay ?? 0 },
+    )
+  }
   return backend
 }
