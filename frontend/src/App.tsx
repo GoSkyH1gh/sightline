@@ -216,8 +216,12 @@ export default function App() {
   const filtersRef = useRef<Filters>(loadPersistedFilters())
   const [filters, setFilters] = useState<Filters>(filtersRef.current)
   const [userView, setUserView] = useState<ViewMode | null>(() => {
-    const v = localStorage.getItem(VIEW_KEY)
-    return v === 'date' || v === 'relevance' ? v : null
+    try {
+      const v = localStorage.getItem(VIEW_KEY)
+      return v === 'date' || v === 'relevance' ? v : null
+    } catch {
+      return null // storage disabled (private mode): session-only view pref
+    }
   })
   const viewRef = useRef<ViewMode | null>(userView)
   useEffect(() => { viewRef.current = userView }, [userView])

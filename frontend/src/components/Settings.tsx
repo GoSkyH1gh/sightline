@@ -173,7 +173,19 @@ export default function Settings({
   useEffect(() => { setBatchInput(String(settings?.batch_size ?? 200)) }, [settings?.batch_size])
   useEffect(() => { setThreshold(settings?.near_dup_threshold ?? 0.97) }, [settings?.near_dup_threshold])
 
-  useEffect(() => () => clearTimeout(saveTimer.current ?? undefined), [])
+  const thresholdRef = useRef(threshold)
+  useEffect(() => { thresholdRef.current = threshold }, [threshold])
+  const onSaveRef = useRef(onSave)
+  useEffect(() => { onSaveRef.current = onSave })
+  useEffect(() => () => {
+    // flush a pending debounced save on unmount, so closing Settings inside
+    // the 600 ms window doesn't silently drop the last slider value
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current)
+      saveTimer.current = null
+      onSaveRef.current({ near_dup_threshold: Number(thresholdRef.current.toFixed(3)) }, { silent: true })
+    }
+  }, [])
 
   if (!settings) {
     return (

@@ -61,6 +61,8 @@ export interface MockOptions {
   docs?: number // synthesize N pdf/doc rows (render + thumb fall back to placeholder.jpg)
   searchDelay?: number // ms to hold /search responses (for observing busy states)
   failOnce401?: string // path prefix that returns 401 exactly once (exercises token refresh+retry)
+  burst401?: number // first request to each of the first N distinct paths gets a 401 once — a concurrent 401 burst
+  thumbCorruptOnce?: boolean // first /api/thumb response is garbage bytes (img decode fails once)
 }
 
 interface Row {
@@ -135,7 +137,11 @@ function json(route: Route, body: unknown, status = 200): void {
 
 const MIME: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp', '.pdf': 'application/pdf' }
 
-function serveMedia(route: Route, url: URL): void {
+function serveMedia(route: Route, url: URL, corrupt = false): void {
+  if (corrupt) {
+    route.fulfill({ status: 200, contentType: 'image/jpeg', body: Buffer.from('not-really-a-jpeg') })
+    return
+  }
   const p = url.searchParams.get('path') || ''
   const entry = loadManifest().find((f) => f.path === p)
   const file = entry ? path.join(FIXTURES_DIR, entry.file) : path.join(FIXTURES_DIR, 'placeholder.jpg')
@@ -228,7 +234,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     })),
   }
 
-  const state = { settings, status, jobs, models, files, rows, down: false, fails: {} as Record<string, number>, tokenFetches: 0 }
+  const state = { settings, status, jobs, models, files, rows, down: false, fails: {} as Record<string, number>, tokenFetches: 0, burstPaths: new Set<string>(), thumbHits: 0 }
 
   const backend: MockBackend = {
     state,
@@ -297,6 +303,12 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
         state.fails[opts.failOnce401] = n + 1
         return json(route, { detail: 'Unauthorized' }, 401)
       }
+    }
+    if (opts.burst401 && !state.burstPaths.has(p) && state.burstPaths.size < opts.burst401) {
+      // 401 each distinct path once (a backend restart rejects everything in
+      // flight once); retries with the refreshed token succeed
+      state.burstPaths.add(p)
+      return json(route, { detail: 'Unauthorized' }, 401)
     }
     if (p === '/status') return json(route, state.status)
     if (p === '/progress') return json(route, progress())
@@ -495,7 +507,10 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       state.jobs = []
       return json(route, { status: 'ok' })
     }
-    if (p === '/api/thumb' || p === '/image') return serveMedia(route, url)
+    if (p === '/api/thumb' || p === '/image') {
+      const corrupt = p === '/api/thumb' && opts.thumbCorruptOnce === true && state.thumbHits++ === 0
+      return serveMedia(route, url, corrupt)
+    }
     if (p === '/api/render') return serveMedia(route, url)
     return json(route, { status: 'ok' })
   }

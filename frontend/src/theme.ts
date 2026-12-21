@@ -8,8 +8,12 @@ const KEY = 'sightline.theme'
 const mq = window.matchMedia('(prefers-color-scheme: light)')
 
 export function getThemePref(): ThemePref {
-  const v = localStorage.getItem(KEY)
-  return v === 'dark' || v === 'light' ? v : 'system'
+  try {
+    const v = localStorage.getItem(KEY)
+    return v === 'dark' || v === 'light' ? v : 'system'
+  } catch {
+    return 'system' // storage disabled: follow the OS theme
+  }
 }
 
 export function resolveTheme(pref: ThemePref): ResolvedTheme {

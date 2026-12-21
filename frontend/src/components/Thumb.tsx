@@ -50,26 +50,34 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
     return () => io.disconnect()
   }, [visible])
 
+  const attemptsRef = useRef(0)
+  const loadRef = useRef<() => void>(() => {})
+  // persists across effect re-runs (loadedFor changes re-run the effect), so
+  // the <img> onError retry path can still call load after the re-run
+  const cancelledRef = useRef(false)
   useEffect(() => {
+    cancelledRef.current = false
     if (!visible || loadedFor === item.image_path) return
-    let cancelled = false
-    let attempts = 0
     let retryTimer: ReturnType<typeof setTimeout> | null = null
     const load = () => {
       setDecodeFailed(false)
-      thumbUrl(item.image_path)
-        .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
+      // retries bypass the blob cache: the cached URL may have been revoked by
+      // eviction, or hold bytes that failed to decode
+      thumbUrl(item.image_path, undefined, attemptsRef.current > 0)
+        .then((u) => { if (!cancelledRef.current) { setSrc(u); setLoadedFor(item.image_path) } })
         .catch(() => {
-          if (cancelled) return
-          attempts += 1
+          if (cancelledRef.current) return
+          attemptsRef.current += 1
           // transient failures (e.g. backend restarted mid-session) get a
           // couple of retries before we give up and show the error badge
-          if (attempts < 3) retryTimer = setTimeout(load, 800 * attempts)
+          if (attemptsRef.current < 3) retryTimer = setTimeout(load, 800 * attemptsRef.current)
           else setLoadedFor(item.image_path)
         })
     }
+    attemptsRef.current = 0
+    loadRef.current = load
     load()
-    return () => { cancelled = true; if (retryTimer) clearTimeout(retryTimer) }
+    return () => { cancelledRef.current = true; if (retryTimer) clearTimeout(retryTimer) }
   }, [item.image_path, loadedFor, visible])
 
   const ready = loadedFor === item.image_path
@@ -97,7 +105,17 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
             decoding="async"
             className="loaded"
             draggable={false}
-            onError={() => setDecodeFailed(true)}
+            onError={() => {
+              // the blob URL can be revoked by cache eviction before the <img>
+              // loads, or the decode can fail transiently: refetch instead of
+              // showing a permanent error badge
+              if (loadedFor === item.image_path && attemptsRef.current < 3) {
+                attemptsRef.current += 1
+                loadRef.current()
+              } else {
+                setDecodeFailed(true)
+              }
+            }}
           />
         )}
         {failed && <span className="thumb-badge">Couldn't load preview</span>}

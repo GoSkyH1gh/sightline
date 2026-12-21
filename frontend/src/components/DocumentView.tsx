@@ -137,7 +137,8 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
       <div className="doc-body" onClick={(e) => e.stopPropagation()}>
         <div className="lightbox-stage doc-stage">
           {loadedFor === `${item.image_path}|${page}` && src
-            ? <img src={src} alt={`${item.image_path} page ${page}`} draggable={false} />
+            ? <img src={src} alt={`${item.image_path} page ${page}`} draggable={false}
+                onError={() => setLoadErrorFor(`${item.image_path}|${page}`)} />
             : loadError
               ? (
                 <div className="lightbox-load-error" role="alert">

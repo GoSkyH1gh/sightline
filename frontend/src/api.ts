@@ -385,23 +385,45 @@ export async function initApi(): Promise<void> {
 // retry the request. The base URL never changes mid-session (the backend
 // runs in-process on one port per app launch), so only the token is refreshed.
 let lastTokenRefreshAt = 0
+let lastRefreshOk = false
+let refreshInFlight: Promise<boolean> | null = null
 
 async function refreshToken(): Promise<boolean> {
-  // cooldown: a 401 storm must not turn into a refresh storm
-  if (Date.now() - lastTokenRefreshAt < 5000) return false
-  lastTokenRefreshAt = Date.now()
-  try {
-    if (isTauri()) {
-      const { invoke } = await import('@tauri-apps/api/core')
-      token = await invoke<string>('backend_token')
+  // single-flight: a backend restart 401s the whole burst of in-flight
+  // requests at once; they all share one refresh and retry with the new token
+  if (refreshInFlight) return refreshInFlight
+  if (Date.now() - lastTokenRefreshAt < 5000) {
+    // cooldown after a completed refresh: a 401 storm must not become a
+    // refresh storm, but a request that 401s with the fresh token is still
+    // worth one retry
+    return lastRefreshOk
+  }
+  refreshInFlight = (async () => {
+    lastTokenRefreshAt = Date.now()
+    try {
+      if (isTauri()) {
+        const { invoke } = await import('@tauri-apps/api/core')
+        token = await invoke<string>('backend_token')
+        lastRefreshOk = true
+      } else {
+        const res = await fetch(`${API_URL}/dev/token`)
+        if (!res.ok) {
+          lastRefreshOk = false
+          return false
+        }
+        token = ((await res.json()) as { token: string }).token
+        lastRefreshOk = true
+      }
       return true
+    } catch {
+      lastRefreshOk = false
+      return false
     }
-    const res = await fetch(`${API_URL}/dev/token`)
-    if (!res.ok) return false
-    token = ((await res.json()) as { token: string }).token
-    return true
-  } catch {
-    return false
+  })()
+  try {
+    return await refreshInFlight
+  } finally {
+    refreshInFlight = null
   }
 }
 
@@ -581,11 +603,20 @@ function release(): void {
 
 const MAX_INFLIGHT = 8
 
-async function blobUrl(path: string, endpoint: string, signal?: AbortSignal): Promise<string> {
+async function blobUrl(path: string, endpoint: string, signal?: AbortSignal, force = false): Promise<string> {
   const key = `${endpoint}|${path}`
+  if (force) {
+    // retry path: drop the cached object URL (it may have been revoked by
+    // eviction, or hold bytes that failed to decode) and fetch fresh
+    const old = blobCache.get(key)
+    if (old) {
+      URL.revokeObjectURL(old.url)
+      blobCache.delete(key)
+    }
+  }
   const inf = blobInflight.get(key)
   if (inf) return inf
-  const p = fetchBlobUrl(path, endpoint, signal)
+  const p = fetchBlobUrl(path, endpoint, signal, force)
   blobInflight.set(key, p)
   try {
     return await p
@@ -594,9 +625,9 @@ async function blobUrl(path: string, endpoint: string, signal?: AbortSignal): Pr
   }
 }
 
-async function fetchBlobUrl(path: string, endpoint: string, signal?: AbortSignal): Promise<string> {
+async function fetchBlobUrl(path: string, endpoint: string, signal?: AbortSignal, force = false): Promise<string> {
   const key = `${endpoint}|${path}`
-  if (blobCache.has(key)) {
+  if (!force && blobCache.has(key)) {
     const hit = blobCache.get(key)!
     blobCache.delete(key)
     hit.at = Date.now()
@@ -643,7 +674,7 @@ async function fetchBlobUrl(path: string, endpoint: string, signal?: AbortSignal
   }
 }
 
-export const thumbUrl = (path: string, signal?: AbortSignal) => blobUrl(path, '/api/thumb', signal)
+export const thumbUrl = (path: string, signal?: AbortSignal, force = false) => blobUrl(path, '/api/thumb', signal, force)
 
 export const imageUrl = (path: string, signal?: AbortSignal) => blobUrl(path, '/image', signal)
 
