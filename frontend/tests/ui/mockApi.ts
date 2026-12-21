@@ -54,6 +54,7 @@ export interface MockOptions {
   models?: unknown[] // ModelInfo[] overrides
   hardwareFail?: boolean
   settingsFail?: boolean
+  bootDelay?: number // ms to delay /dev/token, simulating a slow backend boot
   huge?: number // synthesize N extra rows (thumbs served from placeholder.jpg)
   searchDelay?: number // ms to hold /search responses (for observing busy states)
 }
@@ -259,7 +260,10 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       try { body = JSON.parse(route.request().postData() || '{}') as Record<string, unknown> } catch { /* form data etc. */ }
     }
 
-    if (p === '/dev/token') return json(route, { token: 'ui-test-token' })
+    if (p === '/dev/token') {
+      if (opts.bootDelay) await new Promise((r) => setTimeout(r, opts.bootDelay))
+      return json(route, { token: 'ui-test-token' })
+    }
     if (p === '/status') return json(route, state.status)
     if (p === '/progress') return json(route, progress())
     if (p === '/api/jobs' && method === 'GET') return json(route, state.jobs)

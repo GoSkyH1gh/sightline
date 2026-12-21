@@ -278,7 +278,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
             {busy ? <Loader2 size={14} className="spin" /> : <FolderOpen size={15} />}
             Choose folders to index
           </button>
-          <button type="button" className="btn" disabled={busy} onClick={() => finish(null)}>
+          <button type="button" className="btn" disabled={busy} onClick={() => finish({ model: selectedModel, device })}>
             Finish without indexing
           </button>
         </div>
