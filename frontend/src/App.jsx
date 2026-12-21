@@ -237,6 +237,8 @@ export default function App() {
     let timer = null
     const schedule = (ms) => { if (!cancelled) timer = setTimeout(tick, ms) }
     const tick = async () => {
+      // hidden window/tab: skip the poll entirely, just check again later
+      if (document.hidden) { schedule(30000); return }
       try {
         const [s, j] = await Promise.all([api.getStatus(), api.getJobs()])
         if (cancelled) return
@@ -266,7 +268,11 @@ export default function App() {
       }
     }
     tick()
-    return () => { cancelled = true; clearTimeout(timer) }
+    // when the window becomes visible again, refresh immediately instead of
+    // waiting out the hidden-mode 30 s
+    const onVis = () => { if (!document.hidden) tick() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { cancelled = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVis) }
   }, [ready])
 
   // ------------------------------------------------------------------ search
