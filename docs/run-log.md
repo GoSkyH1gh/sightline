@@ -162,3 +162,14 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - test_model_store fixtures updated to the stricter is_installed contract (weights need
   config.json) — recorded in docs/decisions.md
 - Gates: backend 56/56, ui:check 125/125, typecheck/lint/cargo clean
+
+## 2026-12-22 00:20 — REAL bug found by runtime headless smoke: uvicorn fd= path is Unix-only
+- scripts/embed_smoke.sh runs the shell headless (SIGHTLINE_EMBED_TEST=1, fake model)
+  and requires EMBED_READY. It FAILED: uvicorn's Config(fd=...) branch is
+  `# pragma: py-win32` (Unix-only) and this Windows Python build lacks
+  socket.AF_UNIX, so the in-process backend could not start on Windows at all
+  since the fd-handoff commit. cargo check could not see this.
+- Fix: uvicorn now binds 127.0.0.1:0 itself (no bind-release-rebind race at all) and
+  the readiness thread learns the assigned port from uvicorn's "Uvicorn running on"
+  log line via the log ring; BackendState.listener/bind_listener/raw_fd removed.
+- Verified: EMBED_READY http://127.0.0.1:51550, smoke script green.

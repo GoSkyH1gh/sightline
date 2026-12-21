@@ -18,11 +18,10 @@ use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 #[cfg(windows)]
-use std::os::windows::io::AsRawSocket;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -209,7 +208,6 @@ impl Reporter {
 pub struct BackendState {
     pub port: u16,
     pub base_url: String,
-    listener: Option<TcpListener>, // holds the bound socket for the backend's fd
     /// Filled only after the readiness probe passes; the frontend polls
     /// backend_token until then (boot screen shows meanwhile).
     pub token: Option<String>,
@@ -227,7 +225,6 @@ impl BackendState {
             token: None,
             error: None,
             server: None,
-            listener: None,
         }
     }
 
@@ -240,7 +237,6 @@ impl BackendState {
             token: None,
             error: Some(error),
             server: None,
-            listener: None,
         }
     }
 }
@@ -258,24 +254,6 @@ pub fn random_string(len: usize) -> String {
         .take(len)
         .map(char::from)
         .collect()
-}
-
-/// Bind 127.0.0.1:0 and keep the listener alive; the port is handed to the
-/// backend as a socket fd, so the socket stays bound continuously and the
-/// old bind-then-release-then-rebind race disappears.
-pub fn bind_listener() -> Option<(TcpListener, u16)> {
-    let l = TcpListener::bind(("127.0.0.1", 0)).ok()?;
-    let port = l.local_addr().ok()?.port();
-    Some((l, port))
-}
-
-#[cfg(unix)]
-fn raw_fd(l: &TcpListener) -> i64 {
-    l.as_raw_fd() as i64
-}
-#[cfg(windows)]
-fn raw_fd(l: &TcpListener) -> i64 {
-    l.as_raw_socket() as i64
 }
 
 /// Minimal HTTP/1.1 GET over a raw socket (no extra deps).
@@ -400,17 +378,13 @@ pub fn start_with_state(
     state: Arc<Mutex<BackendState>>,
 ) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
-    let (listener, port) = bind_listener().ok_or("no free port")?;
-    let listen_fd = raw_fd(&listener);
     let token = random_string(43);
     let boot_id = random_string(16);
-    set_backend_env(data_dir, port, &token, &boot_id, paths);
-
-    with_state(&state, |st| {
-        st.port = port;
-        st.base_url = format!("http://127.0.0.1:{port}");
-        st.listener = Some(listener);
-    });
+    // port 0: the OS assigns a free port inside uvicorn itself, so there is no
+    // bind-release-rebind race at all (passing a pre-bound fd is not portable:
+    // uvicorn's fd= path is Unix-only and this Windows Python lacks AF_UNIX).
+    // The readiness thread learns the assigned port from uvicorn's log line.
+    set_backend_env(data_dir, 0, &token, &boot_id, paths);
 
     let (tx, rx) = channel::<Result<(), String>>();
 
@@ -429,8 +403,7 @@ pub fn start_with_state(
             globals.set_item("BACKEND_DIR", paths.backend_dir.to_string_lossy().as_ref())?;
             globals.set_item("VENV_SITE", paths.site_packages.to_string_lossy().as_ref())?;
             globals.set_item("VENV_PY", paths.python_exe.to_string_lossy().as_ref())?;
-            globals.set_item("PORT", port)?;
-            globals.set_item("LISTEN_FD", listen_fd)?;
+            globals.set_item("PORT", 0)?;
             let code = CString::new(
                 r#"
 import sys, site, threading, traceback
@@ -441,7 +414,7 @@ sys.executable = VENV_PY
 import uvicorn
 import main as backend_main  # FastAPI app; __main__ guard prevents auto-start
 server = uvicorn.Server(uvicorn.Config(
-    backend_main.app, fd=LISTEN_FD, loop="asyncio", http="auto", workers=1,
+    backend_main.app, host="127.0.0.1", port=0, loop="asyncio", http="auto", workers=1,
 ))
 def _run():
     try:
@@ -509,12 +482,33 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
                         }
                         Err(_) => {}
                     }
-                    let port = with_state(&state, |st| st.port);
-                    if let Some(body) = http_get(port, "/status", &token) {
-                        if body.contains(&boot_id) {
-                            with_state(&state, |st| st.token = Some(token.clone()));
-                            println!("[backend] in-process server is up on port {port}");
-                            return;
+                    let port = with_state(&state, |st| {
+                        if st.port == 0 {
+                            // learn the OS-assigned port from uvicorn's startup log line
+                            const MARKER: &str = "Uvicorn running on http://127.0.0.1:";
+                            for line in ring.last_lines(400) {
+                                if let Some(idx) = line.find(MARKER) {
+                                    let rest = &line[idx + MARKER.len()..];
+                                    let digits: String =
+                                        rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                                    if let Ok(p) = digits.parse::<u16>() {
+                                        if p > 0 {
+                                            st.port = p;
+                                            st.base_url = format!("http://127.0.0.1:{p}");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        st.port
+                    });
+                    if port > 0 {
+                        if let Some(body) = http_get(port, "/status", &token) {
+                            if body.contains(&boot_id) {
+                                with_state(&state, |st| st.token = Some(token.clone()));
+                                println!("[backend] in-process server is up on port {port}");
+                                return;
+                            }
                         }
                     }
                     if Instant::now() > deadline && !timed_out {
@@ -567,8 +561,6 @@ pub fn start_async(
 /// process is exiting anyway and finalizing with live Python threads can hang.
 pub fn stop(state: &Arc<Mutex<BackendState>>) {
     let server = with_state(state, |st| st.server.take());
-    // release the bound socket only after uvicorn has been told to exit
-    with_state(state, |st| st.listener.take());
     if let Some(server) = server {
         Python::attach(|py| {
             let _ = server.bind(py).setattr("should_exit", true);
