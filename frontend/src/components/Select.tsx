@@ -14,6 +14,7 @@ interface SelectProps {
   onChange: (value: string) => void
   options: SelectOption[]
   ariaLabel?: string
+  describedBy?: string
   disabled?: boolean
   className?: string
 }
@@ -28,7 +29,7 @@ interface SelectProps {
  * options: [{ value, label, hint? }]
  */
 
-export default function Select({ value, onChange, options, ariaLabel, disabled, className = '' }: SelectProps) {
+export default function Select({ value, onChange, options, ariaLabel, describedBy, disabled, className = '' }: SelectProps) {
   const [open, setOpen] = useState(false)
   const [dropUp, setDropUp] = useState(false)
   const [maxH, setMaxH] = useState(264)
@@ -158,6 +159,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
         type="button"
         className="select-btn"
         aria-label={ariaLabel ? `${ariaLabel}: ${current ? current.label : 'None'}` : undefined}
+        aria-describedby={describedBy}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listboxId : undefined}

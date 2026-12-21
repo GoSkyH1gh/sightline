@@ -6,11 +6,11 @@
   --bg-panel: #181a20;
   --bg-hover: #1e2129;
   --bg-active: #262a35;
-  --border: #262a33;
-  --border-strong: #363b48;
+  --border: #666666;
+  --border-strong: #7d8290;
   --text: #eceef2;
   --text-2: #a6abb6;
-  --text-3: #8b909c;
+  --text-3: #9095a1;
   --accent: #f0b429;
   --accent-hover: #ffc63f;
   --accent-ink: #221703;
@@ -878,8 +878,8 @@ input, select { font: inherit; color: inherit; }
   --bg-panel: #ffffff;
   --bg-hover: #eef0f4;
   --bg-active: #e3e6ee;
-  --border: #e2e4ea;
-  --border-strong: #ccd0da;
+  --border: #8a8a8a;
+  --border-strong: #6f6f6f;
   --text: #1c1e24;
   --text-2: #4b505c;
   --text-3: #5f6470;
@@ -1436,3 +1436,20 @@ input, select { font: inherit; color: inherit; }
 .library-folder-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .library-add { margin-top: 4px; }
 
+/* ------------------------------------------------------- a11y: error text + forced colors */
+
+.setting-error { display: block; color: var(--danger); font-size: 12px; margin-top: 4px; }
+
+/* Windows High Contrast: badges/chips/tracks must keep a visible boundary */
+@media (forced-colors: active) {
+  .thumb-badge, .thumb-kind, .dup-kind, .model-chip, .license-tag, .switch-track,
+  .error-banner, .btn-danger, .setting-row.danger, .index-status, .index-pop {
+    border: 1px solid CanvasText;
+  }
+  .thumb-badge, .thumb-kind, .dup-kind, .model-chip, .license-tag {
+    forced-color-adjust: none;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .switch input:checked + .switch-track { forced-color-adjust: none; background: Highlight; }
+}

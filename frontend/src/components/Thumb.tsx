@@ -4,6 +4,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { FolderOpen, ScanSearch } from 'lucide-react'
 
 import { thumbUrl } from '../api'
+import { baseName } from '../format'
 import type { FileRow } from '../api'
 
 interface ThumbProps {
@@ -85,7 +86,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
         onFocus={() => onCellFocus?.(item)}
         onClick={() => onOpen?.(item)}
         onContextMenu={onContextMenu}
-        aria-label={`Open ${kind === 'image' ? 'image' : 'document'} ${item.image_path}`}
+        aria-label={`Open ${kind === 'image' ? 'image' : 'document'} ${baseName(item.image_path)}`}
         title={item.image_path}
       >
         {ready && src && !decodeFailed && (
@@ -109,7 +110,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
             <button
               type="button"
               className="icon-btn"
-              aria-label="Find similar images"
+              aria-label={`Find similar images for ${baseName(item.image_path)}`}
               title="Find similar images"
               tabIndex={tabIndex ?? 0}
               onClick={() => onSimilar(item)}
@@ -121,7 +122,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
             <button
               type="button"
               className="icon-btn"
-              aria-label="Open in folder"
+              aria-label={`Open ${baseName(item.image_path)} in folder`}
               title="Open in folder"
               tabIndex={tabIndex ?? 0}
               onClick={() => onReveal(item)}

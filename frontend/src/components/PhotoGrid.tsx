@@ -71,7 +71,9 @@ const Cell = memo(function Cell({ item, tabIndex, onOpen, onSimilar, onReveal, o
   const onCtx = useCallback(
     (e: ReactMouseEvent) => {
       e.preventDefault()
-      onContextMenu?.(item, e.clientX, e.clientY)
+      // keyboard-triggered contextmenu reports clientX/Y = 0; use the cell rect
+      const r = e.currentTarget.getBoundingClientRect()
+      onContextMenu?.(item, e.clientX || r.left + r.width / 2, e.clientY || r.top + r.height / 2)
     },
     [item, onContextMenu],
   )
@@ -254,6 +256,7 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount 
   if (loading) {
     return (
       <div className="grid" role="list" aria-label={label} aria-busy="true">
+        <span className="visually-hidden" role="status">Loading…</span>
         {Array.from({ length: skeletonCount }, (_, i) => (
           <div key={i} className="skeleton" aria-hidden="true" />
         ))}

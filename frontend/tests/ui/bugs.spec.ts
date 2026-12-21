@@ -338,7 +338,7 @@ test('double-clicking "Find similar" sends one similar-search request', async ({
   })
   await page.goto('/')
   await page.locator('.grid button.thumb').first().waitFor()
-  const similar = page.locator('button[aria-label="Find similar images"]').first()
+  const similar = page.locator('button[aria-label^="Find similar images"]').first()
   await similar.click()
   await page.waitForTimeout(150)
   await similar.click()

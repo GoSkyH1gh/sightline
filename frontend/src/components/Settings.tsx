@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import type { ReactNode, RefObject } from 'react'
+import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from 'react'
+import type { ReactElement, ReactNode, RefObject } from 'react'
 
 import {
   ChevronDown, Cpu, Database, Download, FolderOpen, HardDrive, Info, Loader2, Palette, RotateCcw, Scale, Search,
@@ -37,13 +37,23 @@ interface RowProps { label: string; hint?: string; children?: ReactNode; danger?
 
 /** One labeled row inside a settings section. */
 function Row({ label, hint, children, danger }: RowProps) {
+  const hintId = useId()
+  // associate the hint with the control so screen readers announce it
+  const withHint = (node: ReactNode): ReactNode =>
+    hint && isValidElement(node)
+      ? cloneElement(node as ReactElement<{ 'aria-describedby'?: string; describedBy?: string }>, {
+          'aria-describedby': hintId,
+          describedBy: hintId,
+        })
+      : node
+  const control = Array.isArray(children) ? children.map(withHint) : withHint(children)
   return (
     <div className={`setting-row ${danger ? 'danger' : ''}`}>
       <div className="setting-text">
         <span className="setting-label">{label}</span>
-        {hint && <span className="setting-hint">{hint}</span>}
+        {hint && <span className="setting-hint" id={hintId}>{hint}</span>}
       </div>
-      <div className="setting-control">{children}</div>
+      <div className="setting-control">{control}</div>
     </div>
   )
 }
@@ -153,6 +163,7 @@ export default function Settings({
   const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (armTimerRef.current) clearTimeout(armTimerRef.current) }, [])
   const [batchInput, setBatchInput] = useState(String(settings?.batch_size ?? 200))
+  const [batchError, setBatchError] = useState<string | null>(null)
   const [threshold, setThreshold] = useState(settings?.near_dup_threshold ?? 0.97)
   const [pendingModel, setPendingModel] = useState<PendingModel | null>(null) // awaiting confirm
   const [switching, setSwitching] = useState(false)
@@ -184,8 +195,13 @@ export default function Settings({
 
   const saveBatch = () => {
     const n = Number(batchInput)
-    if (Number.isInteger(n) && n >= 16 && n <= 1000) save({ batch_size: n })
-    else setBatchInput(String(settings.batch_size))
+    if (Number.isInteger(n) && n >= 16 && n <= 1000) {
+      setBatchError(null)
+      save({ batch_size: n })
+    } else {
+      setBatchError('Enter a whole number from 16 to 1000.')
+      setBatchInput(String(settings.batch_size))
+    }
   }
 
   const saveThresholdSoon = (v: number) => {
@@ -332,7 +348,7 @@ export default function Settings({
               <Row label="Running on" hint="Where search runs right now.">
                 <span className="setting-stat">{status?.device_label ?? '…'}</span>
               </Row>
-              <div className="model-manager" aria-label="Available models">
+              <div className="model-manager" role="group" aria-label="Available models">
                 {modelRows.map((m) => {
                   const job = (jobs || []).find((j) =>
                     (j.type === 'download_model' || j.type === 'switch_model') &&
@@ -420,6 +436,7 @@ export default function Settings({
                           <button
                             type="button"
                             className="btn btn-danger btn-sm"
+                            aria-live="polite"
                             aria-label={armedDelete === m.id ? `Confirm: delete ${m.label}` : `Delete ${m.label}`}
                             onClick={() => {
                               if (armedDelete === m.id) {
@@ -510,10 +527,12 @@ export default function Settings({
                   step={50}
                   value={batchInput}
                   aria-label="Files per batch"
+                  aria-invalid={batchError ? true : undefined}
                   onChange={(e) => setBatchInput(e.target.value)}
                   onBlur={saveBatch}
                   onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
                 />
+                {batchError && <span className="setting-error" role="alert">{batchError}</span>}
               </Row>
             </SectionCard>
           )}
@@ -628,6 +647,7 @@ export default function Settings({
                 <button
                   type="button"
                   className="btn btn-danger btn-sm"
+                  aria-live="polite"
                   onClick={doReset}
                   disabled={busy === 'reset'}
                   aria-label={armed ? 'Confirm: clear the entire index' : 'Clear the entire index'}
@@ -643,6 +663,7 @@ export default function Settings({
                 <button
                   type="button"
                   className="btn btn-danger btn-sm"
+                  aria-live="polite"
                   onClick={doFactoryReset}
                   disabled={busy === 'factory'}
                   aria-label={armedAll ? 'Confirm: reset everything' : 'Reset everything'}

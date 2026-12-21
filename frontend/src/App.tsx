@@ -1020,7 +1020,7 @@ export default function App() {
   // Esc closes the topmost overlay (viewer handles its own Esc)
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      const modalOpen = Boolean(lightbox || docViewer || ctxMenu)
+      const modalOpen = Boolean(lightbox || docViewer || ctxMenu || settingsOpen || dupsOpen)
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         if (modalOpen) return
         e.preventDefault()
@@ -1308,6 +1308,7 @@ export default function App() {
             <label className="switch" title="Also match text found inside images">
               <input
                 type="checkbox"
+                aria-describedby="hybrid-hint"
                 checked={useHybrid}
                 onChange={(e) => {
                   const v = e.target.checked
@@ -1317,6 +1318,7 @@ export default function App() {
               />
               <span className="switch-track" aria-hidden="true" />
               Match text in images
+              <span id="hybrid-hint" className="visually-hidden">Also match text found inside images</span>
             </label>
             <Select
               ariaLabel="View"

@@ -183,7 +183,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
       </div>
 
       <div className="lightbox-meta">
-        {isPdf ? `Page ${page} of ${pages}` : ext || 'document'}
+        <span aria-live="polite">{isPdf ? `Page ${page} of ${pages}` : ext || 'document'}</span>
         {item.date_taken && `, ${new Date(item.date_taken).toLocaleString()}`}
       </div>
     </div>

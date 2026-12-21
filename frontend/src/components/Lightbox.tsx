@@ -52,6 +52,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
     return () => {
       const t = triggerRef.current
       if (t && document.contains(t)) (t as HTMLElement).focus()
+      else document.getElementById('main')?.focus() // trigger unmounted (e.g. removed from index)
     }
   }, [])
 
@@ -206,7 +207,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
         )}
       </div>
       <div className="lightbox-meta">
-        <span>{index + 1} of {items.length}</span>
+        <span aria-live="polite">{index + 1} of {items.length}</span>
         {meta.map((m) => <span key={m}>{m}</span>)}
       </div>
     </div>

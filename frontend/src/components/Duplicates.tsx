@@ -142,6 +142,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
               type="button"
               className="btn btn-danger btn-sm"
               disabled={busy}
+              aria-live="polite"
               aria-label={armed === key ? 'Confirm: move all but the first file to the recycle bin' : `Move all but the first of ${g.count} files to the recycle bin`}
               onClick={() => askOrTrash(g, key)}
             >

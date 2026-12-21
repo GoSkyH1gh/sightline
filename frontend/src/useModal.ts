@@ -23,10 +23,14 @@ export function useModal(ref: RefObject<HTMLElement | null>, active: boolean, on
     const focusables = () => Array.from(
       root.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'),
     ).filter((el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0)
-    const first = focusables()[0] ?? root
-    ;(first as HTMLElement).focus()
+    // focus the overlay root (tabIndex=-1), not the close button, so Tab
+    // starts from the top of the dialog in visual order
+    ;(root as HTMLElement).focus()
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // an open Select listbox consumes Esc itself (its listener is registered
+        // later on the same node, so it still runs) — don't close the overlay too
+        if (document.querySelector('.select-list')) return
         // only the topmost overlay reacts: stacked overlays all listen on
         // document, and stopPropagation does not stop same-node listeners
         const overlays = document.querySelectorAll('.overlay-full')

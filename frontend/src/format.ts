@@ -32,3 +32,8 @@ export function monthLabel(ym: string): string {
   const [y, m] = ym.split('-').map(Number)
   return `${MONTHS[m - 1] || m} ${y}`
 }
+
+export function baseName(p: string): string {
+  const parts = p.split(/[\\/]/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : p
+}

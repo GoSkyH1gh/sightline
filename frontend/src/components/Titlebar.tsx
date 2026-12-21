@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 import { Search, Pause, Play, Square, RotateCcw, Settings as SettingsIcon } from 'lucide-react'
@@ -38,6 +38,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
 
   const activeJobs = (jobs || []).filter((j) => j.status === 'pending' || j.status === 'running')
   const failedJobs = (jobs || []).filter((j) => j.status === 'failed')
+  const popId = useId()
 
   return (
     <div
@@ -50,6 +51,8 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
         className={`index-status${active ? ' active' : ''}`}
         aria-expanded={open}
         aria-haspopup="dialog"
+        aria-controls={open ? popId : undefined}
+        aria-label={`Indexing status: ${text}`}
         title="Indexing status"
         onClick={() => setOpen((o) => !o)}
       >
@@ -57,6 +60,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
       </button>
       {open && (
         <div
+          id={popId}
           className="index-pop"
           role="dialog"
           aria-label="Indexing status"
@@ -103,6 +107,8 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                   )
                 })}
               </ul>
+              {failedJobs.length > 0 && (
+              <ul className="index-pop-jobs failed">
               {failedJobs.map((j) => (
                 <li key={`f-${j.id}`} className="index-pop-job failed">
                   <div className="index-pop-job-head">
@@ -117,6 +123,8 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                   </div>
                 </li>
               ))}
+              </ul>
+              )}
               {activeJobs.length > 0 && (
                 <button type="button" className="btn btn-danger btn-sm index-pop-stopall" onClick={onStopAll}>
                   Stop all indexing

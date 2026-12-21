@@ -1,0 +1,182 @@
+import { test, expect } from 'playwright/test'
+import type { Page } from 'playwright/test'
+
+import { installMock } from './mockApi'
+import type { MockOptions } from './mockApi'
+import { bootWithResults } from './helpers'
+
+// Round-12 deep-a11y findings pinned as tests. WCAG references in comments.
+
+async function boot(page: Page, opts: MockOptions = { onboarded: true }): Promise<void> {
+  await installMock(page, opts)
+  await page.goto('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+}
+
+test('Ctrl+K inside the Settings overlay keeps focus inside the dialog (no shortcut leak)', async ({ page }) => {
+  await boot(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Control+k')
+  const inside = await page.evaluate(() => {
+    const d = document.querySelector('.overlay-full')
+    return d ? d.contains(document.activeElement) : false
+  })
+  expect(inside, 'focus must stay inside the modal overlay').toBe(true)
+})
+
+test('opening an overlay focuses the dialog root, not the corner close button', async ({ page }) => {
+  await boot(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+  const onRoot = await page.evaluate(() => document.activeElement?.classList.contains('overlay-full') === true)
+  expect(onRoot).toBe(true)
+})
+
+test('Esc with a Select listbox open inside Settings closes only the listbox', async ({ page }) => {
+  await boot(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await expect(dialog).toBeVisible()
+  // go to a section that has a select (default section is Library)
+  await page.getByRole('button', { name: 'Search quality', exact: true }).click()
+  // open the first select inside the settings panel
+  const selBtn = page.locator('.overlay-full .select-btn').first()
+  await selBtn.click()
+  await expect(page.locator('.select-list')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.select-list')).toHaveCount(0)
+  await expect(dialog, 'the Settings dialog must stay open').toBeVisible()
+})
+
+test('thumb action buttons are named per file, not identically', async ({ page }) => {
+  await bootWithResults(page)
+  const similar = page.getByRole('button', { name: /Find similar images for .+\.\w+/ })
+  await expect(similar.first()).toBeVisible()
+  const names = await page.getByRole('button', { name: /Find similar images for / }).all()
+  const labels = await Promise.all(names.map((n) => n.getAttribute('aria-label')))
+  expect(new Set(labels).size, 'each cell\'s similar button names its own file').toBe(labels.length)
+})
+
+test('image viewer announces position changes (aria-live on the counter)', async ({ page }) => {
+  await bootWithResults(page)
+  await page.locator('.grid button.thumb').first().click()
+  const dialog = page.getByRole('dialog', { name: /Image viewer/ })
+  await expect(dialog).toBeVisible()
+  const counter = dialog.locator('.lightbox-meta span').first()
+  await expect(counter).toHaveText(/\d+ of \d+/)
+  expect(await counter.getAttribute('aria-live')).toBe('polite')
+})
+
+test('indexing status button has a meaningful accessible name and controls its popover', async ({ page }) => {
+  await boot(page)
+  const status = page.getByRole('button', { name: /Indexing status: / })
+  await expect(status).toBeVisible()
+  await status.click()
+  const pop = page.locator('.index-pop')
+  await expect(pop).toBeVisible()
+  const controls = await status.getAttribute('aria-controls')
+  expect(controls).toBeTruthy()
+  expect(await pop.getAttribute('id')).toBe(controls)
+})
+
+test('every li in the indexing popover sits inside a list (failed jobs included)', async ({ page }) => {
+  await boot(page, {
+    jobs: [{
+      id: 7, type: 'index_folder', payload: { folder_path: '/fixtures/photos' }, status: 'failed',
+      phase: 'failed', total: 0, processed: 0, error: 'boom', created_at: '', updated_at: '',
+    }],
+  })
+  await page.getByRole('button', { name: /Indexing status: / }).click()
+  await expect(page.locator('.index-pop')).toBeVisible()
+  const bad = await page.evaluate(() => {
+    const out: string[] = []
+    for (const li of Array.from(document.querySelectorAll('.index-pop li'))) {
+      if (!li.parentElement || !['UL', 'OL'].includes(li.parentElement.tagName)) out.push(li.className)
+    }
+    return out
+  })
+  expect(bad, 'stray li elements without a list parent').toEqual([])
+})
+
+test('model manager is a named group and settings hints are wired via aria-describedby', async ({ page }) => {
+  await boot(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Search quality', exact: true }).click()
+  await expect(page.getByRole('group', { name: 'Available models' })).toBeVisible()
+  // find a hint-associated control: the batch-size input in Indexing
+  await page.getByRole('button', { name: 'Indexing', exact: true }).click()
+  const input = page.getByRole('spinbutton', { name: 'Files per batch' })
+  await expect(input).toBeVisible()
+  const describedBy = await input.getAttribute('aria-describedby')
+  expect(describedBy, 'control must reference its hint').toBeTruthy()
+  const hintText = await page.evaluate((id) => document.getElementById(id!)?.textContent ?? '', describedBy)
+  expect(hintText.length).toBeGreaterThan(3)
+})
+
+test('border and tertiary-text contrast meet WCAG 1.4.11 / 4.5:1 in both themes', async ({ page }) => {
+  await boot(page)
+  const check = () => {
+    const lum = (hex: string): number => {
+      const m = hex.match(/^#([0-9a-f]{6})$/i)!
+      const c = [1, 3, 5].map((i) => parseInt(m[1].slice(i - 1, i + 1), 16) / 255)
+        .map((v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)))
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+    const ratio = (a: string, b: string): number => {
+      const l1 = lum(a); const l2 = lum(b)
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+    }
+    const cs = getComputedStyle(document.documentElement)
+    const g = (k: string) => cs.getPropertyValue(k).trim()
+    return {
+      borderOnBg: ratio(g('--border'), g('--bg')),
+      borderOnPanel: ratio(g('--border'), g('--bg-panel')),
+      borderStrongOnBg: ratio(g('--border-strong'), g('--bg')),
+      text3OnActive: ratio(g('--text-3'), g('--bg-active')),
+    }
+  }
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+  const dark = await page.evaluate(check)
+  expect(dark.borderOnBg, `dark border on bg ${dark.borderOnBg.toFixed(2)}`).toBeGreaterThanOrEqual(3)
+  expect(dark.borderOnPanel, `dark border on panel ${dark.borderOnPanel.toFixed(2)}`).toBeGreaterThanOrEqual(3)
+  expect(dark.borderStrongOnBg, `dark border-strong on bg ${dark.borderStrongOnBg.toFixed(2)}`).toBeGreaterThanOrEqual(3)
+  expect(dark.text3OnActive, `dark text-3 on active ${dark.text3OnActive.toFixed(2)}`).toBeGreaterThanOrEqual(4.5)
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'))
+  const light = await page.evaluate(check)
+  expect(light.borderOnBg, `light border on bg ${light.borderOnBg.toFixed(2)}`).toBeGreaterThanOrEqual(3)
+  expect(light.borderOnPanel, `light border on panel ${light.borderOnPanel.toFixed(2)}`).toBeGreaterThanOrEqual(3)
+  expect(light.borderStrongOnBg, `light border-strong on bg ${light.borderStrongOnBg.toFixed(2)}`).toBeGreaterThanOrEqual(3)
+  expect(light.text3OnActive, `light text-3 on active ${light.text3OnActive.toFixed(2)}`).toBeGreaterThanOrEqual(4.5)
+})
+
+test('forced-colors mode keeps badges visibly bounded', async ({ page }) => {
+  await bootWithResults(page)
+  // similar-search results carry a "% match" badge on each tile
+  await page.locator('.grid button.thumb').first().locator('..').getByRole('button', { name: /Find similar images for / }).click()
+  const badge = page.locator('.grid .thumb-badge', { hasText: /match/ }).first()
+  await expect(badge).toBeVisible({ timeout: 20_000 })
+  await page.emulateMedia({ forcedColors: 'active' })
+  const bw = await badge.evaluate((el) => parseFloat(getComputedStyle(el).borderTopWidth))
+  expect(bw, 'badge must keep a visible border under forced colors').toBeGreaterThanOrEqual(1)
+  await page.emulateMedia({ forcedColors: 'none' })
+})
+
+test('loading grid announces itself to screen readers', async ({ page }) => {
+  await installMock(page, { onboarded: true, searchDelay: 1500 })
+  await page.goto('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+  await page.getByRole('searchbox', { name: 'Search your files' }).fill('photo')
+  const status = page.locator('.grid [role="status"]')
+  await expect(status).toHaveText(/Loading/i, { timeout: 10_000 })
+})
+
+test('two-step confirm buttons announce their armed state', async ({ page }) => {
+  await boot(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Storage & privacy', exact: true }).click()
+  const clear = page.getByRole('button', { name: /Clear the entire index/ })
+  await expect(clear).toBeVisible()
+  expect(await clear.getAttribute('aria-live')).toBe('polite')
+})
