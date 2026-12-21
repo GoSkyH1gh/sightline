@@ -1491,6 +1491,11 @@ input, select { font: inherit; color: inherit; }
   border-radius: var(--radius);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
+.select-list.drop-up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+
 .select-option {
   display: flex;
   align-items: center;

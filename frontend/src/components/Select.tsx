@@ -30,6 +30,7 @@ interface SelectProps {
 
 export default function Select({ value, onChange, options, ariaLabel, disabled, className = '' }: SelectProps) {
   const [open, setOpen] = useState(false)
+  const [dropUp, setDropUp] = useState(false)
   const [highlight, setHighlight] = useState(-1)
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -53,9 +54,27 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
 
   useEffect(() => {
     if (open && highlight >= 0) {
-      listRef.current?.querySelectorAll('[role="option"]')[highlight]?.scrollIntoView({ block: 'nearest' })
+      // scroll only the list, never an ancestor: scrollIntoView would scroll
+      // the whole settings page and shift every other element
+      const list = listRef.current
+      const el = list?.querySelectorAll('[role="option"]')[highlight]
+      if (!list || !el) return
+      const lr = list.getBoundingClientRect()
+      const er = el.getBoundingClientRect()
+      if (er.bottom > lr.bottom) list.scrollTop += er.bottom - lr.bottom
+      else if (er.top < lr.top) list.scrollTop -= lr.top - er.top
     }
   }, [open, highlight])
+
+  // collision-aware: if the list would run past the bottom of the window,
+  // open upwards instead (still inside the window either way)
+  useEffect(() => {
+    if (!open) return
+    const btn = rootRef.current?.querySelector('.select-btn')?.getBoundingClientRect()
+    const list = listRef.current?.getBoundingClientRect()
+    if (btn && list && btn.bottom + list.height > window.innerHeight - 8) setDropUp(true)
+    else setDropUp(false)
+  }, [open])
 
   const choose = (v: string) => {
     onChange(v)
@@ -112,14 +131,14 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
         aria-expanded={open}
         aria-activedescendant={open && highlight >= 0 ? optId(highlight) : undefined}
         disabled={disabled}
-        onClick={() => { const next = !open; setOpen(next); setHighlight(next ? currentIndex : -1) }}
+        onClick={() => { const next = !open; setOpen(next); setDropUp(false); setHighlight(next ? currentIndex : -1) }}
         onKeyDown={onButtonKey}
       >
         <span className="select-value">{current ? current.label : 'None'}</span>
         <ChevronDown size={14} className={`select-chevron ${open ? 'open' : ''}`} aria-hidden="true" />
       </button>
       {open && (
-        <ul className="select-list" role="listbox" aria-label={ariaLabel} ref={listRef}>
+        <ul className={`select-list${dropUp ? ' drop-up' : ''}`} role="listbox" aria-label={ariaLabel} ref={listRef}>
           {options.map((o, i) => (
             <li
               key={o.value}
