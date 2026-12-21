@@ -15,7 +15,7 @@ from db import Database, utcnow
 
 class JobQueue:
     # job types where a second enqueue for the same payload is a no-op
-    DEDUPE_TYPES = {"index_folder", "remove_folder", "switch_model"}
+    DEDUPE_TYPES = {"index_folder", "remove_folder", "switch_model", "compact"}
 
     def __init__(self, db: Database):
         self.db = db
@@ -27,6 +27,9 @@ class JobQueue:
         self._stop = False
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        # called on the worker thread after every job finishes (watcher uses it
+        # to re-enqueue folders that changed while their job was running)
+        self.on_finished: Optional[Callable[[], None]] = None
 
     # --- registration -------------------------------------------------------
 
@@ -51,25 +54,18 @@ class JobQueue:
 
     # --- public API -----------------------------------------------------------
 
-    def enqueue(self, type_: str, payload: dict) -> int:
-        # atomic dedupe: an API call and a watcher burst for the same folder
-        # must not stack duplicate jobs
+    def enqueue(self, type_: str, payload: dict) -> tuple[int, bool]:
+        """Enqueue a job; returns (job_id, created). For DEDUPE_TYPES an identical
+        pending/running job is a no-op (atomic in db.enqueue_job_dedup)."""
         if type_ in self.DEDUPE_TYPES:
-            existing = self.db.query(
-                "SELECT id, payload FROM jobs WHERE type = ? AND status IN ('pending', 'running')",
-                (type_,),
-            )
-            import json as _json
-            for r in existing:
-                try:
-                    if _json.loads(r["payload"]) == payload:
-                        return int(r["id"])
-                except (ValueError, TypeError):
-                    continue
-        job_id = self.db.enqueue_job(type_, payload)
-        print(f"[jobs] Enqueued job #{job_id} ({type_})")
+            job_id, created = self.db.enqueue_job_dedup(type_, payload)
+        else:
+            job_id = self.db.enqueue_job(type_, payload)
+            created = True
+        if created:
+            print(f"[jobs] Enqueued job #{job_id} ({type_})")
         self._wake.set()
-        return job_id
+        return job_id, created
 
     def request_cancel(self, job_id: Optional[int] = None) -> int:
         """Cancel the running job (and optionally a specific one)."""
@@ -188,3 +184,8 @@ class JobQueue:
             finally:
                 with self._lock:
                     self.current_job_id = None
+                if self.on_finished is not None:
+                    try:
+                        self.on_finished()
+                    except Exception:
+                        pass

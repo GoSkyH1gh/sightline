@@ -3,6 +3,7 @@ queue (trailing-edge coalesced per watched root) instead of indexing inline on
 the watcher thread, so the API stays responsive and bursts of changes don't
 stack up -- and files created inside the debounce window are never missed."""
 
+import os
 import threading
 import time
 from pathlib import Path
@@ -52,6 +53,10 @@ class FolderWatcher:
         self.watches: dict[str, object] = {}
         self._timers: dict[str, threading.Timer] = {}
         self._debounce_lock = threading.Lock()
+        # roots that changed while an index job for them was already running;
+        # re-enqueued by flush_dirty() when the job finishes (its disk scan
+        # happened before those changes, so they would otherwise be lost)
+        self._dirty: set[str] = set()
 
     def start(self):
         self.observer.start()
@@ -103,14 +108,20 @@ class FolderWatcher:
                 print(f"[watcher] Failed to stop watch for {path}: {e}")
 
     def _trigger_index(self, folder_path: Path):
-        root = folder_path
-        # Walk up to the indexed root folder so the job covers the whole tree
-        for watched in self.indexer.indexed_folders:
-            p = Path(watched)
-            if root == p or p in root.parents:
-                root = p
+        # Walk up to the watched root so the job covers the whole tree. Events
+        # outside every watched root (e.g. a file moved OUT of an indexed
+        # folder) are ignored -- they must not index arbitrary directories.
+        # Uses the in-memory watch list, not a DB query per event.
+        target = os.path.normcase(str(folder_path))
+        root = None
+        for watched in self.watches:
+            w = os.path.normcase(watched)
+            if target == w or target.startswith(w + os.sep):
+                root = watched
                 break
-        self._schedule(str(root))
+        if root is None:
+            return
+        self._schedule(root)
 
     def _schedule(self, folder_str: str):
         """Trailing-edge debounce per root: every event re-arms the timer, so a
@@ -132,6 +143,24 @@ class FolderWatcher:
             print(f"[watcher] Change in {folder_str} (no queue attached, skipping)")
             return
         if self.queue.db.has_pending_job("index_folder", "folder_path", folder_str):
-            return  # a job is already queued/running for this root
+            # a job is already queued/running for this root; its scan may have
+            # happened before this change, so mark the root dirty and re-check
+            # when the job finishes instead of dropping the event
+            with self._debounce_lock:
+                self._dirty.add(folder_str)
+            return
         print(f"[watcher] Change detected in {folder_str}, enqueueing re-index")
         self.queue.enqueue("index_folder", {"folder_path": folder_str})
+
+    def flush_dirty(self):
+        """Called by the job queue after a job finishes: re-enqueue roots that
+        changed while their index job was running."""
+        with self._debounce_lock:
+            pending = sorted(self._dirty)
+            self._dirty.clear()
+        for root in pending:
+            if self.queue is not None and not self.queue.db.has_pending_job(
+                "index_folder", "folder_path", root
+            ):
+                print(f"[watcher] Changes landed during a running job; re-indexing {root}")
+                self.queue.enqueue("index_folder", {"folder_path": root})

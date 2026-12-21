@@ -139,7 +139,10 @@ class Database:
 
     def _migrate(self) -> None:
         """Add columns introduced after the initial schema (kind, pages for documents)."""
-        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(files)").fetchall()}
+        # table_xinfo, not table_info: VIRTUAL generated columns (sort_date) are
+        # "hidden" and invisible to table_info, which made this check re-run the
+        # ALTER on every boot for existing databases -> "duplicate column name"
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_xinfo(files)").fetchall()}
         if "kind" not in cols:
             self.conn.execute("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")
         if "pages" not in cols:
@@ -152,6 +155,15 @@ class Database:
                 "(COALESCE(date_taken, indexed_at)) VIRTUAL"
             )
             self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_sort ON files(sort_date DESC)")
+        # expression indexes keep month-bucket and GPS-cluster queries off full
+        # table scans at 100k+ rows (usable on the VIRTUAL sort_date column)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_ym ON files(substr(sort_date, 1, 7))")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_gps ON files(round(gps_lat, 3), round(gps_lon, 3))")
+        # composite so folder-browsing pagination is index-ordered (no temp b-tree sort)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_folder_sort ON files(folder, sort_date DESC)")
+        # path lookups are COLLATE NOCASE (Windows paths), which can't use the
+        # default BINARY unique index; give NOCASE its own index
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_path_nocase ON files(path COLLATE NOCASE)")
         self.conn.commit()
 
     def close(self):
@@ -263,7 +275,10 @@ class Database:
         return self.query_one(f"SELECT {FILE_COLUMNS} FROM files WHERE id = ?", (file_id,))
 
     def get_file_by_path(self, path: str) -> Optional[sqlite3.Row]:
-        return self.query_one(f"SELECT {FILE_COLUMNS} FROM files WHERE path = ?", (str(path),))
+        # NOCASE: Windows paths are case-insensitive, client casing must not 404
+        return self.query_one(
+            f"SELECT {FILE_COLUMNS} FROM files WHERE path = ? COLLATE NOCASE", (str(path),)
+        )
 
     def files_by_ids(self, ids: list[int], columns: str = FILE_COLUMNS) -> dict[int, sqlite3.Row]:
         if not ids:
@@ -288,8 +303,10 @@ class Database:
                    include_ocr: bool = False) -> tuple[list[sqlite3.Row], int]:
         where, params = "1=1", []
         if folder:
-            where += " AND (folder = ? OR path LIKE ? ESCAPE '\\')"
-            params += [folder, path_prefix_pattern(folder)]
+            # folder always stores the indexed root, so this hits idx_files_folder;
+            # the old `OR path LIKE` branch forced a full scan on every page
+            where += " AND folder = ?"
+            params += [folder]
         if tag:
             where += " AND id IN (SELECT file_id FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE t.name = ?)"
             params.append(tag)
@@ -339,11 +356,21 @@ class Database:
     # --- tags ---------------------------------------------------------------
 
     def add_tags(self, file_id: int, tags: list[tuple[str, float]], commit: bool = True) -> None:
-        rows = []
-        for name, score in tags:
-            self.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,), commit=commit)
-            tag_id = self.query_one("SELECT id FROM tags WHERE name = ?", (name,))["id"]
-            rows.append((file_id, tag_id, score))
+        # one lookup for existing tag ids + one executemany; the old per-tag
+        # INSERT+SELECT ran thousands of queries per 200-file batch
+        if not tags:
+            return
+        names = list(dict.fromkeys(n for n, _ in tags))
+        marks = ",".join("?" for _ in names)
+        ids = {
+            r["name"]: r["id"]
+            for r in self.query(f"SELECT id, name FROM tags WHERE name IN ({marks})", tuple(names))
+        }
+        for name in names:
+            if name not in ids:
+                self.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,), commit=False)
+                ids[name] = self.query_one("SELECT id FROM tags WHERE name = ?", (name,))["id"]
+        rows = [(file_id, ids[name], score) for name, score in tags]
         self.executemany(
             "INSERT OR REPLACE INTO file_tags(file_id, tag_id, score) VALUES (?, ?, ?)", rows, commit=commit
         )
@@ -363,13 +390,16 @@ class Database:
     def tags_for_files(self, ids: list[int]) -> dict[int, list[dict]]:
         if not ids:
             return {}
-        marks = ",".join("?" for _ in ids)
-        rows = self.query(
-            f"SELECT ft.file_id, t.name, ft.score FROM file_tags ft "
-            f"JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id IN ({marks}) "
-            f"ORDER BY ft.score DESC",
-            tuple(ids),
-        )
+        rows = []
+        for start in range(0, len(ids), 500):  # SQLite caps bound variables (~999)
+            chunk = ids[start:start + 500]
+            marks = ",".join("?" for _ in chunk)
+            rows.extend(self.query(
+                f"SELECT ft.file_id, t.name, ft.score FROM file_tags ft "
+                f"JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id IN ({marks}) "
+                f"ORDER BY ft.score DESC",
+                tuple(chunk),
+            ))
         out: dict[int, list[dict]] = {}
         for r in rows:
             out.setdefault(r["file_id"], []).append({"name": r["name"], "score": r["score"]})
@@ -379,14 +409,18 @@ class Database:
 
     def duplicate_hash_groups(self) -> list[dict]:
         rows = self.query(
-            "SELECT hash, COUNT(*) AS c FROM files GROUP BY hash HAVING c > 1 ORDER BY c DESC"
+            "SELECT hash, COUNT(*) AS c FROM files GROUP BY hash HAVING c > 1 "
+            "ORDER BY c DESC, hash LIMIT 200"
         )
         groups = []
         for r in rows:
+            # cap members per group: one viral hash (e.g. a blank screenshot)
+            # must not push megabytes of rows into the duplicates payload
             files = self.query(
-                f"SELECT {FILE_COLUMNS_LITE} FROM files WHERE hash = ? ORDER BY path", (r["hash"],)
+                f"SELECT {FILE_COLUMNS_LITE} FROM files WHERE hash = ? ORDER BY path LIMIT 100", (r["hash"],)
             )
-            groups.append({"kind": "exact", "hash": r["hash"], "count": r["c"], "files": [dict(f) for f in files]})
+            groups.append({"kind": "exact", "hash": r["hash"], "count": r["c"],
+                           "files": [dict(f) for f in files]})
         return groups
 
     def timeline_buckets(self) -> list[dict]:
@@ -423,6 +457,33 @@ class Database:
             (type_, json.dumps(payload), now, now),
         )
         return int(cur.lastrowid)
+
+    def enqueue_job_dedup(self, type_: str, payload: dict) -> tuple[int, bool]:
+        """Insert a pending job unless an identical pending/running one exists.
+
+        Single locked statement, so an API call and a watcher burst racing for
+        the same folder cannot stack duplicate jobs (check-then-insert could).
+        Returns (job_id, created)."""
+        now = utcnow()
+        payload_json = json.dumps(payload, sort_keys=True)
+        with self.lock:
+            cur = self.conn.execute(
+                "INSERT INTO jobs(type, payload, status, phase, created_at, updated_at) "
+                "SELECT ?, ?, 'pending', 'queued', ?, ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM jobs WHERE type = ? "
+                "AND status IN ('pending', 'running') AND payload = ?)",
+                (type_, payload_json, now, now, type_, payload_json),
+            )
+            if cur.rowcount:
+                self.conn.commit()
+                return int(cur.lastrowid), True
+            row = self.conn.execute(
+                "SELECT id FROM jobs WHERE type = ? AND status IN ('pending', 'running') AND payload = ? "
+                "ORDER BY id LIMIT 1",
+                (type_, payload_json),
+            ).fetchone()
+            self.conn.commit()
+            return int(row["id"]), False
 
     def has_pending_job(self, type_: str, payload_key: str, payload_value: str) -> bool:
         rows = self.query(

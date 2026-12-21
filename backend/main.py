@@ -26,6 +26,7 @@ from typing import List, Optional
 import asyncio
 import io
 import subprocess
+import time
 
 from PIL import Image
 
@@ -208,6 +209,7 @@ async def startup_event():
                 queue.enqueue("index_folder", {"folder_path": folder})
 
     watcher = FolderWatcher(indexer, queue=queue)
+    queue.on_finished = watcher.flush_dirty
     watcher.start()
 
     print(f"[+] Model '{model.model_name}' loaded")
@@ -246,9 +248,9 @@ async def index_folder(request: IndexRequest):
     payload = {"folder_path": str(folder)}
     if request.ocr is not None:
         payload["ocr"] = request.ocr
-    if queue.db.has_pending_job("index_folder", "folder_path", str(folder)):
-        return {"status": "already_queued", "job_id": None}
-    job_id = queue.enqueue("index_folder", payload)
+    job_id, created = queue.enqueue("index_folder", payload)
+    if not created:
+        return {"status": "already_queued", "job_id": job_id}
     if watcher and settings_mod.load_all(db).get("auto_watch", True):
         watcher.add_watch(str(folder))
     return {"status": "accepted", "job_id": job_id}
@@ -263,7 +265,7 @@ async def stop_indexing():
 
 @app.post("/api/remove-folder", dependencies=[Depends(require_token)])
 async def remove_folder_api(request: IndexRequest):
-    job_id = queue.enqueue("remove_folder", {"folder_path": request.folder_path})
+    job_id, _created = queue.enqueue("remove_folder", {"folder_path": request.folder_path})
     if watcher:
         watcher.remove_watch(request.folder_path)
     return {"status": "accepted", "job_id": job_id}
@@ -284,9 +286,15 @@ async def search_images(request: SearchRequest):
 @app.get("/image", dependencies=[Depends(require_token)])
 async def get_image(path: str):
     image_path = Path(_norm_path(path))
-    if not image_path.exists():
+    # only indexed files are served: the token must not become a read-any-file
+    # primitive; serve the canonical DB path so NOCASE lookups still resolve
+    row = db.get_file_by_path(str(image_path))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Not an indexed file")
+    canonical = Path(row["path"])
+    if not canonical.exists():
         raise HTTPException(status_code=404, detail="Image not found")
-    return FileResponse(image_path)
+    return FileResponse(canonical)
 
 
 @app.get("/api/thumb", dependencies=[Depends(require_token)])
@@ -352,7 +360,7 @@ async def switch_model(request: ModelPatch):
         merged = settings_mod.save(db, patch)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    job_id = queue.enqueue("switch_model", {"model": merged["model"], "device": merged["device"]})
+    job_id, _created = queue.enqueue("switch_model", {"model": merged["model"], "device": merged["device"]})
     return {"status": "accepted", "job_id": job_id, "settings": merged}
 
 
@@ -414,6 +422,8 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = 100,
             raise HTTPException(status_code=413, detail="Image too large (max 25 MB)")
         image = Image.open(io.BytesIO(content)).convert("RGB")
         return await asyncio.to_thread(indexer.search_by_image, image, top_k, folder_paths)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -471,13 +481,13 @@ async def render_page(path: str, page: int = 1, width: int = 1200):
     if not cache.exists():
         try:
             import pypdfium2 as pdfium
-            doc = pdfium.PdfDocument(_norm_path(path))
+            doc = pdfium.PdfDocument(row["path"])
             try:
                 p = doc[page - 1]
                 w, _h = p.get_size()
                 zoom = width / max(w, 1)
                 img = p.render(scale=zoom).to_pil().convert("RGB")
-                tmp = cache.with_name(f".{cache.name}.tmp")
+                tmp = cache.with_name(f".{cache.name}.{os.getpid()}-{time.time_ns()}.tmp")
                 img.save(tmp, format="JPEG", quality=85)
                 tmp.replace(cache)
             finally:
@@ -587,7 +597,7 @@ async def reset_index():
 @app.post("/api/compact", dependencies=[Depends(require_token)])
 async def compact_index():
     """Rebuild the vector index without tombstoned entries (frees memory/disk)."""
-    job_id = queue.enqueue("compact", {})
+    job_id, _created = queue.enqueue("compact", {})
     return {"status": "accepted", "job_id": job_id}
 
 
@@ -598,11 +608,15 @@ async def trash_files(request: TrashRequest):
     rows = []
     for p in request.paths:
         path = Path(_norm_path(p))
+        # only indexed files can be trashed: the token must not become a
+        # delete-any-file primitive, so the DB row is checked BEFORE recycling
+        row = db.get_file_by_path(str(path))
+        if row is None:
+            failed.append({"path": str(path), "error": "Not an indexed file"})
+            continue
         try:
             _recycle_or_delete(path)
-            row = db.get_file_by_path(str(path))
-            if row is not None:
-                rows.append(row)
+            rows.append(row)
             removed.append(str(path))
         except Exception as e:
             failed.append({"path": str(path), "error": str(e)})

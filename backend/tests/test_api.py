@@ -120,7 +120,7 @@ def test_job_pause_resume_cancel_endpoints(client):
             time.sleep(0.02)
 
     main.queue.register("slow", handler)
-    job_id = main.queue.enqueue("slow", {})
+    job_id, _ = main.queue.enqueue("slow", {})
     assert entered.wait(timeout=5)
 
     r = c.post(f"/api/jobs/{job_id}/pause", headers=h)
@@ -339,3 +339,35 @@ def test_hardware_and_model_switch(client, tmp_path):
     assert main.model.model_name == target
     assert main.db.count_files() == before  # re-indexed after the wipe
     assert main.db.list_folders() == [str(folder.resolve())]
+
+def test_paths_outside_index_are_rejected(client, tmp_path):
+    """Security: /image and /api/trash must only touch indexed files."""
+    from conftest import make_image
+    c, main = client
+    h = auth_headers(c)
+
+    folder = tmp_path / "photos"
+    make_image(folder / "red.jpg", color=(220, 30, 30))
+    c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    for _ in range(300):
+        p = c.get("/progress", headers=h).json()
+        if not p["is_running"] and p["phase"] in ("done", "idle"):
+            break
+        time.sleep(0.05)
+
+    outside = tmp_path / "secret.txt"
+    outside.write_text("not indexed")
+
+    # /image refuses non-indexed paths
+    assert c.get("/image", params={"path": str(outside)}, headers=h).status_code == 404
+    # a case-flipped path to an indexed file still resolves (NOCASE lookup)
+    row = main.db.query_one("SELECT path FROM files LIMIT 1")
+    flipped = str(row["path"]).swapcase()
+    assert c.get("/image", params={"path": flipped}, headers=h).status_code == 200
+
+    # /api/trash refuses non-indexed paths and leaves the file untouched
+    r = c.post("/api/trash", json={"paths": [str(outside)]}, headers=h)
+    assert r.status_code == 200
+    assert r.json()["trashed"] == []
+    assert len(r.json()["failed"]) == 1
+    assert outside.exists()

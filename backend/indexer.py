@@ -21,7 +21,7 @@ import faiss
 import numpy as np
 from PIL import Image
 
-from db import Database, utcnow, path_prefix_pattern
+from db import Database, utcnow, path_prefix_pattern, FILE_COLUMNS_LITE
 from metadata_service import MetadataService
 from models import EmbeddingModel
 from tags import TagClassifier
@@ -60,6 +60,9 @@ class ImageIndexer:
         # RLock: compound operations (remove_vector_ids -> compact, reset) re-enter;
         # every FAISS index access and every DB+index mutation pair happens under it
         self.lock = threading.RLock()
+        # the ONNX session is not thread-safe for concurrent encode calls, and
+        # the worker thread encodes while API threads encode search queries
+        self._model_lock = threading.Lock()
 
         self.index_dir = Path(index_dir)
         self.index_dir.mkdir(exist_ok=True)
@@ -141,7 +144,10 @@ class ImageIndexer:
                 [(i,) for i in ids],
             )
             if len(self.tombstones) > max(1000, self.index.ntotal // 5):
-                self.compact()
+                if self.queue is not None:
+                    self.queue.enqueue("compact", {})
+                else:
+                    self.compact()
 
     def compact(self) -> None:
         """Rebuild the FAISS index without tombstoned vectors."""
@@ -227,7 +233,11 @@ class ImageIndexer:
     def _save_index(self):
         with self.lock:
             if self.index is not None:
-                faiss.write_index(self.index, str(self.index_path))
+                # write-then-rename: a crash mid-write leaves the old index
+                # intact instead of corrupting it (which used to wipe metadata)
+                tmp = self.index_path.parent / (self.index_path.name + ".tmp")
+                faiss.write_index(self.index, str(tmp))
+                os.replace(tmp, self.index_path)
 
     # ------------------------------------------------------------- indexing
 
@@ -253,8 +263,14 @@ class ImageIndexer:
 
         # 1. Scan disk
         current_disk: dict[str, float] = {}
-        for p in folder_path.rglob("*"):
-            if p.is_file() and p.suffix.lower() in self.SUPPORTED_FORMATS:
+        # os.walk with followlinks=False: pathlib.rglob recurses into symlinked
+        # dirs on <3.13, so a cyclic symlink could hang the scan phase
+        for dirpath, dirnames, filenames in os.walk(folder_path, followlinks=False):
+            dirnames[:] = [d for d in dirnames if not (Path(dirpath, d)).is_symlink()]
+            for fn in filenames:
+                p = Path(dirpath, fn)
+                if p.suffix.lower() not in self.SUPPORTED_FORMATS or p.is_symlink():
+                    continue
                 try:
                     current_disk[str(p.resolve())] = os.path.getmtime(p)
                 except OSError:
@@ -262,8 +278,7 @@ class ImageIndexer:
 
         # 2. Existing rows owned by this folder
         owned_rows = self.db.query(
-            "SELECT * FROM files WHERE folder = ? OR path LIKE ? ESCAPE '\\'",
-            (folder_str, path_prefix_pattern(folder_str)),
+            "SELECT * FROM files WHERE folder = ?", (folder_str,)
         )
         owned_by_path = {r["path"]: r for r in owned_rows}
 
@@ -274,6 +289,7 @@ class ImageIndexer:
         keep_ids: list[int] = []          # rows that stay untouched
         clone_specs: list[tuple[str, int, str, float]] = []  # (new_path, src_row_id, hash, mtime)
         to_process: list[tuple[str, str, float]] = []        # (path, hash, mtime)
+        mtime_refreshes: list[tuple[int, float]] = []        # batched into one commit below
         processed = 0
         self._progress(job_id, phase="hashing", total=len(current_disk), processed=0)
 
@@ -295,11 +311,17 @@ class ImageIndexer:
             elif src is not None and src["path"] == path_str:
                 # same content at same path but mtime moved: just refresh mtime
                 keep_ids.append(src["id"])
-                self.db.update_file(src["id"], {"mtime": mtime})
+                mtime_refreshes.append((src["id"], mtime))
             else:
                 if row is not None:
                     deleted_ids.append(row["id"])  # content changed in place: drop the old row
                 to_process.append((path_str, img_hash, mtime))
+
+        if mtime_refreshes:
+            self.db.executemany(
+                "UPDATE files SET mtime = ? WHERE id = ?",
+                [(m, i) for i, m in mtime_refreshes],
+            )
 
         self._progress(job_id, phase="embedding", total=len(to_process), processed=0)
         print(f"[index] {len(current_disk)} on disk, {len(keep_ids)} kept, "
@@ -414,16 +436,17 @@ class ImageIndexer:
             # embed images as images, text-only documents as text; keep row order
             embeddings = np.zeros((len(rows), self.model.embedding_dim), dtype=np.float32)
             img_idx = [i for i in range(len(rows)) if i < len(images) and images[i] is not None]
-            if img_idx:
-                vecs = np.asarray(self.model.encode_images([images[i] for i in img_idx]), dtype=np.float32)
-                for i, v in zip(img_idx, vecs):
-                    embeddings[i] = v
-            txt_idx = [i for i in range(len(rows))
-                       if i < len(embed_texts) and embed_texts[i] and (i >= len(images) or images[i] is None)]
-            if txt_idx:
-                vecs = np.asarray([self.model.encode_text(embed_texts[i]) for i in txt_idx], dtype=np.float32)
-                for i, v in zip(txt_idx, vecs):
-                    embeddings[i] = v
+            with self._model_lock:
+                if img_idx:
+                    vecs = np.asarray(self.model.encode_images([images[i] for i in img_idx]), dtype=np.float32)
+                    for i, v in zip(img_idx, vecs):
+                        embeddings[i] = v
+                txt_idx = [i for i in range(len(rows))
+                           if i < len(embed_texts) and embed_texts[i] and (i >= len(images) or images[i] is None)]
+                if txt_idx:
+                    vecs = np.asarray([self.model.encode_text(embed_texts[i]) for i in txt_idx], dtype=np.float32)
+                    for i, v in zip(txt_idx, vecs):
+                        embeddings[i] = v
             faiss.normalize_L2(embeddings)
 
             # zero-norm rows (empty text docs) would become NaN in the index and
@@ -477,17 +500,21 @@ class ImageIndexer:
         #    The FTS trigger on files.ocr_text keeps text search in sync.
         if ocr_enabled and ocr_backfill:
             self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=0)
-            with self.db.transaction():
-                for k, (fid, path_str) in enumerate(ocr_backfill):
-                    self._check_cancel(queue, job_id)
-                    try:
-                        text = self._extract_text(Path(path_str))
-                        if text:
-                            self.db.update_file(fid, {"ocr_text": text[: self.MAX_DOC_TEXT_CHARS]}, commit=False)
-                    except Exception as e:
-                        print(f"[!] OCR backfill failed for {path_str}: {e}")
-                    if k % 25 == 0 or k == len(ocr_backfill) - 1:
-                        self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=k + 1)
+            # short transactions (25 files each) instead of one spanning the whole
+            # phase: the DB lock is only held per chunk, so API reads stay responsive
+            # during a large OCR run
+            for start in range(0, len(ocr_backfill), 25):
+                chunk = ocr_backfill[start:start + 25]
+                with self.db.transaction():
+                    for k, (fid, path_str) in enumerate(chunk, start):
+                        self._check_cancel(queue, job_id)
+                        try:
+                            text = self._extract_text(Path(path_str))
+                            if text:
+                                self.db.update_file(fid, {"ocr_text": text[: self.MAX_DOC_TEXT_CHARS]}, commit=False)
+                        except Exception as e:
+                            print(f"[!] OCR backfill failed for {path_str}: {e}")
+                self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=start + len(chunk))
 
         self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
         print(f"[index] Done. Total: {self.db.count_files()} files")
@@ -538,8 +565,7 @@ class ImageIndexer:
         folder_str = str(folder_path)
         with self.lock:
             rows = self.db.query(
-                "SELECT id, hash FROM files WHERE folder = ? OR path LIKE ? ESCAPE '\\'",
-                (folder_str, path_prefix_pattern(folder_str)),
+                "SELECT id, hash FROM files WHERE folder = ?", (folder_str,)
             )
             ids = [r["id"] for r in rows]
             num = len(ids)
@@ -570,7 +596,7 @@ class ImageIndexer:
     # readable while cutting OCR time several-fold.
     OCR_MAX_EDGE = 1600
     OCR_MAX_CHARS = 20000
-    EMBED_MAX_EDGE = 1024
+    EMBED_MAX_EDGE = 512  # models resize to <=336px internally; 1024 held ~600 MB per 200-file batch
 
     def _extract_text(self, image_path: Path) -> str:
         try:
@@ -822,7 +848,12 @@ class ImageIndexer:
             fts_map = self.db.fts_search(query_text, limit=min(2000, max(top_k * 10, 500)))
             candidate_ids |= set(fts_map)
 
-        rows = self.db.files_by_ids(list(candidate_ids))
+        # lite columns + substr(ocr_text, 1, 4000): _text_tier_score only reads the
+        # 4 KB head, loading full 200 KB OCR texts for every candidate blew up memory
+        rows = self.db.files_by_ids(
+            list(candidate_ids),
+            columns=FILE_COLUMNS_LITE + ", substr(ocr_text, 1, 4000) AS ocr_text",
+        )
         query_lower = query_text.lower()
         results = []
         for fid, row in rows.items():
@@ -850,23 +881,25 @@ class ImageIndexer:
             raise ValueError("No index loaded")
         # re-typing the same query (debounce, filter tweaks) would re-encode for
         # nothing; keep a small LRU of query embeddings
-        cache = self._query_cache
-        key = (query, use_hybrid)
-        if key in cache:
-            cache.move_to_end(key)
-            emb = cache[key]
-        else:
-            emb = self.model.encode_text(query)
-            cache[key] = emb
-            if len(cache) > 64:
-                cache.popitem(last=False)
+        with self._model_lock:
+            cache = self._query_cache
+            key = (query, use_hybrid)
+            if key in cache:
+                cache.move_to_end(key)
+                emb = cache[key]
+            else:
+                emb = self.model.encode_text(query)
+                cache[key] = emb
+                if len(cache) > 64:
+                    cache.popitem(last=False)
         return self._search_ids(emb, top_k, folder_filters, use_hybrid, query)
 
     def search_by_image(self, image: Image.Image, top_k: int = 20,
                         folder_filters: Optional[List[str]] = None) -> List[dict]:
         if not self.is_indexed():
             raise ValueError("No index loaded")
-        emb = self.model.encode_images([image])
+        with self._model_lock:
+            emb = self.model.encode_images([image])
         return self._search_ids(emb[0], top_k, folder_filters, False, "")
 
     def search_similar(self, image_path: str, top_k: int = 20,
@@ -932,22 +965,30 @@ class ImageIndexer:
         for i in ids:
             groups.setdefault(find(i), []).append(i)
 
+        # one chunked hash lookup for all members instead of a full-row
+        # (200 KB ocr_text each) query per member
+        all_members = [m for g in groups.values() if len(g) > 1 for m in g]
+        hash_by_id = {}
+        for start in range(0, len(all_members), 500):  # SQLite caps bound variables (~999)
+            chunk = all_members[start:start + 500]
+            for r in self.db.query(
+                "SELECT id, hash FROM files WHERE id IN (%s)" % ",".join("?" for _ in chunk),
+                tuple(chunk),
+            ):
+                hash_by_id[r["id"]] = r["hash"]
+
         near = []
         for members in groups.values():
             if len(members) > 1:
                 # skip groups that are already exact-duplicate groups
-                hashes = set()
-                for m in members:
-                    row = self.db.get_file(m)
-                    if row is not None:
-                        hashes.add(row["hash"])
-                if len(hashes) == 1:
+                if len({hash_by_id.get(m) for m in members}) == 1:
                     continue
-                rows = self.db.files_by_ids(members)
+                # lite columns: full ocr_text per member made this payload multi-MB
+                rows = self.db.files_by_ids(members, columns=FILE_COLUMNS_LITE)
                 near.append({
                     "kind": "near",
                     "count": len(members),
-                    "files": [dict(rows[m]) for m in members],
+                    "files": [dict(rows[m]) for m in members if m in rows],
                 })
         near.sort(key=lambda g: g["count"], reverse=True)
         result["near"] = near[:200]
