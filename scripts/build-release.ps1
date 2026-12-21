@@ -31,7 +31,7 @@ uv export --project (Join-Path $root "backend") --no-dev --no-hashes --format re
 uv pip install --python (Join-Path $pyHome "python.exe") -r $reqTxt
 
 if (Test-Path $backendCopy) { Remove-Item -Recurse -Force $backendCopy }
-robocopy (Join-Path $root "backend") $backendCopy /E /XD .venv __pycache__ .pytest_cache index_data build-pyinstaller /XF *.pyc *.log > $null
+robocopy (Join-Path $root "backend") $backendCopy /E /XD .venv __pycache__ .pytest_cache .pytest-tmp index_data build-pyinstaller tests /XF *.pyc *.log nul > $null
 if ($LASTEXITCODE -ge 8) { throw "robocopy of backend failed with code $LASTEXITCODE" }
 
 Write-Host "== 3/4 frontend build =="

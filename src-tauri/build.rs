@@ -37,6 +37,7 @@ fn windows_copy_python_dlls() {
         "python3.dll",
         "vcruntime140.dll",
         "vcruntime140_1.dll",
+        "vcruntime140_threads.dll",
         "zlib1.dll",
     ] {
         let src = base_dir.join(dll);

@@ -20,3 +20,6 @@ pyo3 = { version = "0.30", features = ["auto-initialize"] }
 
 [profile.release]
 opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

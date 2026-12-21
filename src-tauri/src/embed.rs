@@ -248,8 +248,10 @@ fn with_state<R>(state: &Arc<Mutex<BackendState>>, f: impl FnOnce(&mut BackendSt
 
 // ---------------------------------------------------------------- helpers
 
+/// Security-sensitive random strings (bearer token, boot id): OsRng
+/// (CSPRNG) — never thread_rng, which is a ChaCha PRNG not meant for tokens.
 pub fn random_string(len: usize) -> String {
-    rand::thread_rng()
+    rand::rngs::OsRng
         .sample_iter(&rand::distributions::Alphanumeric)
         .take(len)
         .map(char::from)
@@ -332,12 +334,8 @@ fn set_backend_env(data_dir: &Path, port: u16, token: &str, boot_id: &str, paths
     std::env::set_var("SIGHTLINE_PORT", port.to_string());
     std::env::set_var("SIGHTLINE_TOKEN", token);
     std::env::set_var("SIGHTLINE_BOOT_ID", boot_id);
-    // Tauri WebView origins are already allowlisted in main.py; add the vite
-    // dev servers so `tauri dev` works against the in-process backend too.
-    // An explicit SIGHTLINE_ALLOWED_ORIGINS from the environment wins (tests).
-    if std::env::var("SIGHTLINE_ALLOWED_ORIGINS").is_err() {
-        std::env::set_var("SIGHTLINE_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174");
-    }
+    // embedded mode: the backend must not write the token to disk
+    std::env::set_var("SIGHTLINE_EMBED", "1");
     // PYTHONPATH gets the backend code; the venv site-packages is added via
     // site.addsitedir in the bootstrap (so .pth files there are processed)
     std::env::set_var("PYTHONPATH", &paths.backend_dir);
@@ -346,6 +344,14 @@ fn set_backend_env(data_dir: &Path, port: u16, token: &str, boot_id: &str, paths
         // dev: the DLLs are copied next to the exe, but the stdlib Lib/ is not;
         // point the interpreter at the real base install
         std::env::set_var("PYTHONHOME", env!("PYO3_BASE_DIR"));
+        // Tauri WebView origins are already allowlisted in main.py; add the
+        // vite dev servers so `tauri dev` works against the in-process backend
+        // too. Release builds must NOT allow these origins (any local web app
+        // on those ports would get CORS access). An explicit
+        // SIGHTLINE_ALLOWED_ORIGINS from the environment wins (tests).
+        if std::env::var("SIGHTLINE_ALLOWED_ORIGINS").is_err() {
+            std::env::set_var("SIGHTLINE_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:5174");
+        }
     }
     #[cfg(not(debug_assertions))]
     {
@@ -406,11 +412,19 @@ pub fn start_with_state(
             globals.set_item("PORT", 0)?;
             let code = CString::new(
                 r#"
-import sys, site, threading, traceback
+import os, sys, site, threading, traceback
 site.addsitedir(VENV_SITE)
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 sys.executable = VENV_PY
+# resolve extension-module DLLs explicitly instead of relying on CPython's
+# implicit <PYTHONHOME>/DLLs probing (the release bundle layout)
+for _d in (sys.prefix, os.path.join(sys.prefix, "DLLs")):
+    if os.path.isdir(_d):
+        try:
+            os.add_dll_directory(_d)
+        except (OSError, AttributeError):
+            pass
 import uvicorn
 import main as backend_main  # FastAPI app; __main__ guard prevents auto-start
 server = uvicorn.Server(uvicorn.Config(
