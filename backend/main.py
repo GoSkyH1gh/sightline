@@ -624,7 +624,11 @@ class SettingsPatch(BaseModel):
 
 @app.get("/api/settings", dependencies=[Depends(require_token)])
 async def get_settings():
-    return settings_mod.load_all(db)
+    # model/device options are static config; include them so the onboarding
+    # screen can render even if /api/hardware (dxdiag etc.) is slow or fails
+    return {**settings_mod.load_all(db),
+            "model_options": settings_mod.MODEL_OPTIONS,
+            "device_options": settings_mod.DEVICE_OPTIONS}
 
 
 @app.put("/api/settings", dependencies=[Depends(require_token)])

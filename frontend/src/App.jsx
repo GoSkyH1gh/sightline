@@ -95,6 +95,12 @@ export default function App() {
   const [storage, setStorage] = useState(null)
   const [storageError, setStorageError] = useState(null)
   const [hardware, setHardware] = useState(null)
+  const [hwTick, setHwTick] = useState(0)
+  // fallback for the onboarding screen when /api/hardware failed: the static
+  // model/device options come with /api/settings, so setup still works
+  const onboardHw = hardware ?? (settings?.model_options
+    ? { model_options: settings.model_options, device_options: settings.device_options }
+    : null)
   const hardwareRef = useRef(null)
   const [themePref, setThemePrefState] = useState(getThemePref())
   const [useHybrid, setUseHybrid] = useState(true)
@@ -216,13 +222,16 @@ export default function App() {
         .then((s) => { if (!cancelled) setStorage(s) })
         .catch(() => {})
     }
-    if (!hardwareRef.current) {
+    if (!hardwareRef.current && hwTick < 3) {
       api.getHardware()
         .then((h) => { if (!cancelled) { hardwareRef.current = h; setHardware(h) } })
-        .catch(() => {})
+        // a failed/aborted first attempt must not leave onboarding without
+        // hardware forever: retry a couple of times (detect() is cached
+        // server-side after boot, so retries are cheap)
+        .catch(() => { if (!cancelled) setHwTick((t) => t + 1) })
     }
     return () => { cancelled = true }
-  }, [ready, view, settingsRetry])
+  }, [ready, view, settingsRetry, hwTick])
 
   // poll status + jobs; refresh the month list when the index size changes.
   // Polling is fast (2.5 s) while a job is active and backs off to 15 s when
@@ -766,7 +775,7 @@ export default function App() {
       // still get the setup card, not the "index a folder" empty state
       return !settings || !settings.onboarded ? (
         <OnboardingFlow
-          hardware={hardware}
+          hardware={onboardHw}
           current={settings ? { model: settings.model, device: settings.device } : undefined}
           onChooseFolders={handleAddClick}
           onFinish={handleFinishOnboarding}
@@ -843,7 +852,7 @@ export default function App() {
       {library.files.length === 0 && !library.loading && !library.error && !libFolder && !libMonth && !libKind && (
         !settings || !settings.onboarded ? (
           <OnboardingFlow
-            hardware={hardware}
+            hardware={onboardHw}
             current={settings ? { model: settings.model, device: settings.device } : undefined}
             onChooseFolders={handleAddClick}
             onFinish={handleFinishOnboarding}
@@ -1052,7 +1061,7 @@ export default function App() {
             settings={settings}
             settingsError={settingsError}
             onRetrySettings={() => setSettingsRetry((x) => x + 1)}
-            hardware={hardware}
+            hardware={onboardHw}
             onSave={handleSaveSettings}
             onSwitchModel={handleSwitchModel}
             storage={storage}

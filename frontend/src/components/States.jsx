@@ -44,11 +44,16 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
   const [model, setModel] = useState(recommended?.model ?? current?.model)
   const [device, setDevice] = useState(recommended?.device ?? current?.device ?? 'auto')
   const [busy, setBusy] = useState(false)
-
   const options = hardware?.model_options ?? []
+  // if neither the recommendation nor the saved settings named a model, fall
+  // back to the first option so the primary action is never disabled
+  const selectedModel = model ?? options[0]?.id
+
   const gpuName = hardware?.gpu?.name
-  const hwLine = hardware
-    ? `Detected: ${hardware.cpu_cores ?? '?'} CPU cores, ${hardware.ram_gb != null ? Math.round(hardware.ram_gb) : '?'} GB RAM${gpuName ? `, ${gpuName}${hardware.gpu?.vram_gb ? ` with ${Math.round(hardware.gpu.vram_gb)} GB VRAM` : ''}` : ', no GPU detected'}`
+  // cpu_cores is only present when the real detect() succeeded; a fallback
+  // object (options from settings) has none
+  const hwLine = hardware?.cpu_cores
+    ? `Detected: ${hardware.cpu_cores} CPU cores, ${hardware.ram_gb != null ? Math.round(hardware.ram_gb) : '?'} GB RAM${gpuName ? `, ${gpuName}${hardware.gpu?.vram_gb ? ` with ${Math.round(hardware.gpu.vram_gb)} GB VRAM` : ''}` : ', no GPU detected'}`
     : null
 
   const finish = async (choice) => {
@@ -76,12 +81,12 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
           {options.map((o) => {
             const isRec = recommended?.model === o.id
             return (
-              <label key={o.id} className={`model-option ${model === o.id ? 'selected' : ''}`}>
+              <label key={o.id} className={`model-option ${selectedModel === o.id ? 'selected' : ''}`}>
                 <input
                   type="radio"
                   name="onboard-model"
                   value={o.id}
-                  checked={model === o.id}
+                  checked={selectedModel === o.id}
                   onChange={() => setModel(o.id)}
                 />
                 <span className="model-option-main">
@@ -99,7 +104,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
         {recommended?.reason && (
           <p className="onboard-reason"><Cpu size={13} aria-hidden="true" /> {recommended.reason}</p>
         )}
-        {!hardware && (
+        {!hwLine && (
           <p className="onboard-reason">Couldn't read this machine's hardware details right now; the default model will be used. You can change it in Settings later.</p>
         )}
 
@@ -117,8 +122,8 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy || !model}
-            onClick={async () => { const ok = await finish({ model, device }); if (ok) onChooseFolders() }}
+            disabled={busy || !selectedModel}
+            onClick={async () => { const ok = await finish({ model: selectedModel, device }); if (ok) onChooseFolders() }}
           >
             {busy ? <Loader2 size={14} className="spin" /> : <FolderOpen size={15} />}
             Choose folders to index
