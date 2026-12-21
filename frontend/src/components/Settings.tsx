@@ -334,13 +334,13 @@ export default function Settings({
                   return (
                     <div
                       key={m.id}
-                      className={`model-card${state === 'active' ? ' active' : ''}${pending.model === m.id && modelDirty ? ' pending' : ''}`}
+                      className={`model-card${state === 'active' ? ' active' : ''}${pending.model === m.id && modelDirty ? ' pending' : ''}`} data-model-id={m.id}
                     >
                       <div className="model-card-head">
                         <span className="model-card-label">
                           {m.label} <span className="model-card-size mono">{m.size_hint}</span>
                           {hardware?.recommended?.model === m.id && (
-                            <span className="recommended-chip">recommended</span>
+                            <span className="recommended-chip">Recommended</span>
                           )}
                         </span>
                         {state === 'active' && <span className="model-chip active">Active</span>}
@@ -349,8 +349,7 @@ export default function Settings({
                         {state === 'ready' && <span className="model-chip">On disk, {fmtBytes(m.bytes)}</span>}
                         {state === 'not-downloaded' && <span className="model-chip">Not downloaded</span>}
                       </div>
-                      <div className="model-card-id mono">{m.id}</div>
-                      {activeJob && (
+                                            {activeJob && (
                         <div className="model-card-progress">
                           <div
                             className={`progress-bar${pct === null ? ' indeterminate' : ''}`}
@@ -394,7 +393,7 @@ export default function Settings({
                         )}
                         {state === 'failed' && failedJob && (
                           <button type="button" className="btn btn-sm" onClick={() => onRetryJob(failedJob.id)}>
-                            Retry
+                            Retry download
                           </button>
                         )}
                         {state === 'ready' && (
@@ -426,8 +425,8 @@ export default function Settings({
                   value={pending.device}
                   options={[
                     { value: 'auto', label: 'Automatic' },
-                    { value: 'directml', label: 'GPU (DirectML)' },
-                    { value: 'cpu', label: 'CPU only' },
+                    { value: 'directml', label: 'GPU' },
+                    { value: 'cpu', label: 'CPU' },
                   ]}
                   onChange={(v) => setPendingModel({ ...pending, device: v as DeviceId })}
                 />
@@ -570,15 +569,15 @@ export default function Settings({
                 <div className="setting-path">
                   <code>{storage?.data_dir ?? '…'}</code>
                   <button type="button" className="btn btn-sm" onClick={onOpenDataDir} disabled={!storage}>
-                    <FolderOpen size={13} /> Open
+                    <FolderOpen size={13} /> Open data folder
                   </button>
                 </div>
               </Row>
               {storage && (
                 <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}, ${storage.vector_count.toLocaleString()} vectors${storage.num_tombstones ? ` (${storage.num_tombstones.toLocaleString()} pending removal)` : ''}`}>
                   <span className="setting-stat">
-                    {fmtBytes(storage.db_bytes)} database, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails, {fmtBytes(storage.models_bytes ?? 0)} models,{' '}
-                    <strong>{fmtBytes(storage.total_bytes)} total</strong>
+                    <strong>{fmtBytes(storage.total_bytes)} total</strong> on this device
+                    ({fmtBytes(storage.db_bytes)} database, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails, {fmtBytes(storage.models_bytes ?? 0)} models){' '}
                     <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
                       <RotateCcw size={13} />
                     </button>
@@ -613,7 +612,7 @@ export default function Settings({
                 </button>
               </Row>
               <Row
-                label="Reset everything"
+                label="Danger zone"
                 hint="Wipes the index, thumbnails, job history, registered folders and all settings, and brings back the first-run setup on next launch. Your original files are never touched."
                 danger
               >
@@ -643,8 +642,8 @@ export default function Settings({
                 <Row label="Embedding model" hint="Model used for visual search and similarity.">
                   <span className="setting-stat mono">{status?.model_name ?? '…'}</span>
                 </Row>
-                <Row label="Local server" hint="Runs locally on this machine only.">
-                  <span className="setting-stat mono">Python {status?.python_version ?? '\u2026'}</span>
+                <Row label="Privacy" hint="Files and the search index stay on this device. Nothing is uploaded.">
+                  <span className="setting-stat">On this device</span>
                 </Row>
               </SectionCard>
 

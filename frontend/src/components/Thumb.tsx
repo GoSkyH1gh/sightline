@@ -114,8 +114,8 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
             <button
               type="button"
               className="icon-btn"
-              aria-label="Show in folder"
-              title="Show in folder"
+              aria-label="Open in folder"
+              title="Open in folder"
               onClick={() => onReveal(item)}
             >
               <FolderOpen size={14} />

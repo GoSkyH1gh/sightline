@@ -155,7 +155,7 @@ test('titlebar status uses the vision wording: "Indexing 5 of 23" and "Paused"',
   const status = page.locator('.index-status')
   await expect(status).toHaveText('Indexing 5 of 23')
   await status.click()
-  await page.getByRole('dialog', { name: 'Indexing status' }).getByRole('button', { name: 'Pause', exact: true }).click()
+  await page.getByRole('dialog', { name: 'Indexing status' }).getByRole('button', { name: 'Pause indexing', exact: true }).click()
   await expect(status).toHaveText('Paused')
 })
 

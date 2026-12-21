@@ -21,6 +21,21 @@ interface IndexStatusProps {
  * "Paused"), amber while active. Clicking opens a small popover with the
  * active jobs and Pause/Resume/Stop controls. Replaces the Activity page.
  */
+const PHASE_LABELS: Record<string, string> = {
+  starting: 'Starting',
+  queued: 'Queued',
+  scanning: 'Finding files',
+  hashing: 'Checking files',
+  embedding: 'Understanding images',
+  processing: 'Processing files',
+  saving: 'Saving the index',
+  paused: 'Paused',
+  done: 'Done',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+}
+const phaseLabel = (phase: string): string => PHASE_LABELS[phase] ?? phase
+
 function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAll, onRetry }: IndexStatusProps) {
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -74,7 +89,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                     <li key={j.id} className="index-pop-job">
                       <div className="index-pop-job-head">
                         <span className="index-pop-folder" title={folder}>{folderName || 'Job'}</span>
-                        <span className="index-pop-phase">{paused ? 'Paused' : j.phase}{j.total > 0 ? ` — ${j.processed}/${j.total}` : ''}</span>
+                        <span className="index-pop-phase">{paused ? 'Paused' : phaseLabel(j.phase)}{j.total > 0 ? ` — ${j.processed} of ${j.total}` : ''}</span>
                       </div>
                       <div
                         className={`progress-bar${pct === null ? ' indeterminate' : ''}`}
@@ -88,13 +103,13 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                       </div>
                       <div className="index-pop-actions">
                         {!paused && j.status === 'running' && (
-                          <button type="button" className="btn btn-sm" onClick={() => onPause(j.id)}><Pause size={12} /> Pause</button>
+                          <button type="button" className="btn btn-sm" onClick={() => onPause(j.id)}><Pause size={12} /> Pause indexing</button>
                         )}
                         {paused && (
-                          <button type="button" className="btn btn-sm" onClick={() => onResume(j.id)}><Play size={12} /> Resume</button>
+                          <button type="button" className="btn btn-sm" onClick={() => onResume(j.id)}><Play size={12} /> Resume indexing</button>
                         )}
                         <button type="button" className="btn btn-danger btn-sm" onClick={() => onCancel(j.id)}>
-                          <Square size={12} /> Stop
+                          <Square size={12} /> Stop indexing
                         </button>
                       </div>
                     </li>
@@ -110,7 +125,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                   <p className="index-pop-error">{j.error || 'The job failed.'}</p>
                   <div className="index-pop-actions">
                     <button type="button" className="btn btn-sm" onClick={() => onRetry(j.id)}>
-                      <RotateCcw size={12} /> Retry
+                      <RotateCcw size={12} /> Retry job
                     </button>
                   </div>
                 </li>

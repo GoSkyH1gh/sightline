@@ -69,7 +69,7 @@
   },
   {
    "id": "backend",
-   "title": "Indexing backend (Python, bundled with the app)",
+   "title": "Indexing backend (bundled with the app)",
    "items": [
     {
      "name": "annotated-doc",
@@ -250,11 +250,6 @@
      "name": "onnx",
      "version": "1.20.1",
      "license": "Apache-2.0"
-    },
-    {
-     "name": "onnxruntime",
-     "version": "1.23.2",
-     "license": "MIT"
     },
     {
      "name": "onnxruntime-directml",
@@ -503,7 +498,7 @@
     }
    ],
    "summary": {
-    "MIT": 34,
+    "MIT": 33,
     "BSD-3-Clause": 25,
     "Apache-2.0": 19,
     "MPL-2.0": 2,
@@ -615,12 +610,12 @@
     },
     {
      "name": "base64",
-     "version": "0.23.1",
+     "version": "0.21.7",
      "license": "Apache-2.0"
     },
     {
      "name": "base64",
-     "version": "0.21.7",
+     "version": "0.23.1",
      "license": "Apache-2.0"
     },
     {
@@ -1115,6 +1110,11 @@
     },
     {
      "name": "getrandom",
+     "version": "0.2.17",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "getrandom",
      "version": "0.4.4",
      "license": "Apache-2.0"
     },
@@ -1295,12 +1295,12 @@
     },
     {
      "name": "indexmap",
-     "version": "2.15.0",
+     "version": "1.9.3",
      "license": "Apache-2.0"
     },
     {
      "name": "indexmap",
-     "version": "1.9.3",
+     "version": "2.15.0",
      "license": "Apache-2.0"
     },
     {
@@ -1714,6 +1714,11 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "portable-atomic",
+     "version": "1.15.0",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "potential_utf",
      "version": "0.1.6",
      "license": "Unicode-3.0"
@@ -1721,6 +1726,11 @@
     {
      "name": "powerfmt",
      "version": "0.2.1",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "ppv-lite86",
+     "version": "0.2.21",
      "license": "Apache-2.0"
     },
     {
@@ -1744,6 +1754,31 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "pyo3",
+     "version": "0.30.1",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "pyo3-build-config",
+     "version": "0.30.1",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "pyo3-ffi",
+     "version": "0.30.1",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "pyo3-macros",
+     "version": "0.30.1",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "pyo3-macros-backend",
+     "version": "0.30.1",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "quick-xml",
      "version": "0.42.0",
      "license": "MIT"
@@ -1755,13 +1790,28 @@
     },
     {
      "name": "r-efi",
-     "version": "5.3.0",
+     "version": "7.2.0",
      "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
     },
     {
      "name": "r-efi",
-     "version": "7.2.0",
+     "version": "5.3.0",
      "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
+    },
+    {
+     "name": "rand",
+     "version": "0.8.8",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "rand_chacha",
+     "version": "0.3.1",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "rand_core",
+     "version": "0.6.4",
+     "license": "Apache-2.0"
     },
     {
      "name": "raw-window-handle",
@@ -2020,12 +2070,12 @@
     },
     {
      "name": "system-deps",
-     "version": "7.0.8",
+     "version": "9.0.1",
      "license": "Apache-2.0"
     },
     {
      "name": "system-deps",
-     "version": "9.0.1",
+     "version": "7.0.8",
      "license": "Apache-2.0"
     },
     {
@@ -2089,6 +2139,11 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "tauri-plugin-window-state",
+     "version": "2.5.1",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "tauri-runtime",
      "version": "2.13.1",
      "license": "Apache-2.0"
@@ -2120,12 +2175,12 @@
     },
     {
      "name": "thiserror",
-     "version": "2.0.21",
+     "version": "1.0.69",
      "license": "Apache-2.0"
     },
     {
      "name": "thiserror",
-     "version": "1.0.69",
+     "version": "2.0.21",
      "license": "Apache-2.0"
     },
     {
@@ -2480,12 +2535,12 @@
     },
     {
      "name": "windows-sys",
-     "version": "0.61.2",
+     "version": "0.45.0",
      "license": "Apache-2.0"
     },
     {
      "name": "windows-sys",
-     "version": "0.45.0",
+     "version": "0.61.2",
      "license": "Apache-2.0"
     },
     {
@@ -2609,6 +2664,16 @@
      "license": "MIT"
     },
     {
+     "name": "zerocopy",
+     "version": "0.8.66",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "zerocopy-derive",
+     "version": "0.8.66",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "zerofrom",
      "version": "0.1.8",
      "license": "Unicode-3.0"
@@ -2660,7 +2725,7 @@
     }
    ],
    "summary": {
-    "Apache-2.0": 281,
+    "Apache-2.0": 295,
     "MIT": 108,
     "Unicode-3.0": 18,
     "Unlicense": 7,

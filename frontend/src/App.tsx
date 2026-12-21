@@ -588,7 +588,7 @@ export default function App() {
       const r = await api.setModel(patch)
       setSettings(r.settings)
       setModels((m) => (m ? { ...m, active: r.settings.model, models: m.models.map((x) => ({ ...x, active: x.id === r.settings.model })) } : m))
-      toast.success('Model switch queued; re-indexing all folders.')
+      toast.success('Model switch queued. Your folders will be re-indexed with the new model.')
     } catch (e) {
       toast.error(`Could not switch model: ${(e as Error).message}`)
       throw e
@@ -998,7 +998,7 @@ export default function App() {
         ? `Indexing ${runningJob.processed} of ${runningJob.total}`
         : 'Indexing'
   } else if (activeJobs.length > 0) {
-    statusText = `${activeJobs.length} queued`
+    statusText = `${activeJobs.length} job${activeJobs.length === 1 ? '' : 's'} queued`
   } else if (failedJobs.length > 0) {
     statusText = `${failedJobs.length} job${failedJobs.length === 1 ? '' : 's'} failed`
   }
@@ -1170,7 +1170,7 @@ export default function App() {
               <ImagePlus size={13} />
               By image
             </button>
-            <label className="switch" title="Also match text found inside images (OCR)">
+            <label className="switch" title="Also match text found inside images">
               <input
                 type="checkbox"
                 checked={useHybrid}
@@ -1196,7 +1196,7 @@ export default function App() {
       <main className="main" id="main" tabIndex={-1} onKeyDown={(e: ReactKeyboardEvent) => { if (e.key === 'Escape') { setCtxMenu(null) } }}>
         {backendDown && (
           <ErrorBanner
-            error={{ message: "The local server isn't responding right now. It runs inside this app, so restart Sightline to bring it back (in dev mode, restart the backend). Indexing and saving pause until then." }}
+            error={{ message: "Sightline isn't responding right now. It runs on this machine, so restart the app to bring it back. Indexing and saving pause until then." }}
             onRetry={async () => {
               try {
                 const s = await api.getStatus()

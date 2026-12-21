@@ -152,7 +152,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
           onClick={() => onSimilar?.(item)}>
           <ScanSearch size={15} />
         </button>
-        <button type="button" className="icon-btn" aria-label="Show in folder" title="Show in folder"
+        <button type="button" className="icon-btn" aria-label="Open in folder" title="Open in folder"
           onClick={() => onReveal?.(item)}>
           <FolderOpen size={15} />
         </button>

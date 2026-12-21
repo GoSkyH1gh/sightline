@@ -117,7 +117,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
       <div className="lightbox-top" onClick={(e) => e.stopPropagation()}>
         <span className="doc-ext">{ext}</span>
         <span className="path" title={item.image_path}>{item.image_path}</span>
-        <button type="button" className="icon-btn" aria-label="Show in folder" title="Show in folder"
+        <button type="button" className="icon-btn" aria-label="Open in folder" title="Open in folder"
           onClick={() => onReveal?.(item)}>
           <FolderOpen size={15} />
         </button>

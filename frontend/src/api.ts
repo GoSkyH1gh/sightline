@@ -361,13 +361,13 @@ export async function initApi(): Promise<void> {
       if (refused) {
         refusedSince = refusedSince ?? Date.now()
         if (Date.now() - refusedSince > 45_000) {
-          throw new ApiError(0, 'Cannot reach the local indexer at ' + API_URL + '. Start it with SIGHTLINE_DEV=1 (see README), then retry.')
+          throw new ApiError(0, 'Sightline could not start its search engine. Restart the app, then try again.')
         }
       } else {
         refusedSince = null
       }
       if (Date.now() > deadline) {
-        throw new ApiError(0, 'The indexer at ' + API_URL + ' did not finish starting in time. Restart the app to try again.')
+        throw new ApiError(0, 'Sightline is taking too long to start. Restart the app, then try again.')
       }
       await new Promise((r) => setTimeout(r, 1000))
     }
@@ -417,7 +417,7 @@ async function authedFetch(path: string, { method = 'GET', body, rawBody, signal
   // a TypeError from fetch means the local server is unreachable — say so in
   // human words instead of surfacing "Failed to fetch"
   const asNetworkError = (e: unknown): unknown => (e instanceof TypeError
-    ? new ApiError(0, "The local server isn't responding right now. It runs inside this app, so restart Sightline to bring it back.")
+    ? new ApiError(0, "Sightline isn't responding right now. Restart the app to bring it back.")
     : e)
   let res: Response
   try {

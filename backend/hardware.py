@@ -171,13 +171,13 @@ def recommend(hw: dict | None = None) -> dict:
     if hw.get("directml") and gpu:
         return {
             "model": MODEL_OPTIONS[1]["id"], "device": "directml",
-            "reason": f"GPU detected ({gpu['name']}). The balanced model runs on it via DirectML.",
+            "reason": f"GPU detected ({gpu['name']}). The balanced model runs well on it.",
         }
     if gpu:
         return {
             "model": MODEL_OPTIONS[1]["id"] if ram >= 16 else MODEL_OPTIONS[0]["id"],
             "device": "cpu",
-            "reason": (f"GPU detected ({gpu['name']}), but the DirectML runtime is not available, "
+            "reason": (f"GPU detected ({gpu['name']}), but GPU acceleration isn't available right now, "
                        "so indexing runs on the CPU. "
                        + (f"With {round(ram)} GB RAM the balanced model is fine." if ram >= 16 else "The fast model keeps it snappy.")),
         }

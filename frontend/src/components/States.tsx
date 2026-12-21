@@ -108,7 +108,7 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
             <>
               <div className="empty-icon"><AlertTriangle size={26} /></div>
               <h2>Couldn't load your settings</h2>
-              <p>The local server is running but the settings request failed. Try again.</p>
+              <p>The settings request failed. Try again.</p>
               <RetryButton onRetry={onRetry} />
             </>
           )
@@ -128,7 +128,7 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
                   <div style={overall === null ? undefined : { width: `${overall}%` }} />
                 </div>
                 <p className="boot-progress-label" role="status" aria-live="polite">
-                  {progress?.message ?? 'Starting the local server'}
+                  {progress?.message ?? 'Starting up'}
                 </p>
               </div>
               <p className="boot-progress-hint">
@@ -139,7 +139,7 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
             <>
               <div className="empty-icon"><Loader2 size={26} className="spin" aria-hidden="true" /></div>
               <h2>Loading your settings</h2>
-              <p>Connecting to the local server.</p>
+              <p>One moment while Sightline starts.</p>
             </>
           )}
       </div>
@@ -164,7 +164,7 @@ export function OnboardingEmpty({ onChooseFolders }: { onChooseFolders: () => vo
   )
 }
 
-const DEVICE_LABELS: Record<DeviceId, string> = { auto: 'Automatic', directml: 'GPU (DirectML)', cpu: 'CPU only' }
+const DEVICE_LABELS: Record<DeviceId, string> = { auto: 'Automatic', directml: 'GPU', cpu: 'CPU' }
 
 export interface OnboardingChoice {
   model: string
@@ -242,7 +242,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
                 <span className="model-option-main">
                   <span className="model-option-label">
                     {o.label} <span className="model-option-size mono">{o.size}</span>
-                    {isRec && <span className="recommended-chip">recommended</span>}
+                    {isRec && <span className="recommended-chip">Recommended</span>}
                   </span>
                   <span className="model-option-hint">{o.hint}</span>
                   <span className="model-option-id mono">{o.id}</span>
@@ -256,7 +256,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
           <p className="onboard-reason"><Cpu size={13} aria-hidden="true" /> {recommended.reason}</p>
         )}
         {!hwLine && (
-          <p className="onboard-reason">Couldn't read this machine's hardware details right now; the default model will be used. You can change it in Settings later.</p>
+          <p className="onboard-reason">We couldn't read this machine's hardware details, so the default model is selected. You can change it in Settings later.</p>
         )}
 
         <div className="onboard-device">
@@ -361,17 +361,16 @@ export function BackendDown({ onRetry, log, message }: BackendDownProps) {
   return (
     <div className="error-state" role="alert">
       <div className="empty-icon"><AlertTriangle size={26} /></div>
-      <h2>Sightline's local server isn't responding</h2>
+      <h2>Sightline isn't responding</h2>
       <p>
-        It runs inside the app on this machine, so restart Sightline to start it again
-        (in dev mode, start the backend with SIGHTLINE_DEV=1). If it failed during
-        startup, the details below show why.
+        It runs on this machine, so restart Sightline to start it again. If it failed
+        during startup, the details below show why.
       </p>
       {message && <pre className="backend-error-detail">{message}</pre>}
       <RetryButton onRetry={onRetry} />
       {log && (
         <details className="backend-log">
-          <summary>Server log (last lines)</summary>
+          <summary>Startup log (last lines)</summary>
           <pre>{log}</pre>
           <button
             type="button"

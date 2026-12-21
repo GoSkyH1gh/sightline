@@ -62,3 +62,21 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - Filter effect: month/kind now filter client-side from raw results; only folder changes re-hit the server (dead branch removed).
 - Removed dead getProgress export + Progress interface.
 - ui:check 109/109, typecheck/lint clean. (Note: Playwright route.continue() double-invokes the counting handler; tests that count requests must fulfill directly.)
+
+## 2026-12-21 21:55 — copy-voice batch
+- Removed every dev-internals leak from UI copy: SIGHTLINE_DEV hints, "local server",
+  "Python x.y" row (now a Privacy row: "stays on this device"), boot-screen wording,
+  ApiError network messages, backend hardware reasons (no more DirectML), licenses
+  group title regenerated via gen_licenses.py.
+- Buttons now name action+object: Pause/Resume/Stop indexing, Retry job, Retry download,
+  Open data folder, Stop all indexing (unchanged).
+- Raw backend phases mapped to plain words in the indexing popover, with "5 of 23" format.
+- Raw model ids hidden from model cards (kept as data-model-id for tests).
+- "recommended" -> "Recommended"; device labels "GPU (DirectML)"/"CPU only" -> "GPU"/"CPU".
+- "Show in folder" unified to "Open in folder" everywhere.
+- Storage stats rewritten as a sentence; "N queued" -> "N jobs queued"; semicolon toast split;
+  onboarding hardware-fallback line rewritten as sentences; OCR jargon dropped from the toggle hint.
+- "Reset everything" row relabelled "Danger zone" (button keeps the action).
+- Decisions: kept in-card "Delete" (card is the object; aria-label is "Delete <label>");
+  kept generic "Try again" on shared RetryButton (the surrounding state names the object).
+- Gates: ui:check 109/109, backend 44/44, typecheck/lint/build clean.

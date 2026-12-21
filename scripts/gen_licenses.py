@@ -208,7 +208,7 @@ def main():
             ],
         },
         {"id": "frontend", "title": "Web interface (npm, bundled)", "items": frontend_items()},
-        {"id": "backend", "title": "Indexing backend (Python, bundled with the app)", "items": backend_items()},
+        {"id": "backend", "title": "Indexing backend (bundled with the app)", "items": backend_items()},
         {"id": "shell", "title": "Desktop shell (Rust crates)", "items": shell_items()},
     ]
     for g in groups:

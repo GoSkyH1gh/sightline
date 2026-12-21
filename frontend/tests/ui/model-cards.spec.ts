@@ -29,7 +29,7 @@ async function openSettingsWithModels(page: Page, models: Record<string, unknown
 }
 
 function card(page: Page, id: string) {
-  return page.locator('.model-card', { hasText: id })
+  return page.locator(`.model-card[data-model-id="${id}"]`)
 }
 
 async function actionNames(page: Page, id: string): Promise<string[]> {
@@ -106,7 +106,7 @@ test('state: failed download says what went wrong and offers Retry', async ({ pa
   await expect(page.locator('.model-card').first()).toBeVisible({ timeout: 15_000 })
   const c = card(page, 'clip-ViT-B-32')
   await expect(c.locator('.model-card-error, [role="alert"]')).toContainText(/network unreachable/)
-  expect(await actionNames(page, 'clip-ViT-B-32')).toEqual(['Retry'])
+  expect(await actionNames(page, 'clip-ViT-B-32')).toEqual(['Retry download'])
 })
 
 test('no card ever shows Active together with Download', async ({ page }) => {
