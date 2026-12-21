@@ -164,17 +164,6 @@ export interface TimelineBucket {
   sample_thumb: string | null
 }
 
-export interface LocationCluster {
-  key: string
-  lat: number
-  lon: number
-  mean_lat: number
-  mean_lon: number
-  c: number
-  sample_id: number | null
-  sample_thumb: string | null
-  sample_path: string | null
-}
 
 /** A raw files-table row (as in duplicate groups): `path` is not aliased. */
 export interface FileRowRaw {
@@ -527,7 +516,6 @@ export const getFile = (path: string, signal?: AbortSignal) => api<FileDetail>('
 
 export const getTimeline = (signal?: AbortSignal) => api<TimelineBucket[]>('/api/timeline', { signal })
 
-export const getLocations = (signal?: AbortSignal) => api<LocationCluster[]>('/api/locations', { signal })
 
 // threshold null/undefined -> the backend's near_dup_threshold setting is used
 export const getDuplicates = (threshold: number | null = null, signal?: AbortSignal) => api<Duplicates>('/api/duplicates', { params: { threshold }, signal })

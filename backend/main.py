@@ -773,10 +773,6 @@ async def timeline():
     return await asyncio.to_thread(indexer.timeline)
 
 
-@app.get("/api/locations", dependencies=[Depends(require_token)])
-async def locations():
-    return await asyncio.to_thread(indexer.locations)
-
 
 @app.get("/api/duplicates", dependencies=[Depends(require_token)])
 async def duplicates(threshold: Optional[float] = None):

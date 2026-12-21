@@ -38,3 +38,12 @@ native search-cancel hidden. Window-state plugin confirmed registered; view/filt
 persistence tested; keyboard suite green. Screenshots of all surfaces in
 frontend/tests/artifacts/screenshots (regenerate: pnpm ui:shots). ui:check 81/81.
 Phase 2 complete -> Phase 3 audit loop next.
+
+## 2026-12-21 20:55 — Phase 3 round 1 complete (f26ae0e, e50482c, states commit)
+Round 1 lenses: keyboard/a11y (13 findings), states (14), geometry (4). Fixed and committed:
+modal overlays (useModal), menu arrow keys + focus ring + scroll/resize close, shortcut leak
+into modals, one-Esc-one-layer, viewer Z-zoom + copy/remove actions + folder/size details,
+DocumentView scroll lock, Select two-sided clamp + resize re-clamp, toasts below titlebar,
+vision status wording, failed-job visibility, human network-error copy, sticky error states
+for search/library/duplicates/storage, models fallback fix, browser-mode folder CTA,
+filters identity fix. ui:check 101/101, typecheck/lint/build clean.

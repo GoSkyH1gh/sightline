@@ -337,51 +337,6 @@ def test_pdf_and_text_docs_indexed_and_searchable(db, indexer, queue, tmp_path):
         pass
 
 
-def test_location_clusters(db, indexer, queue, tmp_path):
-    from PIL.ExifTags import IFD
-    from PIL.TiffImagePlugin import IFDRational
-    folder = tmp_path / "gps"
-    folder.mkdir()
-    for i in range(3):
-        img = Image.new("RGB", (60, 40), color=(10 * i, 100, 200))
-        exif = Image.Exif()
-        exif[IFD.GPSInfo] = {
-            1: b"N", 2: (IFDRational(48), IFDRational(30), IFDRational(0)),
-            3: b"E", 4: (IFDRational(11), IFDRational(36), IFDRational(0)),
-        }
-        img.save(folder / f"g{i}.jpg", exif=exif)
-    # one photo ~1 km away: must form its own cluster
-    img = Image.new("RGB", (60, 40), color=(200, 10, 10))
-    exif = Image.Exif()
-    exif[IFD.GPSInfo] = {
-        1: b"N", 2: (IFDRational(48), IFDRational(31), IFDRational(0)),
-        3: b"E", 4: (IFDRational(11), IFDRational(36), IFDRational(0)),
-    }
-    img.save(folder / "far.jpg", exif=exif)
-    img2 = Image.new("RGB", (60, 40), color=(5, 5, 5))  # no GPS
-    img2.save(folder / "nogps.jpg")
-
-    queue.register("index_folder", lambda payload, q: indexer.index_folder(
-        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
-    queue.start()
-    queue.enqueue("index_folder", {"folder_path": str(folder)})
-    for _ in range(300):
-        row = db.query_one("SELECT status FROM jobs ORDER BY id DESC LIMIT 1")
-        if row and row["status"] == "done":
-            break
-        time.sleep(0.05)
-
-    clusters = indexer.locations()
-    assert len(clusters) == 2  # the 3 nearby photos share one ~100 m cell, the far one is separate
-    assert clusters[0]["c"] == 3
-    assert clusters[0]["key"]
-    assert clusters[0]["sample_path"].endswith(".jpg")
-    files, total = db.list_files(cluster=clusters[0]["key"])
-    assert total == 3
-    files, total_far = db.list_files(cluster=clusters[1]["key"])
-    assert total_far == 1
-
-
 def test_modify_file_in_place_reindexes(db, indexer, queue, photo_folder):
     queue.register("index_folder", lambda payload, q: indexer.index_folder(
         payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))

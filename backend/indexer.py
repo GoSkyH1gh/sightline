@@ -1016,16 +1016,6 @@ class ImageIndexer:
             b["sample_thumb"] = rows[sid]["thumb"] if sid in rows else None
         return buckets
 
-    def locations(self) -> list[dict]:
-        clusters = self.db.location_clusters()
-        sample_ids = [c["sample_id"] for c in clusters if c["sample_id"] is not None]
-        rows = self.db.files_by_ids(sample_ids)
-        for c in clusters:
-            sid = c["sample_id"]
-            c["sample_thumb"] = rows[sid]["thumb"] if sid in rows else None
-            c["sample_path"] = rows[sid]["path"] if sid in rows else None
-        return clusters
-
     def browse(self, folder: Optional[str] = None,
                month: Optional[str] = None, limit: int = 200, offset: int = 0,
                cluster: Optional[str] = None, kind: Optional[str] = None) -> dict:

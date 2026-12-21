@@ -361,22 +361,6 @@ class Database:
         )
         return [dict(r) for r in rows]
 
-    def location_clusters(self, precision: int = 3) -> list[dict]:
-        """Grid-cluster GPS points (~100 m cells at precision 3) with a stable key."""
-        rows = self.query(
-            f"SELECT round(gps_lat, {precision}) AS lat, round(gps_lon, {precision}) AS lon, "
-            "AVG(gps_lat) AS mean_lat, AVG(gps_lon) AS mean_lon, "
-            "COUNT(*) AS c, MIN(id) AS sample_id FROM files "
-            "WHERE gps_lat IS NOT NULL AND gps_lon IS NOT NULL "
-            "GROUP BY lat, lon ORDER BY c DESC LIMIT 200"
-        )
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["key"] = f"{d['lat']},{d['lon']}"
-            out.append(d)
-        return out
-
     # --- jobs ---------------------------------------------------------------
 
     def enqueue_job(self, type_: str, payload: dict) -> int:
