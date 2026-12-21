@@ -6,6 +6,7 @@ huggingface_hub cache layout (models--org--name), loaded from disk by
 sentence-transformers/optimum. Deleting a model removes that folder only.
 """
 
+import os
 import shutil
 from pathlib import Path
 from typing import Callable, Optional
@@ -69,8 +70,14 @@ def _seed_from_default_cache(models_dir: Path, repo: str) -> bool:
         if is_installed(Path(HF_HUB_CACHE), repo):
             dst = repo_dir(models_dir, repo)
             if not dst.exists():
-                shutil.copytree(Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")),
-                                dst, symlinks=False)
+                src = Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--"))
+                # seed into a temp dir and rename, so an interrupted copy can't
+                # leave a half-seeded model that then fails to load
+                tmp = dst.with_name(dst.name + f".seeding-{os.getpid()}")
+                if tmp.exists():
+                    shutil.rmtree(tmp, ignore_errors=True)
+                shutil.copytree(src, tmp, symlinks=False)
+                os.rename(tmp, dst)
             return True
     except Exception:
         pass

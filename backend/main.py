@@ -235,8 +235,22 @@ async def startup_event():
 
             model_store.ensure_downloaded(repo, MODELS_DIR, progress=_dl_progress)
         boot_progress("load-model", -1, f"Loading the model into memory ({model_name})")
-        model = CLIPModel(model_name=model_name, device=resolved_device,
-                          hf_repo=repo, cache_folder=str(MODELS_DIR))
+        try:
+            model = CLIPModel(model_name=model_name, device=resolved_device,
+                              hf_repo=repo, cache_folder=str(MODELS_DIR))
+        except Exception as load_err:
+            # a corrupt or half-downloaded model dir would crash every boot;
+            # quarantine it and re-download once
+            print(f"[model] Could not load {repo} from the local cache ({load_err}); re-downloading")
+            repo_path = model_store.repo_dir(MODELS_DIR, repo)
+            if repo_path.exists():
+                try:
+                    os.rename(repo_path, repo_path.with_name(repo_path.name + f".corrupt-{int(time.time())}"))
+                except OSError:
+                    pass
+            model_store.ensure_downloaded(repo, MODELS_DIR)
+            model = CLIPModel(model_name=model_name, device=resolved_device,
+                              hf_repo=repo, cache_folder=str(MODELS_DIR))
 
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
     boot_progress("load-index", -1, "Loading your search index")
@@ -781,6 +795,10 @@ async def render_page(path: str, page: int = 1, width: int = 1200):
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="Source file no longer exists")
         except Exception as e:
+            import pypdfium2 as pdfium
+            if isinstance(e, pdfium.PdfiumError):
+                # the file exists but can't be decoded (corrupt/truncated PDF)
+                raise HTTPException(status_code=404, detail="That page could not be rendered from this file")
             print(f"[!] render failed for {row['path']} page {page}: {e}")
             raise HTTPException(status_code=500, detail="Could not render page")
     return FileResponse(cache, media_type="image/jpeg",

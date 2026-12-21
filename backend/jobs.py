@@ -182,7 +182,10 @@ class JobQueue:
             payload = job["payload"]
             if isinstance(payload, str):
                 import json
-                payload = json.loads(payload)
+                try:
+                    payload = json.loads(payload)
+                except ValueError:
+                    payload = {}
             handler = self.handlers.get(job["type"])
             try:
                 if handler is None:

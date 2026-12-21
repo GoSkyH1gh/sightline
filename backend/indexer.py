@@ -80,7 +80,21 @@ class ImageIndexer:
         # HNSW cannot delete vectors, so removed ids are tombstoned here and
         # filtered out of results; compact() rebuilds the index when they pile up.
         self.tombstones: set[int] = set()
+        # bumped by reset_index(); a running index_folder aborts when it changes,
+        # so a reset can't interleave with a batch and leave the index inconsistent
+        self.epoch = 0
         self._load_index()
+        # remove temp files left behind by a killed process (index checkpoints, thumbs)
+        for tmp in self.index_dir.glob(".*.tmp"):
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        for tmp in self.thumbs_dir.glob(".*.tmp"):
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
     # ------------------------------------------------------------------ utils
 
@@ -98,7 +112,8 @@ class ImageIndexer:
                 size = os.path.getsize(file_path)
             except OSError:
                 size = -1
-            return f"err-{size}"
+            tag = hashlib.blake2b(str(file_path).encode(), digest_size=4).hexdigest()
+            return f"err-{size}-{tag}"
 
     def _progress(self, job_id, **kw):
         if self.queue is not None and job_id is not None:
@@ -117,6 +132,10 @@ class ImageIndexer:
             return
         queue.wait_if_paused(job_id)
         if queue.cancel_requested:
+            raise JobCancelled()
+
+    def _check_epoch(self, epoch: int):
+        if self.epoch != epoch:
             raise JobCancelled()
 
     # ------------------------------------------------------------- load/save
@@ -248,15 +267,22 @@ class ImageIndexer:
             clone = faiss.clone_index(self.index) if hasattr(faiss, "clone_index") else None
             if clone is None:
                 # no clone support: write under the lock (correct, just slower)
-                tmp = self.index_path.parent / (self.index_path.name + ".tmp")
+                tmp = self._tmp_path()
                 faiss.write_index(self.index, str(tmp))
                 os.replace(tmp, self.index_path)
                 return
         # write-then-rename outside the lock: a crash mid-write leaves the old
-        # index intact instead of corrupting it
-        tmp = self.index_path.parent / (self.index_path.name + ".tmp")
+        # index intact instead of corrupting it. The tmp name is unique per
+        # writer so two processes sharing a data dir can't clobber each other.
+        tmp = self._tmp_path()
         faiss.write_index(clone, str(tmp))
         os.replace(tmp, self.index_path)
+
+    def _tmp_path(self) -> Path:
+        self._tmp_seq = getattr(self, "_tmp_seq", 0) + 1
+        return self.index_path.parent / (
+            f".{self.index_path.name}.{os.getpid()}-{threading.get_ident()}-{time.time_ns()}-{self._tmp_seq}.tmp"
+        )
 
     # ------------------------------------------------------------- indexing
 
@@ -267,6 +293,7 @@ class ImageIndexer:
         use_ocr=None keeps the indexer default; a per-job value overrides it so a
         huge folder can be indexed without OCR and backfilled later."""
         queue = queue or self.queue
+        epoch = self.epoch
         if use_ocr is None:
             # fall back to the persisted ocr_default setting (env var is the boot default)
             use_ocr = bool(self.db.get_setting("ocr_default", self.use_ocr))
@@ -284,7 +311,9 @@ class ImageIndexer:
         current_disk: dict[str, float] = {}
         # os.walk with followlinks=False: pathlib.rglob recurses into symlinked
         # dirs on <3.13, so a cyclic symlink could hang the scan phase
-        for dirpath, dirnames, filenames in os.walk(folder_path, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(
+                folder_path, followlinks=False,
+                onerror=lambda e: print(f"[!] scan error under {folder_path}: {e}")):
             dirnames[:] = [d for d in dirnames if not (Path(dirpath, d)).is_symlink()]
             for fn in filenames:
                 p = Path(dirpath, fn)
@@ -314,6 +343,7 @@ class ImageIndexer:
 
         for path_str, mtime in current_disk.items():
             self._check_cancel(queue, job_id)
+            self._check_epoch(epoch)
             processed += 1
             if processed % 50 == 0 or processed == len(current_disk):
                 self._progress_throttled(job_id, processed=processed)
@@ -356,6 +386,7 @@ class ImageIndexer:
         # 5. Apply deletions
         for new_path, src_id, img_hash, mtime in clone_specs:
             self._check_cancel(queue, job_id)
+            self._check_epoch(epoch)
             src = self.db.get_file(src_id)
             if src is None:
                 continue
@@ -395,6 +426,7 @@ class ImageIndexer:
         ocr_backfill: list = []  # (file_id, path) for images; OCR runs after saving
         for i in range(0, len(to_process), self.BATCH_SIZE):
             self._check_cancel(queue, job_id)
+            self._check_epoch(epoch)
             batch = to_process[i:i + self.BATCH_SIZE]
 
             self._progress(job_id, phase="processing", total=len(to_process), processed=i)
@@ -425,7 +457,7 @@ class ImageIndexer:
                         embed_texts.append(None)
                         pages = 1
                     else:
-                        info = self._process_document(p, img_hash)
+                        info = self._process_document(p, img_hash, queue=queue, job_id=job_id)
                         ocr_text = info["text"]
                         if ocr_enabled and len(ocr_text.strip()) < 40 and info["page_images"]:
                             # scanned PDF: fall back to OCR on the rendered pages
@@ -516,6 +548,7 @@ class ImageIndexer:
                 self._progress(job_id, phase="saving", total=len(to_process), processed=i + len(batch))
                 print(f"[index] Checkpoint: {self.db.count_files()} files, {self.index.ntotal} vectors")
 
+        self._check_epoch(epoch)
         self._save_index()
 
         # 7. OCR backfill: images are already searchable by embedding; run OCR
@@ -530,6 +563,7 @@ class ImageIndexer:
             for start in range(0, len(ocr_backfill), 25):
                 chunk = ocr_backfill[start:start + 25]
                 self._check_cancel(queue, job_id)
+                self._check_epoch(epoch)
                 extracted = []
                 for fid, path_str in chunk:
                     try:
@@ -569,6 +603,7 @@ class ImageIndexer:
     def reset_index(self) -> int:
         """Drop all indexed files, vectors and thumbnails. Folders stay registered."""
         with self.lock:
+            self.epoch += 1
             removed = self.db.count_files()
             with self.db.transaction():
                 self.db.execute("DELETE FROM files", commit=False)
@@ -702,7 +737,7 @@ class ImageIndexer:
         xml = re.sub(r"</w:p>", "\n", xml)
         return re.sub(r"<[^>]+>", "", xml)
 
-    def _process_pdf(self, path: Path, content_hash: str) -> dict:
+    def _process_pdf(self, path: Path, content_hash: str, queue=None, job_id=None) -> dict:
         import pypdfium2 as pdfium
         doc = pdfium.PdfDocument(str(path))
         try:
@@ -710,6 +745,8 @@ class ImageIndexer:
             size = doc[0].get_size() if pages else None  # (width, height) in points
             text_parts, total = [], 0
             for i in range(pages):
+                if i % 10 == 0:
+                    self._check_cancel(queue, job_id)
                 tp = doc[i].get_textpage()
                 try:
                     t = tp.get_text_range()
@@ -721,7 +758,11 @@ class ImageIndexer:
                     break
             page_images = []
             for i in range(min(pages, self.MAX_PDF_PAGES_EMBED)):
-                page_images.append(doc[i].render(scale=2).to_pil().convert("RGB"))
+                self._check_cancel(queue, job_id)
+                pw, ph = doc[i].get_size()
+                # clamp both axes so a huge page (e.g. a 20000 pt poster) can't OOM
+                scale = min(2.0, 4096 / max(pw, 1), 4096 / max(ph, 1))
+                page_images.append(doc[i].render(scale=scale).to_pil().convert("RGB"))
             date_taken = None
             meta = doc.get_metadata_dict() if hasattr(doc, "get_metadata_dict") else {}
             m = re.match(r"D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})",
@@ -746,10 +787,10 @@ class ImageIndexer:
         finally:
             doc.close()
 
-    def _process_document(self, path: Path, content_hash: str) -> dict:
+    def _process_document(self, path: Path, content_hash: str, queue=None, job_id=None) -> dict:
         ext = path.suffix.lower()
         if ext == ".pdf":
-            return self._process_pdf(path, content_hash)
+            return self._process_pdf(path, content_hash, queue=queue, job_id=job_id)
         if ext == ".docx":
             text = self._docx_text(path)
         else:

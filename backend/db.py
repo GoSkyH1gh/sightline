@@ -109,9 +109,32 @@ class Database:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.path), check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
         self.lock = threading.RLock()
+        self.conn = self._connect()
+        try:
+            self._init_schema()
+        except sqlite3.DatabaseError:
+            # a corrupt database (truncated write, bad disk) must not brick the
+            # app: move it aside for inspection and start fresh
+            self.conn.close()
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+            for suffix in ("", "-wal", "-shm"):
+                src = Path(str(self.path) + suffix)
+                if src.exists():
+                    try:
+                        os.replace(src, src.with_name(src.name + f".corrupt-{ts}"))
+                    except OSError:
+                        pass
+            print(f"[db] Database was corrupt; moved it aside as {self.path.name}.corrupt-{ts}, starting fresh")
+            self.conn = self._connect()
+            self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
         with self.lock:
             self.conn.executescript(SCHEMA)
             self._migrate()
@@ -430,7 +453,12 @@ class Database:
             "SELECT payload FROM jobs WHERE type = ? AND status IN ('pending', 'running')",
             (type_,),
         )
-        return any(json.loads(r["payload"]).get(payload_key) == payload_value for r in rows)
+        def payload_of(r) -> dict:
+            try:
+                return json.loads(r["payload"])
+            except (TypeError, ValueError):
+                return {}
+        return any(payload_of(r).get(payload_key) == payload_value for r in rows)
 
     def claim_next_job(self) -> Optional[sqlite3.Row]:
         # BEGIN IMMEDIATE takes the write lock up front, and the conditional
@@ -473,7 +501,10 @@ class Database:
         out = []
         for r in rows:
             d = dict(r)
-            d["payload"] = json.loads(d["payload"])
+            try:
+                d["payload"] = json.loads(d["payload"])
+            except (TypeError, ValueError):
+                d["payload"] = {}
             out.append(d)
         return out
 
