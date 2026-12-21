@@ -5,7 +5,7 @@ import { defineConfig } from 'playwright/test'
 process.env.VITE_API_URL = process.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
 export default defineConfig({
-  testDir: './tests/ui',
+  testDir: process.env.UI_SHOTS ? './tests/shots' : './tests/ui',
   globalSetup: './tests/ui/globalSetup.ts',
   fullyParallel: false,
   workers: 1,

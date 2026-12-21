@@ -164,3 +164,12 @@ test('folder filter shows a removable chip in the grid header', async ({ page })
   await chip.getByRole('button', { name: /Remove filter/ }).click()
   await expect(chip).toHaveCount(0)
 })
+
+test('corrupt files show a preview error badge instead of a blank tile', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  await page.getByRole('searchbox', { name: 'Search your files' }).fill('corrupt')
+  await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
+  await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByText("Couldn't load preview").first()).toBeVisible({ timeout: 10_000 })
+})

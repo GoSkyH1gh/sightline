@@ -284,8 +284,8 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
           </button>
         </div>
         <p className="onboard-note">
-          Choose folders to index and start right away, or finish now and add folders later from the
-          sidebar. The model you pick is downloaded to this machine on first use. You can change it
+          Choose folders to index and start right away, or finish now and add folders later from Settings,
+          under Library. The model you pick is downloaded to this machine on first use. You can change it
           in Settings; switching re-indexes your folders.
         </p>
       </div>

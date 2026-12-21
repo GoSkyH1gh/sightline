@@ -15,7 +15,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "ui:check": "playwright test",
-    "ui:fixtures": "python3 ../scripts/gen_fixtures.py --out tests/fixtures"
+    "ui:fixtures": "python3 ../scripts/gen_fixtures.py --out tests/fixtures",
+    "ui:shots": "UI_SHOTS=1 playwright test"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",

@@ -27,6 +27,9 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
   // images never flashes the previous picture (and no sync setState in effects).
   const [src, setSrc] = useState<string | null>(null)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
+  // decode failures (corrupt files) happen after the fetch succeeds, so the
+  // <img> itself reports them
+  const [decodeFailed, setDecodeFailed] = useState(false)
   const [visible, setVisible] = useState(() => typeof window === 'undefined' || !('IntersectionObserver' in window))
   const wrapRef = useRef<HTMLDivElement>(null)
 
@@ -48,6 +51,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
     let cancelled = false
     let attempts = 0
     const load = () => {
+      setDecodeFailed(false)
       thumbUrl(item.image_path)
         .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
         .catch(() => {
@@ -64,7 +68,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
   }, [item.image_path, loadedFor, visible])
 
   const ready = loadedFor === item.image_path
-  const failed = ready && !src
+  const failed = (ready && !src) || (ready && decodeFailed)
   const kind = item.kind || 'image'
   const ext = kind === 'image' ? '' : (item.image_path.split('.').pop() || 'doc').toLowerCase()
 
@@ -78,8 +82,16 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
         aria-label={`Open ${kind === 'image' ? 'image' : 'document'} ${item.image_path}`}
         title={item.image_path}
       >
-        {ready && src && (
-          <img src={src} alt="" loading="lazy" decoding="async" className="loaded" draggable={false} />
+        {ready && src && !decodeFailed && (
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            className="loaded"
+            draggable={false}
+            onError={() => setDecodeFailed(true)}
+          />
         )}
         {failed && <span className="thumb-badge">Couldn't load preview</span>}
         {badge != null && !failed && <span className="thumb-badge">{badge}</span>}

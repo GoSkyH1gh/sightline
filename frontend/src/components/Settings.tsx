@@ -462,7 +462,7 @@ export default function Settings({
             >
               <Row
                 label="Read text inside images (OCR)"
-                hint="Lets you search for words visible in screenshots and scans. Slower on big folders; the Text (OCR) checkbox in the sidebar overrides this per folder."
+                hint="Lets you search for words visible in screenshots and scans. Slower on big folders; the Match text in images toggle in the search row overrides this per search."
               >
                 <Toggle
                   label="Read text inside images by default"
