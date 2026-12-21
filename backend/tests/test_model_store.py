@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -68,3 +69,77 @@ def test_ensure_downloaded_skips_installed(tmp_path, monkeypatch):
     out = model_store.ensure_downloaded("org/a", tmp_path)
     assert out == model_store.repo_dir(tmp_path, "org/a")
     assert not called
+
+
+def test_dir_size_counts_symlinked_files_once(tmp_path):
+    # HF cache layout: real file in blobs/, symlink in snapshots/ — the naive
+    # per-file sum used to report ~2x (or 3x with an extra copy) the real size
+    root = tmp_path / "models--org--m"
+    blobs = root / "blobs"
+    blobs.mkdir(parents=True)
+    (blobs / "aaa").write_bytes(b"x" * 1000)
+    snap = root / "snapshots" / "s1"
+    snap.mkdir(parents=True)
+    # hardlink shares the inode like the HF symlink does (symlinks need admin
+    # on Windows; hardlinks exercise the same st_ino dedupe)
+    os.link(blobs / "aaa", snap / "model.safetensors")
+    assert model_store.dir_size(root) == 1000
+
+
+def _patch_hf(monkeypatch, files: dict):
+    """Make ensure_downloaded's network calls write local files instead."""
+    import huggingface_hub
+
+    class Sibling:
+        def __init__(self, name, size):
+            self.rfilename = name
+            self.size = size
+
+    class Info:
+        siblings = [Sibling(n, len(c)) for n, c in files.items()]
+
+    class FakeApi:
+        def model_info(self, repo, files_metadata=False):
+            return Info()
+
+    def fake_download(repo, fname, cache_dir=None):
+        snap = model_store.repo_dir(Path(cache_dir), repo) / "snapshots" / "abc"
+        p = snap / fname
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(files[fname])
+        return str(p)
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", FakeApi)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
+
+
+def test_ensure_downloaded_skips_pytorch_bin_when_safetensors_present(tmp_path, monkeypatch):
+    files = {
+        "0_CLIPModel/model.safetensors": b"s" * 5000,
+        "0_CLIPModel/pytorch_model.bin": b"p" * 5000,
+        "config.json": b"{}",
+    }
+    _patch_hf(monkeypatch, files)
+    events = []
+    model_store.ensure_downloaded("org/m", tmp_path, progress=lambda d, t: events.append((d, t)))
+    snap = model_store.repo_dir(tmp_path, "org/m") / "snapshots" / "abc"
+    assert (snap / "0_CLIPModel" / "model.safetensors").exists()
+    assert not (snap / "0_CLIPModel" / "pytorch_model.bin").exists()
+    # progress total excludes the skipped .bin: 5000 + 2, not 10002
+    assert events[-1] == (5002, 5002)
+    assert model_store.is_installed(tmp_path, "org/m") is True
+    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 5002
+
+
+def test_ensure_downloaded_prunes_stale_pytorch_bin_on_existing_install(tmp_path, monkeypatch):
+    _patch_hf(monkeypatch, {"model.safetensors": b"s" * 100, "pytorch_model.bin": b"p" * 100})
+    model_store.ensure_downloaded("org/m", tmp_path)
+    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 100
+    # simulate an older install that still has the .bin next to the safetensors
+    snap = model_store.repo_dir(tmp_path, "org/m") / "snapshots" / "abc"
+    (snap / "pytorch_model.bin").write_bytes(b"p" * 100)
+    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 200
+    model_store.ensure_downloaded("org/m", tmp_path)  # installed path prunes
+    assert not (snap / "pytorch_model.bin").exists()
+    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 100
+    assert model_store.is_installed(tmp_path, "org/m") is True

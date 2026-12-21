@@ -1361,6 +1361,12 @@ input, select { font: inherit; color: inherit; }
   white-space: nowrap;
 }
 .model-chip.active { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); font-weight: 600; }
+.model-card-error {
+  margin: 2px 0 0;
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
 .model-card-id { font-size: 10.5px; color: var(--text-3); opacity: 0.75; overflow-wrap: anywhere; }
 .model-card-progress { display: flex; align-items: center; gap: 8px; }
 .model-card-progress .progress-bar { flex: 1; }

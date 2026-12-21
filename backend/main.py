@@ -475,15 +475,21 @@ async def switch_model(request: ModelPatch):
 
 
 def _active_model_job(model_id: str) -> Optional[dict]:
-    """The pending/running download or switch job for a model, if any (drives
-    the download progress shown in the UI)."""
+    """The pending/running download or switch job for a model, or the most
+    recent failed one (so the UI can show what went wrong and offer Retry)."""
+    best_failed: Optional[dict] = None
     for j in db.list_jobs(50):
         if (j["type"] in ("download_model", "switch_model")
-                and j["payload"].get("model") == model_id
-                and j["status"] in ("pending", "running")):
-            return {"id": j["id"], "type": j["type"], "status": j["status"],
-                    "phase": j["phase"], "total": j["total"], "processed": j["processed"]}
-    return None
+                and j["payload"].get("model") == model_id):
+            if j["status"] in ("pending", "running"):
+                return {"id": j["id"], "type": j["type"], "status": j["status"],
+                        "phase": j["phase"], "total": j["total"], "processed": j["processed"],
+                        "error": j.get("error")}
+            if j["status"] == "failed" and (best_failed is None or j["id"] > best_failed["id"]):
+                best_failed = {"id": j["id"], "type": j["type"], "status": "failed",
+                               "phase": j["phase"], "total": j["total"], "processed": j["processed"],
+                               "error": j.get("error")}
+    return best_failed
 
 
 @app.get("/api/models", dependencies=[Depends(require_token)])

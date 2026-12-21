@@ -217,6 +217,7 @@ export interface ModelJob {
   phase: string
   total: number
   processed: number
+  error?: string | null
 }
 
 export interface ModelInfo {

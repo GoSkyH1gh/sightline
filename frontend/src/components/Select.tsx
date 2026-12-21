@@ -66,15 +66,15 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
     }
   }, [open, highlight])
 
-  // collision-aware: if the list would run past the bottom of the window,
-  // open upwards instead (still inside the window either way)
-  useEffect(() => {
-    if (!open) return
+  // Collision-aware open: if the list (estimated height, capped by its CSS
+  // max-height) would run past the bottom of the window, open upwards instead.
+  const openMenu = () => {
     const btn = rootRef.current?.querySelector('.select-btn')?.getBoundingClientRect()
-    const list = listRef.current?.getBoundingClientRect()
-    if (btn && list && btn.bottom + list.height > window.innerHeight - 8) setDropUp(true)
-    else setDropUp(false)
-  }, [open])
+    const estH = Math.min(options.length * 36 + 8, 264)
+    setDropUp(Boolean(btn && btn.bottom + estH > window.innerHeight - 8))
+    setOpen(true)
+    setHighlight(currentIndex)
+  }
 
   const choose = (v: string) => {
     onChange(v)
@@ -89,12 +89,12 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
     switch (e.key) {
       case 'ArrowDown':
         e.preventDefault()
-        if (!open) { setOpen(true); setHighlight(currentIndex) }
+        if (!open) openMenu()
         else setHighlight((h) => Math.min(options.length - 1, (h < 0 ? currentIndex : h) + 1))
         break
       case 'ArrowUp':
         e.preventDefault()
-        if (!open) { setOpen(true); setHighlight(currentIndex) }
+        if (!open) openMenu()
         else setHighlight((h) => Math.max(0, (h < 0 ? currentIndex : h) - 1))
         break
       case 'Home':
@@ -106,7 +106,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
       case 'Enter':
       case ' ':
         e.preventDefault()
-        if (!open) { setOpen(true); setHighlight(currentIndex) }
+        if (!open) openMenu()
         else if (highlight >= 0 && highlight < options.length) choose(options[highlight]!.value)
         break
       case 'Escape':
@@ -131,7 +131,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
         aria-expanded={open}
         aria-activedescendant={open && highlight >= 0 ? optId(highlight) : undefined}
         disabled={disabled}
-        onClick={() => { const next = !open; setOpen(next); setDropUp(false); setHighlight(next ? currentIndex : -1) }}
+        onClick={() => { if (open) { setOpen(false); setHighlight(-1) } else openMenu() }}
         onKeyDown={onButtonKey}
       >
         <span className="select-value">{current ? current.label : 'None'}</span>

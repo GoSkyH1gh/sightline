@@ -21,13 +21,22 @@ def repo_dir(models_dir: Path, repo: str) -> Path:
 
 
 def dir_size(p: Path) -> int:
+    """Bytes of the tree, counting each inode once. HF caches store the real
+    file under blobs/ plus a symlink per snapshot, so a naive per-file sum
+    double-counts every byte and reports ~2x the real disk usage."""
     total = 0
+    seen: set = set()
     if not p.exists():
         return 0
     for f in p.rglob("*"):
         if f.is_file():
             try:
-                total += f.stat().st_size
+                st = f.stat()  # follows symlinks -> same inode as the blob
+                key = (st.st_dev, st.st_ino)
+                if key in seen:
+                    continue
+                seen.add(key)
+                total += st.st_size
             except OSError:
                 pass
     return total
@@ -82,18 +91,26 @@ def ensure_downloaded(
 
     models_dir = Path(models_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
+    root = repo_dir(models_dir, repo)
     if is_installed(models_dir, repo):
+        _prune_redundant_bin(root)
         if progress:
             progress(1, 1)
-        return repo_dir(models_dir, repo)
+        return root
     if _seed_from_default_cache(models_dir, repo):
+        _prune_redundant_bin(root)
         if progress:
             progress(1, 1)
-        return repo_dir(models_dir, repo)
+        return root
 
     api = HfApi()
     info = api.model_info(repo, files_metadata=True)
     files = [(s.rfilename, s.size or 0) for s in (info.siblings or []) if s.rfilename]
+    # Upstream repos ship both model.safetensors and pytorch_model.bin (~2x the
+    # weights). The loader always prefers safetensors, so the .bin is dead
+    # weight: skip it to keep on-disk size close to the advertised size.
+    if any(f.endswith("model.safetensors") for f, _ in files):
+        files = [(f, s) for f, s in files if not f.endswith("pytorch_model.bin")]
     total = sum(size for _, size in files) or None
     done = 0
     if progress:
@@ -105,7 +122,27 @@ def ensure_downloaded(
         done += size
         if progress:
             progress(done, total)
-    return repo_dir(models_dir, repo)
+    _prune_redundant_bin(root)
+    return root
+
+
+def _prune_redundant_bin(repo_root: Path) -> None:
+    """Delete pytorch_model.bin next to a model.safetensors in existing
+    installs (older downloads fetched both). Never touches models that only
+    have the .bin."""
+    snapshots = repo_root / "snapshots"
+    if not snapshots.is_dir():
+        return
+    for snap in snapshots.iterdir():
+        if not snap.is_dir():
+            continue
+        for d in [snap, *snap.rglob("*")]:
+            if d.is_dir() and (d / "model.safetensors").is_file():
+                for binf in d.glob("pytorch_model*.bin"):
+                    try:
+                        binf.unlink()
+                    except OSError:
+                        pass
 
 
 def list_models(models_dir: Path, options: list[dict], active_model: str) -> list[dict]:

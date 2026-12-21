@@ -76,11 +76,13 @@ function Toggle({ checked, onChange, label }: ToggleProps) {
   )
 }
 
+// decimal units so on-disk labels line up with the advertised download sizes
+// ("~1.7 GB" on the model cards is decimal, like the HF repo sizes)
 const fmtBytes = (n: number): string => {
   if (!n) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  const i = Math.min(units.length - 1, Math.floor(Math.log2(n) / 10))
-  return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(units.length - 1, Math.floor(Math.log10(n) / 3))
+  return `${(n / 1000 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
 }
 
 interface SectionDef { id: string; icon: LucideIcon; label: string }
@@ -124,11 +126,13 @@ interface SettingsProps {
   jobs: Job[] | null
   onDownloadModel: (id: string) => void
   onDeleteModel: (id: string) => void
+  onCancelJob: (id: number) => void
+  onRetryJob: (id: number) => void
 }
 
 export default function Settings({
   settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onFactoryReset, onCompact, onOpenDataDir,
-  theme, onThemeChange, status, models, jobs, onDownloadModel, onDeleteModel,
+  theme, onThemeChange, status, models, jobs, onDownloadModel, onDeleteModel, onCancelJob, onRetryJob,
 }: SettingsProps) {
   const [section, setSection] = useState('model')
   const [busy, setBusy] = useState<BusyAction | null>(null)
@@ -277,13 +281,25 @@ export default function Settings({
                 {modelRows.map((m) => {
                   const job = (jobs || []).find((j) =>
                     (j.type === 'download_model' || j.type === 'switch_model') &&
-                    j.payload?.model === m.id && (j.status === 'pending' || j.status === 'running'))
+                    j.payload?.model === m.id &&
+                    (j.status === 'pending' || j.status === 'running' || j.status === 'failed'))
                     ?? m.job ?? null
-                  const pct = job && job.total > 0 ? Math.min(100, Math.round((job.processed / job.total) * 100)) : null
+                  const activeJob = job && job.status !== 'failed' ? job : null
+                  const failedJob = job && job.status === 'failed' ? job : null
+                  const pct = activeJob && activeJob.total > 0 ? Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100)) : null
+                  // Exactly one of the five VISION.md states per card. A model
+                  // is "active" only when downloaded AND active -- never shown
+                  // together with Download.
+                  const state: 'active' | 'downloading' | 'failed' | 'ready' | 'not-downloaded' =
+                    m.active && m.installed ? 'active'
+                      : activeJob ? 'downloading'
+                        : failedJob ? 'failed'
+                          : m.installed ? 'ready'
+                            : 'not-downloaded'
                   return (
                     <div
                       key={m.id}
-                      className={`model-card${m.active ? ' active' : ''}${pending.model === m.id && modelDirty ? ' pending' : ''}`}
+                      className={`model-card${state === 'active' ? ' active' : ''}${pending.model === m.id && modelDirty ? ' pending' : ''}`}
                     >
                       <div className="model-card-head">
                         <span className="model-card-label">
@@ -292,14 +308,14 @@ export default function Settings({
                             <span className="recommended-chip">recommended</span>
                           )}
                         </span>
-                        {m.active
-                          ? <span className="model-chip active">Active</span>
-                          : m.installed
-                            ? <span className="model-chip">On disk, {fmtBytes(m.bytes)}</span>
-                            : <span className="model-chip">Not downloaded</span>}
+                        {state === 'active' && <span className="model-chip active">Active</span>}
+                        {state === 'downloading' && <span className="model-chip">Downloading</span>}
+                        {state === 'failed' && <span className="model-chip">Failed</span>}
+                        {state === 'ready' && <span className="model-chip">On disk, {fmtBytes(m.bytes)}</span>}
+                        {state === 'not-downloaded' && <span className="model-chip">Not downloaded</span>}
                       </div>
                       <div className="model-card-id mono">{m.id}</div>
-                      {job && (
+                      {activeJob && (
                         <div className="model-card-progress">
                           <div
                             className={`progress-bar${pct === null ? ' indeterminate' : ''}`}
@@ -312,12 +328,17 @@ export default function Settings({
                             <div style={pct === null ? undefined : { width: `${pct}%` }} />
                           </div>
                           <span className="model-card-phase">
-                            {job.phase}{job.total > 0 ? `, ${fmtBytes(job.processed)} of ${fmtBytes(job.total)}` : ''}
+                            {activeJob.phase}{activeJob.total > 0 ? `, ${fmtBytes(activeJob.processed)} of ${fmtBytes(activeJob.total)}` : ''}
                           </span>
                         </div>
                       )}
+                      {failedJob && (
+                        <p className="model-card-error" role="alert">
+                          {failedJob.error || 'The download failed.'}
+                        </p>
+                      )}
                       <div className="model-card-actions">
-                        {!m.active && (
+                        {state === 'ready' && (
                           <button
                             type="button"
                             className="btn btn-sm"
@@ -326,12 +347,22 @@ export default function Settings({
                             Set active
                           </button>
                         )}
-                        {!m.installed && !job && (
+                        {state === 'not-downloaded' && (
                           <button type="button" className="btn btn-sm" onClick={() => onDownloadModel(m.id)}>
                             <Download size={13} /> Download
                           </button>
                         )}
-                        {m.installed && !m.active && (
+                        {state === 'downloading' && activeJob && (
+                          <button type="button" className="btn btn-sm" onClick={() => onCancelJob(activeJob.id)}>
+                            Cancel
+                          </button>
+                        )}
+                        {state === 'failed' && failedJob && (
+                          <button type="button" className="btn btn-sm" onClick={() => onRetryJob(failedJob.id)}>
+                            Retry
+                          </button>
+                        )}
+                        {state === 'ready' && (
                           <button
                             type="button"
                             className="btn btn-danger btn-sm"

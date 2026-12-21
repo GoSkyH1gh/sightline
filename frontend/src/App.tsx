@@ -1229,6 +1229,8 @@ export default function App() {
             jobs={jobs}
             onDownloadModel={handleDownloadModel}
             onDeleteModel={handleDeleteModel}
+            onCancelJob={handleCancelJob}
+            onRetryJob={handleRetryJob}
             onOpenDataDir={handleOpenDataDir}
             theme={themePref}
             onThemeChange={handleThemeChange}
