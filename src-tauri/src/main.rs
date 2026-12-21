@@ -267,9 +267,14 @@ fn start_sidecar(app: &tauri::AppHandle) -> bool {
         let mut slot = st.child.lock().unwrap();
         *slot = Some(child);
     }
+    // The token slot stays empty until the readiness probe below confirms the
+    // sidecar actually answers: handing the token out at spawn made the
+    // frontend treat "process started" as "backend up" and fire API calls
+    // into a sidecar that is still loading the model. On a respawn the old
+    // token is invalid anyway, so clear it up front and refill on readiness.
     {
         let mut slot = st.token.lock().unwrap();
-        *slot = Some(token.clone());
+        *slot = None;
     }
     {
         let mut slot = st.base_url.lock().unwrap();
@@ -313,6 +318,11 @@ fn start_sidecar(app: &tauri::AppHandle) -> bool {
             if let Some(body) = http_get(port, "/status", &token) {
                 if body.contains(&boot_id) {
                     println!("[sidecar] backend is up on port {port}");
+                    // only now is the backend truly serving: release the token
+                    // to the frontend (backend_token waits on this slot)
+                    if let Ok(mut t) = handle.state::<AppState>().token.lock() {
+                        *t = Some(token.clone());
+                    }
                     return;
                 }
             }

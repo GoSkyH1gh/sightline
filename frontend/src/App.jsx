@@ -220,8 +220,13 @@ export default function App() {
   // the view changes so opening Settings retries after a backend restart.
   const settingsLoadedRef = useRef(false)
   const [settingsLoaded, setSettingsLoaded] = useState(false)
+  const storageLoadedRef = useRef(false)
   useEffect(() => {
-    if (!ready) return
+    // Wait until the backend has answered at least once: the token can exist
+    // while the sidecar is still loading the model, and firing settings or
+    // hardware requests at it then just burns the retries and lands on the
+    // error screen while the boot screen should still be showing.
+    if (!ready || !status) return
     let cancelled = false
     // load at boot no matter which view is showing; retry a failed load a
     // few times instead of waiting for a view change (backend restart, etc.)
@@ -243,21 +248,21 @@ export default function App() {
           setSettingsRetry((t) => Math.min(t + 1, 5))
         })
     }
-    if (view === 'settings') {
+    if (view === 'settings' && !storageLoadedRef.current) {
       api.getStorage()
-        .then((s) => { if (!cancelled) setStorage(s) })
+        .then((s) => { if (!cancelled) { storageLoadedRef.current = true; setStorage(s) } })
         .catch(() => {})
     }
-    if (!hardwareRef.current && hwTick < 3) {
+    if (!hardwareRef.current && hwTick < 6) {
       api.getHardware()
         .then((h) => { if (!cancelled) { hardwareRef.current = h; setHardware(h) } })
-        // a failed/aborted first attempt must not leave onboarding without
-        // hardware forever: retry a couple of times (detect() is cached
-        // server-side after boot, so retries are cheap)
+        // a failed/aborted attempt must not leave onboarding without hardware
+        // forever: retry a few times (detect() is cached server-side after
+        // boot, so retries are cheap)
         .catch(() => { if (!cancelled) setHwTick((t) => t + 1) })
     }
     return () => { cancelled = true }
-  }, [ready, view, settingsRetry, hwTick])
+  }, [ready, status, view, settingsRetry, hwTick])
 
   // poll status + jobs; refresh the month list when the index size changes.
   // Polling is fast (2.5 s) while a job is active and backs off to 15 s when
@@ -765,7 +770,10 @@ export default function App() {
 
   // Backend is up but settings haven't landed yet: keep the boot screen for a
   // beat so an already-onboarded user doesn't see the setup flow flash by.
-  if (!settingsLoaded && !settingsError) {
+  // The error variant only applies once the backend has actually answered
+  // (status != null); before that a failed settings load is just the sidecar
+  // still starting, so keep showing the loading screen.
+  if (!settingsLoaded && !(settingsError && status)) {
     return (
       <>
         <BootScreen phase="settings" />

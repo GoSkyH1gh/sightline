@@ -29,8 +29,9 @@ export async function initApi() {
       if (base) API_URL = base
     } catch { /* keep the default; the token poll below reports the real error */ }
     // The sidecar loads the CLIP model on boot, which can take a while on
-    // first run; poll the shell until the backend token is available.
-    const deadline = Date.now() + 180_000
+    // first run (the shell only releases the token once the backend actually
+    // answers); poll until then.
+    const deadline = Date.now() + 300_000
     for (;;) {
       try {
         token = await invoke('backend_token')

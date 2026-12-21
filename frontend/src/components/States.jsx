@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus } from 'lucide-react'
 
@@ -13,6 +13,31 @@ export function EmptyState({ icon, title, children, action }) {
       <p>{children}</p>
       {action}
     </div>
+  )
+}
+
+/**
+ * Retry button with visible feedback: disabled and relabelled while the retry
+ * is in flight (and for a short minimum, so a fast success still shows the
+ * state change) instead of silently doing nothing on click.
+ */
+function RetryButton({ onRetry, className = 'btn btn-primary' }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <button
+      type="button"
+      className={className}
+      disabled={busy}
+      aria-busy={busy}
+      onClick={() => {
+        if (busy) return
+        setBusy(true)
+        onRetry?.()
+        setTimeout(() => setBusy(false), 1200)
+      }}
+    >
+      {busy ? 'Trying again' : 'Try again'}
+    </button>
   )
 }
 
@@ -35,7 +60,7 @@ export function BootScreen({ error, onRetry, phase }) {
               <div className="empty-icon"><AlertTriangle size={26} /></div>
               <h2>Couldn't load your settings</h2>
               <p>The local server is running but the settings request failed. Try again.</p>
-              <button type="button" className="btn btn-primary" onClick={onRetry}>Try again</button>
+              <RetryButton onRetry={onRetry} />
             </>
           )
           : (
@@ -82,6 +107,13 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
   const [model, setModel] = useState(recommended?.model ?? current?.model)
   const [device, setDevice] = useState(recommended?.device ?? current?.device ?? 'auto')
   const [busy, setBusy] = useState(false)
+  // hardware often arrives after first render: adopt its recommendation then,
+  // but never override a model the user already picked by hand
+  const chosenRef = useRef(false)
+  useEffect(() => {
+    if (recommended?.model && !chosenRef.current) setModel(recommended.model)
+    if (recommended?.device && !chosenRef.current) setDevice(recommended.device)
+  }, [recommended?.model, recommended?.device])
   const options = hardware?.model_options ?? []
   // if neither the recommendation nor the saved settings named a model, fall
   // back to the first option so the primary action is never disabled
@@ -125,7 +157,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
                   name="onboard-model"
                   value={o.id}
                   checked={selectedModel === o.id}
-                  onChange={() => setModel(o.id)}
+                  onChange={() => { chosenRef.current = true; setModel(o.id) }}
                 />
                 <span className="model-option-main">
                   <span className="model-option-label">
@@ -133,6 +165,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
                     {isRec && <span className="recommended-chip">recommended</span>}
                   </span>
                   <span className="model-option-hint">{o.hint}</span>
+                  <span className="model-option-id mono">{o.id}</span>
                 </span>
               </label>
             )
@@ -151,7 +184,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
           <Select
             ariaLabel="Run on"
             value={device}
-            onChange={setDevice}
+            onChange={(v) => { chosenRef.current = true; setDevice(v) }}
             options={Object.entries(DEVICE_LABELS).map(([v, l]) => ({ value: v, label: l }))}
           />
         </div>
@@ -167,10 +200,13 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
             Choose folders to index
           </button>
           <button type="button" className="btn" disabled={busy} onClick={() => finish(null)}>
-            Skip setup
+            Finish without indexing
           </button>
         </div>
-        <p className="onboard-note">You can change the model later in Settings. Switching re-indexes your folders.</p>
+        <p className="onboard-note">
+          Choose folders to index and start right away, or finish now and add folders later from the
+          sidebar. You can change the model in Settings; switching re-indexes your folders.
+        </p>
       </div>
     </div>
   )
@@ -242,9 +278,7 @@ export function BackendDown({ onRetry }) {
         It runs on this machine and should start with the app. If it stopped, start the app
         again, or try once more.
       </p>
-      <button type="button" className="btn btn-primary" onClick={onRetry}>
-        Try again
-      </button>
+      <RetryButton onRetry={onRetry} />
     </div>
   )
 }
