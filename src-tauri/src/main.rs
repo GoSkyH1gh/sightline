@@ -49,6 +49,23 @@ fn backend_base_url(state: tauri::State<'_, AppState>) -> Result<String, String>
     Ok(state.base_url.lock().map_err(|e| e.to_string())?.clone())
 }
 
+/// Last `lines` lines of the sidecar log, so the in-app error screen can show
+/// the actual crash instead of a generic "not responding".
+#[tauri::command]
+fn sidecar_log_tail(state: tauri::State<'_, AppState>, lines: Option<usize>) -> Result<String, String> {
+    let dir = state
+        .data_dir
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| "no data dir yet".to_string())?;
+    let content = fs::read_to_string(dir.join("sidecar.log")).map_err(|e| e.to_string())?;
+    let n = lines.unwrap_or(80).clamp(1, 400);
+    let mut tail: Vec<&str> = content.lines().rev().take(n).collect();
+    tail.reverse();
+    Ok(tail.join("\n"))
+}
+
 /// Bundled PyInstaller onefile in a release build: looked up in the resource
 /// dir (when bundled via bundle.externalBin) and next to the app executable
 /// (when shipped side-by-side; see scripts/build-release.ps1).
@@ -497,7 +514,7 @@ fn main() {
                 kill_sidecar(window.app_handle());
             }
         })
-        .invoke_handler(tauri::generate_handler![backend_token, backend_base_url])
+        .invoke_handler(tauri::generate_handler![backend_token, backend_base_url, sidecar_log_tail])
         .build(tauri::generate_context!())
         .expect("error while building Sightline");
 

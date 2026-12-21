@@ -34,15 +34,38 @@ def dir_size(p: Path) -> int:
 
 
 def is_installed(models_dir: Path, repo: str) -> bool:
+    """A model counts as installed only when its weights (or a pre-exported
+    ONNX model) are present -- a partial download (e.g. only config.json from
+    an interrupted run) must not count, or the loader would fail on missing files."""
     snapshots = repo_dir(models_dir, repo) / "snapshots"
     if not snapshots.is_dir():
         return False
-    # a snapshot dir with at least one real file (symlinks resolve to blobs)
-    return any(
-        f.is_file()
-        for snap in snapshots.iterdir() if snap.is_dir()
-        for f in snap.rglob("*")
-    )
+    for snap in snapshots.iterdir():
+        if not snap.is_dir():
+            continue
+        for f in snap.rglob("*"):
+            if not f.is_file():
+                continue
+            name = f.name
+            if name == "model.safetensors" or name.startswith("pytorch_model") or name == "model.onnx":
+                return True
+    return False
+
+
+def _seed_from_default_cache(models_dir: Path, repo: str) -> bool:
+    """If the model already exists in the user's default HF cache, copy it into
+    the app's models dir instead of re-downloading gigabytes on first boot."""
+    try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+        if is_installed(Path(HF_HUB_CACHE), repo):
+            dst = repo_dir(models_dir, repo)
+            if not dst.exists():
+                shutil.copytree(Path(HF_HUB_CACHE) / ("models--" + repo.replace("/", "--")),
+                                dst, symlinks=False)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def ensure_downloaded(
@@ -60,6 +83,10 @@ def ensure_downloaded(
     models_dir = Path(models_dir)
     models_dir.mkdir(parents=True, exist_ok=True)
     if is_installed(models_dir, repo):
+        if progress:
+            progress(1, 1)
+        return repo_dir(models_dir, repo)
+    if _seed_from_default_cache(models_dir, repo):
         if progress:
             progress(1, 1)
         return repo_dir(models_dir, repo)

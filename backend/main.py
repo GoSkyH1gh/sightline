@@ -172,9 +172,14 @@ async def startup_event():
         model = FakeModel(name=model_name)
     else:
         MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        # download the model files first (resumable, logged), so the loader below
+        # never has to hit the network itself mid-startup
+        repo = settings_mod.repo_for_id(model_name)
+        if not model_store.is_installed(MODELS_DIR, repo):
+            print(f"[model] Downloading {repo} into {MODELS_DIR} (first run)...")
+            model_store.ensure_downloaded(repo, MODELS_DIR)
         model = CLIPModel(model_name=model_name, device=resolved_device,
-                          hf_repo=settings_mod.repo_for_id(model_name),
-                          cache_folder=str(MODELS_DIR))
+                          hf_repo=repo, cache_folder=str(MODELS_DIR))
 
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
     queue = JobQueue(db)
@@ -193,10 +198,11 @@ async def startup_event():
         """Download the HF repo into MODELS_DIR with byte progress on the job,
         unless tests run with the fake model. Raises DownloadCancelled on cancel."""
         if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
-            # fake "download": create the cache marker so the UI can show installed
+            # fake "download": create the cache markers so the UI can show installed
             snap = model_store.repo_dir(MODELS_DIR, settings_mod.repo_for_id(name)) / "snapshots" / "fake"
             snap.mkdir(parents=True, exist_ok=True)
             (snap / "config.json").write_text("{}")
+            (snap / "model.safetensors").write_bytes(b"fake")
             return
         repo = settings_mod.repo_for_id(name)
         MODELS_DIR.mkdir(parents=True, exist_ok=True)

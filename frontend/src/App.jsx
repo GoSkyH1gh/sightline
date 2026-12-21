@@ -191,6 +191,18 @@ export default function App() {
     setFatal(null)
   }, [])
 
+  // when the backend is declared unreachable, pull the sidecar log tail so the
+  // error screen can show the actual crash (Tauri only; dev returns null)
+  const [sidecarLogText, setSidecarLogText] = useState(null)
+  useEffect(() => {
+    if (!fatal) return
+    let cancelled = false
+    api.sidecarLog(120)
+      .then((t) => { if (!cancelled && t) setSidecarLogText(t) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [fatal])
+
   // initial connect. The sidecar can take a long time on first boot (model
   // download/load, respawn after a crash), so retry for a while before
   // declaring the backend unreachable -- the boot screen is showing meanwhile.
@@ -823,7 +835,10 @@ export default function App() {
   if (fatal && !status) {
     return (
       <>
-        <BackendDown onRetry={() => { setFatal(null); setConnectTick((t) => t + 1) }} />
+        <BackendDown
+          onRetry={() => { setFatal(null); setConnectTick((t) => t + 1) }}
+          log={sidecarLogText}
+        />
         <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
       </>
     )

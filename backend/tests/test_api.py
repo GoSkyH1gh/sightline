@@ -345,6 +345,11 @@ def test_hardware_and_model_switch(client, tmp_path):
     make_image(folder / "a.jpg", color=(200, 10, 10))
     r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
     wait_job(c, h, r.json()["job_id"])
+    # poll instead of asserting immediately: the worker marks the job done in the
+    # same instant it commits, and under full-suite load the read can land first
+    deadline = time.time() + 30
+    while time.time() < deadline and main.db.count_files() != 1:
+        time.sleep(0.05)
     assert main.db.count_files() == 1
     before = main.db.count_files()
 

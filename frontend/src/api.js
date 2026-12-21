@@ -11,6 +11,18 @@ let token = null
 
 export const isTauri = () => Boolean(window.__TAURI_INTERNALS__)
 
+// Last lines of the sidecar log (Tauri shell only; in browser dev the backend
+// writes to whatever file you started it with). Used by the backend-down screen.
+export async function sidecarLog(lines = 120) {
+  if (!isTauri()) return null
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    return await invoke('sidecar_log_tail', { lines })
+  } catch {
+    return null
+  }
+}
+
 export class ApiError extends Error {
   constructor(status, detail) {
     super(typeof detail === 'string' ? detail : `Request failed (${status})`)

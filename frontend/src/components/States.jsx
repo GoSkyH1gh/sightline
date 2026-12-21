@@ -270,16 +270,36 @@ export function NoDuplicates() {
   )
 }
 
-export function BackendDown({ onRetry }) {
+export function BackendDown({ onRetry, log }) {
+  const [copied, setCopied] = useState(false)
   return (
     <div className="error-state" role="alert">
       <div className="empty-icon"><AlertTriangle size={26} /></div>
       <h2>Sightline's local server isn't responding</h2>
       <p>
-        It runs on this machine and should start with the app. If it stopped, start the app
-        again, or try once more.
+        It runs on this machine and should start with the app. If it crashed during startup,
+        the log below shows why. Try again, or restart the app.
       </p>
       <RetryButton onRetry={onRetry} />
+      {log && (
+        <details className="backend-log">
+          <summary>Server log (last lines)</summary>
+          <pre>{log}</pre>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(log)
+                setCopied(true)
+                setTimeout(() => setCopied(false), 2000)
+              } catch { /* clipboard unavailable; the text is still selectable */ }
+            }}
+          >
+            {copied ? 'Copied' : 'Copy logs'}
+          </button>
+        </details>
+      )}
     </div>
   )
 }

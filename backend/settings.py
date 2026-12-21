@@ -9,13 +9,17 @@ from typing import Any, Optional
 
 # The three embedding models users can pick from (see /api/hardware for the
 # hardware-based recommendation). Sizes are the downloaded weights on disk.
+# All options are sentence-transformers repos: they use the 0_CLIPModel/ layout
+# that sentence-transformers loads reliably with the ONNX backend. Raw CLIP
+# repos (e.g. laion/*) force an on-the-fly ONNX export that is broken with
+# the installed transformers 5 / optimum combination, so they are not offered.
 MODEL_OPTIONS: list[dict] = [
     {"id": "clip-ViT-B-32", "repo": "sentence-transformers/clip-ViT-B-32", "label": "Fast", "size": "~350 MB",
      "hint": "Good quality and quick on any machine. Best for CPU-only or older PCs."},
-    {"id": "clip-ViT-L-14", "repo": "sentence-transformers/clip-ViT-L-14", "label": "Balanced", "size": "~1.7 GB",
-     "hint": "Good quality-to-speed trade-off for most desktops with a GPU."},
-    {"id": "laion/CLIP-ViT-H-14-laion2B-s32B-b79K", "repo": "laion/CLIP-ViT-H-14-laion2B-s32B-b79K", "label": "Highest quality", "size": "~3.9 GB",
-     "hint": "Sharpest results, but slow and large. Needs a strong GPU (12 GB+ VRAM) and plenty of RAM."},
+    {"id": "clip-ViT-B-16", "repo": "sentence-transformers/clip-ViT-B-16", "label": "Balanced", "size": "~630 MB",
+     "hint": "Sharper than the fast model, still a modest download. Good middle ground for most machines."},
+    {"id": "clip-ViT-L-14", "repo": "sentence-transformers/clip-ViT-L-14", "label": "Highest quality", "size": "~1.7 GB",
+     "hint": "Sharpest results. Fast on a GPU (DirectML); on CPU it is slow on large folders."},
 ]
 
 
@@ -34,7 +38,7 @@ DEFAULTS: dict[str, Any] = {
     "search_top_k": 300,            # default number of search results
     "near_dup_threshold": 0.97,     # cosine threshold for near-duplicate grouping
     "batch_size": 200,              # files per index batch (memory vs. checkpoint frequency)
-    "model": MODEL_OPTIONS[1]["id"],  # active embedding model (switching re-indexes everything)
+    "model": "clip-ViT-L-14",       # active embedding model (switching re-indexes everything); kept stable across option reshuffles
     "device": "auto",               # auto | directml (GPU) | cpu
     "onboarded": False,             # whether the first-run setup flow was completed
 }
