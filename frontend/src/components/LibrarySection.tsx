@@ -62,7 +62,7 @@ export default function LibrarySection({
       </div>
 
       {folders.length === 0 ? (
-        <p className="setting-hint" style={{ marginTop: 12 }}>
+        <p className="setting-hint mt-12">
           No folders indexed yet. Add one above and Sightline starts indexing it in the background.
         </p>
       ) : (
@@ -90,7 +90,7 @@ export default function LibrarySection({
         </ul>
       )}
 
-      <div className="setting-row" style={{ marginTop: 16 }}>
+      <div className="setting-row mt-16">
         <div className="setting-text">
           <span className="setting-label">Find duplicates</span>
           <span className="setting-hint">Groups exact copies and near-identical images so you can clean them up.</span>

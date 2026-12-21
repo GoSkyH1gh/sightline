@@ -125,3 +125,10 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
   remove/trash use lite id+hash lookups (no 200KB ocr_text); jobs wake paused
   waiters on cancel/stop.
 - Gates: ui:check 118/118, backend 44/44, typecheck/lint clean.
+
+## 2026-12-21 22:41 — corrupt/hostile-data batch (audit-round7 highs), commit 7ff3a30
+- db.py: corrupt SQLite file quarantined to sightline.db.corrupt-<ts> (plus -wal/-shm) and recreated fresh; corrupt job payloads tolerated by list_jobs/has_pending_job and the queue worker.
+- indexer: index checkpoint tmp names unique per writer (pid-thread-ns-seq) and GC'd at boot; reset_index bumps an epoch and a running index_folder aborts via _check_epoch instead of interleaving; _process_pdf checks cancel between pages and clamps page renders to 4096px on both axes; os.walk logs scan errors; unhashable files get unique err-<size>-<pathhash> sentinels.
+- model_store: seeding from the default HF cache copies into a .seeding-<pid> dir then renames (no half-seeded model dirs).
+- main: a model dir that fails to load at boot is quarantined (.corrupt-<ts>) and re-downloaded once; /api/render maps PdfiumError to 404.
+- New pins: backend/tests/test_corrupt_data.py (9 tests). Gates: backend 53/53.

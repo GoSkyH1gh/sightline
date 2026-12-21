@@ -175,7 +175,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
         </button>
       )}
       {!loading && data && groups.length > 0 && (
-        <p style={{ color: 'var(--text-3)', fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
+        <p className="dup-note">
           <Copy size={13} /> Exact groups match by file content; near groups are visually almost identical.
         </p>
       )}

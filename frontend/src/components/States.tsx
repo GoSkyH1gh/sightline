@@ -395,7 +395,7 @@ export function ErrorBanner({ error, onRetry, onDismiss }: { error: { message: s
   if (!error) return null
   return (
     <div className="error-banner" role="alert">
-      <AlertTriangle size={16} style={{ flex: 'none' }} />
+      <AlertTriangle size={16} className="flex-none" />
       <span>{error.message}</span>
       {onRetry && <button type="button" className="btn btn-sm" onClick={onRetry}>Try again</button>}
       {onDismiss && (
