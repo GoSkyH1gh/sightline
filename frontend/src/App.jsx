@@ -237,8 +237,10 @@ export default function App() {
     let timer = null
     const schedule = (ms) => { if (!cancelled) timer = setTimeout(tick, ms) }
     const tick = async () => {
-      // hidden window/tab: skip the poll entirely, just check again later
-      if (document.hidden) { schedule(30000); return }
+      // hidden window/tab: skip the poll entirely, just check again later.
+      // Only after the first successful status load, so a window that starts
+      // hidden still boots normally.
+      if (document.hidden && statusRef.current) { schedule(30000); return }
       try {
         const [s, j] = await Promise.all([api.getStatus(), api.getJobs()])
         if (cancelled) return
