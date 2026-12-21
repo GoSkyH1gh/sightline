@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../src-tauri"
 cargo build --no-default-features
 DATA="$(mktemp -d)"
-trap 'rm -rf "$DATA"' EXIT
+trap 'rm -rf "$DATA" 2>/dev/null || true' EXIT
 SIGHTLINE_EMBED_TEST=1 SIGHTLINE_FAKE_MODEL=1 SIGHTLINE_OCR=0 \
   SIGHTLINE_DATA_DIR="$DATA" \
   timeout "${1:-90}" ./target/debug/sightline.exe > /tmp/sightline-embed-smoke.log 2>&1 &
@@ -16,6 +16,7 @@ for _ in $(seq 1 "${1:-90}"); do
   if grep -q EMBED_READY /tmp/sightline-embed-smoke.log 2>/dev/null; then
     grep EMBED_READY /tmp/sightline-embed-smoke.log
     kill "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
     echo "embed smoke OK"
     exit 0
   fi
