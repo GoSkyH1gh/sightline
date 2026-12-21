@@ -31,6 +31,20 @@ def auth_headers(client):
     return {"Authorization": f"Bearer {r.json()['token']}"}
 
 
+def wait_job(c, h, job_id, timeout=60):
+    """Wait until a SPECIFIC job reaches a terminal state. Polling /progress
+    or jobs[0] can observe the idle/pre-claim state before the worker picks
+    the job up, which made tests flaky."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        jobs = c.get("/api/jobs", headers=h).json()
+        j = next((x for x in jobs if x["id"] == job_id), None)
+        if j and j["status"] in ("done", "failed", "cancelled"):
+            return j
+        time.sleep(0.05)
+    raise AssertionError(f"job {job_id} did not finish within {timeout}s")
+
+
 def test_requires_token(client):
     c, _ = client
     assert c.get("/status").status_code == 401
@@ -59,12 +73,7 @@ def test_index_and_search_flow(client, tmp_path):
     assert r.status_code == 200
     job_id = r.json()["job_id"]
 
-    # poll progress until the job completes (generous bound for slow CI disks)
-    for _ in range(300):
-        p = c.get("/progress", headers=h).json()
-        if not p["is_running"] and p["phase"] in ("done", "idle"):
-            break
-        time.sleep(0.05)
+    wait_job(c, h, job_id)
     status = c.get("/status", headers=h).json()
     assert status["num_images"] == 2
 
@@ -162,11 +171,7 @@ def test_render_pdf_page(client, tmp_path):
 
     r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
     assert r.status_code == 200
-    for _ in range(300):
-        jobs = c.get("/api/jobs", headers=h).json()
-        if jobs and jobs[0]["status"] == "done":
-            break
-        time.sleep(0.05)
+    wait_job(c, h, r.json()["job_id"])
 
     row = main.db.get_file_by_path(str(pdf_path))
     assert row["kind"] == "pdf" and row["pages"] == 3
@@ -234,22 +239,14 @@ def test_ocr_default_setting_used_when_flag_omitted(client, tmp_path):
         # ocr_default off + no explicit flag -> no OCR calls
         # (auto_watch off so the watcher doesn't race the explicit job)
         c.put("/api/settings", json={"settings": {"ocr_default": False, "auto_watch": False}}, headers=h)
-        c.post("/index", json={"folder_path": str(folder)}, headers=h)
-        for _ in range(300):
-            jobs = c.get("/api/jobs", headers=h).json()
-            if jobs and jobs[0]["status"] == "done":
-                break
-            time.sleep(0.05)
+        r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+        wait_job(c, h, r.json()["job_id"])
         assert calls == []
 
         # explicit ocr=True overrides the setting (new file so there's something to OCR)
         make_image(folder / "b.jpg", color=(30, 200, 30))
-        c.post("/index", json={"folder_path": str(folder), "ocr": True}, headers=h)
-        for _ in range(300):
-            jobs = c.get("/api/jobs", headers=h).json()
-            if jobs and jobs[0]["status"] == "done":
-                break
-            time.sleep(0.05)
+        r = c.post("/index", json={"folder_path": str(folder), "ocr": True}, headers=h)
+        wait_job(c, h, r.json()["job_id"])
         assert len(calls) >= 1
     finally:
         main.indexer._extract_text = orig
@@ -262,12 +259,8 @@ def test_storage_and_reset_and_compact(client, tmp_path):
     folder = tmp_path / "photos"
     make_image(folder / "a.jpg")
     make_image(folder / "b.jpg")
-    c.post("/index", json={"folder_path": str(folder)}, headers=h)
-    for _ in range(300):
-        jobs = c.get("/api/jobs", headers=h).json()
-        if jobs and jobs[0]["status"] == "done":
-            break
-        time.sleep(0.05)
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    wait_job(c, h, r.json()["job_id"])
     assert main.db.count_files() == 2
 
     r = c.get("/api/storage", headers=h)
@@ -315,12 +308,8 @@ def test_hardware_and_model_switch(client, tmp_path):
     from conftest import make_image
     folder = tmp_path / "photos"
     make_image(folder / "a.jpg", color=(200, 10, 10))
-    c.post("/index", json={"folder_path": str(folder)}, headers=h)
-    for _ in range(300):
-        jobs = c.get("/api/jobs", headers=h).json()
-        if jobs and all(j["status"] == "done" for j in jobs):
-            break
-        time.sleep(0.05)
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    wait_job(c, h, r.json()["job_id"])
     assert main.db.count_files() == 1
     before = main.db.count_files()
 
@@ -329,9 +318,12 @@ def test_hardware_and_model_switch(client, tmp_path):
     assert r.status_code == 200
     assert r.json()["settings"]["model"] == target
 
-    for _ in range(300):
+    # the switch enqueues a switch_model job; wait for it specifically
+    deadline = time.time() + 60
+    while time.time() < deadline:
         jobs = c.get("/api/jobs", headers=h).json()
-        if jobs and all(j["status"] == "done" for j in jobs) and any(j.get("kind", j.get("type")) == "switch_model" for j in jobs):
+        sw = next((j for j in jobs if j.get("type") == "switch_model"), None)
+        if sw and sw["status"] in ("done", "failed", "cancelled"):
             break
         time.sleep(0.05)
     assert main.model.model_name == target
@@ -346,12 +338,8 @@ def test_paths_outside_index_are_rejected(client, tmp_path):
 
     folder = tmp_path / "photos"
     make_image(folder / "red.jpg", color=(220, 30, 30))
-    c.post("/index", json={"folder_path": str(folder)}, headers=h)
-    for _ in range(300):
-        p = c.get("/progress", headers=h).json()
-        if not p["is_running"] and p["phase"] in ("done", "idle"):
-            break
-        time.sleep(0.05)
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    wait_job(c, h, r.json()["job_id"])
 
     outside = tmp_path / "secret.txt"
     outside.write_text("not indexed")
@@ -385,12 +373,8 @@ def test_files_folder_param_is_case_insensitive(client, tmp_path):
 
     folder = tmp_path / "Photos"
     make_image(folder / "red.jpg", color=(220, 30, 30))
-    c.post("/index", json={"folder_path": str(folder)}, headers=h)
-    for _ in range(300):
-        p = c.get("/progress", headers=h).json()
-        if not p["is_running"] and p["phase"] in ("done", "idle"):
-            break
-        time.sleep(0.05)
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    wait_job(c, h, r.json()["job_id"])
 
     exact = c.get("/api/files", params={"folder": str(folder)}, headers=h).json()
     flipped = c.get("/api/files", params={"folder": str(folder).swapcase()}, headers=h).json()
@@ -406,12 +390,8 @@ def test_search_image_upload_validation(client, tmp_path):
 
     folder = tmp_path / "Photos"
     make_image(folder / "red.jpg", color=(220, 30, 30))
-    c.post("/index", json={"folder_path": str(folder)}, headers=h)
-    for _ in range(300):
-        p = c.get("/progress", headers=h).json()
-        if not p["is_running"] and p["phase"] in ("done", "idle"):
-            break
-        time.sleep(0.05)
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    wait_job(c, h, r.json()["job_id"])
 
     img = make_image(tmp_path / "query.png", color=(220, 30, 30))
     with open(img, "rb") as f:
