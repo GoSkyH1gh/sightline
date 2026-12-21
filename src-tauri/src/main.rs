@@ -396,9 +396,30 @@ fn kill_sidecar(app: &tauri::AppHandle) {
         if let Some(mut child) = slot.take() {
             // jobs are durable in SQLite and resume on next boot, so an abrupt
             // kill here is safe; the PID file is removed so the next launch
-            // doesn't try to kill an unrelated reused PID
-            let _ = child.kill();
-            let _ = child.wait();
+            // doesn't try to kill an unrelated reused PID.
+            // A PyInstaller onefile sidecar is a bootloader parent with a python
+            // child: child.kill() only kills the parent and orphans the real
+            // backend, so kill the whole tree on Windows.
+            #[cfg(windows)]
+            {
+                let pid = child.id();
+                let killed_tree = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F", "/T"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !killed_tree {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
     if let Some(d) = data_dir {

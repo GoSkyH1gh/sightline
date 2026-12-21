@@ -20,7 +20,7 @@ if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
 if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Depends
+from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -32,6 +32,9 @@ import subprocess
 import time
 
 from PIL import Image
+
+# cap decoded pixels so a hostile/corrupt upload can't allocate gigabytes
+Image.MAX_IMAGE_PIXELS = 60_000_000
 
 from db import Database
 from jobs import JobQueue
@@ -140,8 +143,12 @@ async def startup_event():
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     try:
-        TOKEN_FILE.write_text(TOKEN)
-        os.chmod(TOKEN_FILE, 0o600)
+        # create with 0600 from the start: write_text+chmod leaves a window
+        # where the bearer token is world-readable
+        fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(TOKEN)
+        os.chmod(TOKEN_FILE, 0o600)  # in case the file pre-existed looser
     except OSError:
         pass  # e.g. non-Windows without chmod semantics
 
@@ -294,8 +301,12 @@ async def search_images(request: SearchRequest):
         return await asyncio.to_thread(
             indexer.search, request.query, request.top_k, request.use_hybrid, request.folder_paths
         )
+    except ValueError as e:
+        # domain error (e.g. index was reset between the check and the call)
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        print(f"[!] search failed: {e}")
+        raise HTTPException(status_code=500, detail="Search failed")
 
 
 @app.get("/image", dependencies=[Depends(require_token)])
@@ -428,17 +439,25 @@ async def retry_job(job_id: int):
     return {"status": "accepted", "job_id": new_id}
 
 
+def _open_in_file_manager(args: list) -> None:
+    import subprocess as sp
+    # explorer exits non-zero for some successful launches; a timeout guards
+    # against a hung file manager freezing the caller
+    sp.run(args, timeout=15, check=False)
+
+
 @app.post("/api/reveal-data-dir", dependencies=[Depends(require_token)])
 async def reveal_data_dir():
     """Open the app's own data directory in the OS file manager."""
-    import subprocess as sp
+    if os.name == "nt":
+        args = ["explorer.exe", str(DATA_DIR)]
+    elif sys.platform == "darwin":
+        args = ["open", str(DATA_DIR)]
+    else:
+        args = ["xdg-open", str(DATA_DIR)]
     try:
-        if os.name == "nt":
-            sp.run(["explorer.exe", str(DATA_DIR)])
-        elif sys.platform == "darwin":
-            sp.run(["open", str(DATA_DIR)])
-        else:
-            sp.run(["xdg-open", str(DATA_DIR)])
+        # subprocess.run blocks; keep it off the event loop
+        await asyncio.to_thread(_open_in_file_manager, args)
         return {"status": "success"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open folder: {e}")
@@ -456,15 +475,15 @@ async def show_in_folder(request: ShowInFolderRequest):
         raise HTTPException(status_code=404, detail="File not found")
     try:
         # explorer exits non-zero for some successful /select launches, so
-        # don't treat a non-zero exit as failure
-        subprocess.run(["explorer.exe", "/select,", str(path.absolute())])
+        # don't treat a non-zero exit as failure; run off the event loop
+        await asyncio.to_thread(_open_in_file_manager, ["explorer.exe", "/select,", str(path.absolute())])
         return {"status": "success"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open explorer: {e}")
 
 
 @app.post("/api/search-image", dependencies=[Depends(require_token)])
-async def search_by_image(file: UploadFile = File(...), top_k: int = 100,
+async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, ge=1, le=1000),
                           folder_paths: Optional[List[str]] = None):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
@@ -483,7 +502,8 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = 100,
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        print(f"[!] image search failed: {e}")
+        raise HTTPException(status_code=500, detail="Search failed")
 
 
 @app.post("/api/search-similar", dependencies=[Depends(require_token)])
@@ -551,24 +571,32 @@ async def render_page(path: str, page: int = 1, width: int = 1200):
     cache = DATA_DIR / "thumbs" / f"{row['hash']}_p{page}_{width}.jpg"
     if not cache.exists():
         try:
-            import pypdfium2 as pdfium
-            doc = pdfium.PdfDocument(row["path"])
-            try:
-                p = doc[page - 1]
-                w, _h = p.get_size()
-                zoom = width / max(w, 1)
-                img = p.render(scale=zoom).to_pil().convert("RGB")
-                tmp = cache.with_name(f".{cache.name}.{os.getpid()}-{time.time_ns()}.tmp")
-                img.save(tmp, format="JPEG", quality=85)
-                tmp.replace(cache)
-            finally:
-                doc.close()
+            # render in a worker thread: a large page can take seconds and must
+            # not freeze every other API call
+            await asyncio.to_thread(_render_pdf_page, row["path"], page, width, cache)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="Source file no longer exists")
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Could not render page: {e}")
+            print(f"[!] render failed for {row['path']} page {page}: {e}")
+            raise HTTPException(status_code=500, detail="Could not render page")
     return FileResponse(cache, media_type="image/jpeg",
                         headers={"Cache-Control": "public, max-age=3600"})
+
+
+def _render_pdf_page(path: str, page: int, width: int, cache: Path) -> None:
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(path)
+    try:
+        p = doc[page - 1]
+        w, h = p.get_size()
+        # clamp both axes so a huge page (e.g. 20000 pt tall) can't OOM
+        zoom = min(width / max(w, 1), 4096 / max(h, 1))
+        img = p.render(scale=zoom).to_pil().convert("RGB")
+        tmp = cache.with_name(f".{cache.name}.{os.getpid()}-{time.time_ns()}.tmp")
+        img.save(tmp, format="JPEG", quality=85)
+        tmp.replace(cache)
+    finally:
+        doc.close()
 
 
 @app.get("/api/timeline", dependencies=[Depends(require_token)])

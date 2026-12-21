@@ -21,6 +21,9 @@ import faiss
 import numpy as np
 from PIL import Image
 
+# cap decoded pixels so a corrupt/huge image can't OOM the worker
+Image.MAX_IMAGE_PIXELS = 60_000_000
+
 from db import Database, utcnow, FILE_COLUMNS_LITE
 from metadata_service import MetadataService
 from models import EmbeddingModel
@@ -676,7 +679,9 @@ class ImageIndexer:
     def _docx_text(path: Path) -> str:
         import zipfile
         with zipfile.ZipFile(path) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "ignore")
+            # read capped: a zip bomb entry could otherwise expand to gigabytes
+            with z.open("word/document.xml") as f:
+                xml = f.read(2_000_000).decode("utf-8", "ignore")
         xml = re.sub(r"</w:p>", "\n", xml)
         return re.sub(r"<[^>]+>", "", xml)
 

@@ -112,6 +112,8 @@ class Database:
             self.conn.executescript(SCHEMA)
             self._migrate()
             self.conn.execute("PRAGMA journal_mode=WAL")
+            # a second process on the same data dir must wait, not fail instantly
+            self.conn.execute("PRAGMA busy_timeout=5000")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.commit()
 

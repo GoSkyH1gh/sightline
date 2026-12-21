@@ -74,13 +74,14 @@ class FolderWatcher:
 
     def add_watch(self, folder_path: str):
         path = Path(folder_path).resolve()
-        if not path.exists() or str(path) in self.watches:
-            return
-        handler = FolderWatchHandler(
-            on_change=self._trigger_index,
-            supported_formats=self.indexer.SUPPORTED_FORMATS,
-        )
-        self.watches[str(path)] = self.observer.schedule(handler, str(path), recursive=True)
+        with self._debounce_lock:
+            if not path.exists() or str(path) in self.watches:
+                return
+            handler = FolderWatchHandler(
+                on_change=self._trigger_index,
+                supported_formats=self.indexer.SUPPORTED_FORMATS,
+            )
+            self.watches[str(path)] = self.observer.schedule(handler, str(path), recursive=True)
         print(f"[watcher] Now watching: {path}")
 
     def pause_all(self):
@@ -100,13 +101,14 @@ class FolderWatcher:
 
     def remove_watch(self, folder_path: str):
         path = str(Path(folder_path).resolve())
-        if path in self.watches:
-            try:
-                self.observer.unschedule(self.watches[path])
-                del self.watches[path]
-                print(f"[watcher] Stopped watching: {path}")
-            except Exception as e:
-                print(f"[watcher] Failed to stop watch for {path}: {e}")
+        with self._debounce_lock:
+            if path in self.watches:
+                try:
+                    self.observer.unschedule(self.watches[path])
+                    del self.watches[path]
+                    print(f"[watcher] Stopped watching: {path}")
+                except Exception as e:
+                    print(f"[watcher] Failed to stop watch for {path}: {e}")
 
     def _trigger_index(self, folder_path: Path):
         # Walk up to the watched root so the job covers the whole tree. Events
@@ -115,7 +117,11 @@ class FolderWatcher:
         # Uses the in-memory watch list, not a DB query per event.
         target = os.path.normcase(str(folder_path))
         root = None
-        for watched in self.watches:
+        # snapshot under the lock: add/remove_watch run on API threads and a
+        # mutation mid-iteration would drop the event
+        with self._debounce_lock:
+            watched_list = list(self.watches)
+        for watched in watched_list:
             w = os.path.normcase(watched)
             if target == w or target.startswith(w + os.sep):
                 root = watched
