@@ -56,13 +56,14 @@ start.bat               # backend on 127.0.0.1:8000 + Vite on :5173
 Build an installer:
 
 ```bash
-# 1. bundle the Python sidecar as a single exe (one-time, needs pyinstaller in the venv)
-cd backend && uv pip install pyinstaller && uv run pyinstaller ../scripts/sightline-backend.spec
-mkdir -p ../src-tauri/resources && cp dist/sightline-backend.exe ../src-tauri/resources/
-# 2. enable externalBin in src-tauri/tauri.conf.json:
-#    "bundle": { "targets": "nsis", "externalBin": ["resources/sightline-backend.exe"], ... }
-# 3. build
-pnpm build              # tauri build -> src-tauri/target/release/bundle
+powershell -File scripts/build-release.ps1
+# 1. PyInstaller sidecar exe -> src-tauri/resources-dist/sightline-backend.exe
+# 2. pnpm build (frontend) + cargo tauri build
+# To embed the sidecar in the installer payload, add it to tauri.conf.json:
+#   "bundle": { "targets": "nsis", "externalBin": ["resources-dist/sightline-backend"] }
+# (the file must exist at build time, which is why step 1 runs first).
+# Alternatively ship sightline-backend.exe next to sightline.exe: the shell
+# also looks there, no bundling needed.
 ```
 
 The shell prefers the bundled `sightline-backend.exe`; without it (dev), it runs
