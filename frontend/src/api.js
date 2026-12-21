@@ -3,7 +3,9 @@
 // the token comes from the Rust shell (invoke('backend_token')); in browser
 // dev mode it is fetched from /dev/token (only exposed when SIGHTLINE_DEV=1).
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
+// In dev this is the fixed local sidecar; inside Tauri the shell picks a
+// per-launch port and hands us the base URL via the backend_base_url command.
+let API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
 let token = null
 
@@ -21,6 +23,11 @@ export class ApiError extends Error {
 export async function initApi() {
   if (isTauri()) {
     const { invoke } = await import('@tauri-apps/api/core')
+    // the shell starts the sidecar on a per-launch port; learn where it lives
+    try {
+      const base = await invoke('backend_base_url')
+      if (base) API_URL = base
+    } catch { /* keep the default; the token poll below reports the real error */ }
     // The sidecar loads the CLIP model on boot, which can take a while on
     // first run; poll the shell until the backend token is available.
     const deadline = Date.now() + 180_000

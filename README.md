@@ -56,8 +56,20 @@ start.bat               # backend on 127.0.0.1:8000 + Vite on :5173
 Build an installer:
 
 ```bash
+# 1. bundle the Python sidecar as a single exe (one-time, needs pyinstaller in the venv)
+cd backend && uv pip install pyinstaller && uv run pyinstaller ../scripts/sightline-backend.spec
+mkdir -p ../src-tauri/resources && cp dist/sightline-backend.exe ../src-tauri/resources/
+# 2. enable externalBin in src-tauri/tauri.conf.json:
+#    "bundle": { "targets": "nsis", "externalBin": ["resources/sightline-backend.exe"], ... }
+# 3. build
 pnpm build              # tauri build -> src-tauri/target/release/bundle
 ```
+
+The shell prefers the bundled `sightline-backend.exe`; without it (dev), it runs
+`backend/main.py` with the project venv's Python. On every launch it picks a free
+127.0.0.1 port, passes a fresh bearer token via `SIGHTLINE_TOKEN`, kills any
+stale sidecar from a previous run (PID file), logs sidecar output to
+`sidecar.log` in the data dir, and respawns the sidecar if it dies mid-session.
 
 ## Tests
 

@@ -250,8 +250,10 @@ export default function App() {
       } catch (e) {
         if (cancelled) return
         failCountRef.current += 1
-        if (!statusRef.current) setFatal(e)
-        else if (failCountRef.current >= 2) setBackendDown(true)
+        // while the sidecar is still starting (first launch loads the model),
+        // tolerate several failed polls before declaring the backend down
+        if (!statusRef.current && failCountRef.current >= 6) setFatal(e)
+        else if (statusRef.current && failCountRef.current >= 2) setBackendDown(true)
         schedule(5000) // retry a bit faster while the backend is down
       }
     }
