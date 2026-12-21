@@ -265,7 +265,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     if (p === '/api/jobs' && method === 'GET') return json(route, state.jobs)
     if (p === '/search' && method === 'POST') {
       const folders = Array.isArray(body.folder_paths) ? (body.folder_paths as string[]) : null
-      const rows = searchRows(String(body.query ?? ''), folders)
+      const topK = Number(body.top_k || 300)
+      const rows = searchRows(String(body.query ?? ''), folders).slice(0, Math.max(1, topK))
       if (opts.searchDelay) {
         await new Promise((r) => setTimeout(r, opts.searchDelay))
         return json(route, rows)

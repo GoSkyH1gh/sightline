@@ -49,6 +49,14 @@ class JobQueue:
     def stop(self) -> None:
         self._stop = True
         self._wake.set()
+        # unpause any running job so it doesn't block in wait_if_paused forever
+        try:
+            self.db.execute(
+                "UPDATE jobs SET phase = 'running', updated_at = ? WHERE status = 'running' AND phase = 'paused'",
+                (utcnow(),),
+            )
+        except Exception:
+            pass
         if self._thread:
             self._thread.join(timeout=10)
 

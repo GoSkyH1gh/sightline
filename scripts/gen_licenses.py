@@ -36,7 +36,12 @@ OUT = os.path.join(FRONTEND, "src", "licenses.json")
 
 def run(cmd, cwd):
     # cargo metadata output can contain non-UTF-8 bytes; never crash on decode
-    out = subprocess.run(cmd, cwd=cwd, capture_output=True, check=True).stdout
+    try:
+        out = subprocess.run(cmd, cwd=cwd, capture_output=True, check=True).stdout
+    except FileNotFoundError:
+        sys.exit(f"error: '{cmd[0]}' was not found on PATH; install it and re-run (see AGENTS.md)")
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"error: {' '.join(cmd)} failed ({e.returncode}): {e.stderr.decode(errors='replace')[:500]}")
     return out.decode("utf-8", errors="replace")
 
 

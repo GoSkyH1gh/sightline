@@ -204,29 +204,36 @@ class ImageIndexer:
                 self.index = idx
                 print(f"[+] Loaded FAISS index with {idx.ntotal} vectors")
             except Exception as e:
-                print(f"[!] Could not load FAISS index ({e}); starting empty")
+                # quarantine the unreadable file for inspection instead of
+                # leaving it to fail again on every boot; the reconcile pass
+                # below drops only the rows that truly have no vector
+                try:
+                    quarantine = self.index_path.with_name(f"{self.index_path.name}.corrupt-{int(time.time())}")
+                    os.replace(self.index_path, quarantine)
+                    print(f"[!] Could not load FAISS index ({e}); moved aside as {quarantine.name}")
+                except OSError:
+                    print(f"[!] Could not load FAISS index ({e}); starting empty")
                 self.index = None
 
         self.tombstones = {r["id"] for r in self.db.query("SELECT id FROM vector_tombstones")}
 
         if self.index is None:
-            if self.db.count_files() > 0:
-                print("[!] DB has files but no vector index; clearing metadata (will re-index)")
-                self.db.execute("DELETE FROM files")
-                self.db.execute("DELETE FROM vector_tombstones")
-                self.tombstones = set()
             self.index = self._new_index(dim)
             self.db.set_setting("model_name", self.model.model_name)
+            # no blanket DELETE FROM files here: rows without a vector are
+            # found and removed one by one in the reconcile pass below
 
         # Reconcile: a crash between DB insert and FAISS save leaves rows whose
         # vector never landed. Drop those rows so the next folder scan re-indexes
         # them (an unchanged-mtime row without a vector would otherwise be kept).
+        # One set difference over the id map, not a reconstruct call per row.
         rows = self.db.query("SELECT id FROM files")
-        missing = []
-        for start in range(0, len(rows), 1000):
-            for r in rows[start:start + 1000]:
-                if self._reconstruct_or_none(r["id"]) is None:
-                    missing.append(r["id"])
+        db_ids = {r["id"] for r in rows}
+        if self.index is not None and hasattr(self.index, "id_map"):
+            index_ids = set(faiss.vector_to_array(self.index.id_map).tolist())
+        else:
+            index_ids = set()
+        missing = sorted(db_ids - index_ids)
         if missing:
             print(f"[!] {len(missing)} file rows missing vectors; removing so they re-index")
             self.remove_vector_ids(missing)
@@ -234,12 +241,22 @@ class ImageIndexer:
 
     def _save_index(self):
         with self.lock:
-            if self.index is not None:
-                # write-then-rename: a crash mid-write leaves the old index
-                # intact instead of corrupting it (which used to wipe metadata)
+            if self.index is None:
+                return
+            # cloning lets the (possibly multi-GB) write happen outside the
+            # lock so search stays responsive while the index is saved
+            clone = faiss.clone_index(self.index) if hasattr(faiss, "clone_index") else None
+            if clone is None:
+                # no clone support: write under the lock (correct, just slower)
                 tmp = self.index_path.parent / (self.index_path.name + ".tmp")
                 faiss.write_index(self.index, str(tmp))
                 os.replace(tmp, self.index_path)
+                return
+        # write-then-rename outside the lock: a crash mid-write leaves the old
+        # index intact instead of corrupting it
+        tmp = self.index_path.parent / (self.index_path.name + ".tmp")
+        faiss.write_index(clone, str(tmp))
+        os.replace(tmp, self.index_path)
 
     # ------------------------------------------------------------- indexing
 

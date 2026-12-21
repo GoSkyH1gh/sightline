@@ -17,6 +17,9 @@ export function useModal(ref: RefObject<HTMLElement | null>, active: boolean, on
     triggerRef.current = document.activeElement
     const root = ref.current
     if (!root) return
+    // modal means modal: freeze the page behind the overlay
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     const focusables = () => Array.from(
       root.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'),
     ).filter((el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0)
@@ -46,6 +49,7 @@ export function useModal(ref: RefObject<HTMLElement | null>, active: boolean, on
     document.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('keydown', onKey, true)
+      document.body.style.overflow = prevOverflow
       const t = triggerRef.current
       if (t && document.contains(t)) (t as HTMLElement).focus()
     }

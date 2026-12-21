@@ -80,3 +80,17 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - Decisions: kept in-card "Delete" (card is the object; aria-label is "Delete <label>");
   kept generic "Try again" on shared RetryButton (the surrounding state names the object).
 - Gates: ui:check 109/109, backend 44/44, typecheck/lint/build clean.
+
+## 2026-12-21 22:20 — interaction batch (audit-interactions) + perf highs (audit-perf-read)
+- Search race: one shared seq + abort across text/visual/similar lanes; only the newest response writes results (tested with reversed latency).
+- Drop handling: overlay only for real file drags; image drop accepted by extension when MIME is empty; drops behind any open overlay are ignored; empty drop hints at Settings > Library; paste of an image triggers visual search (tested).
+- Emptying the search field returns to browse mode (tested).
+- Folder add/re-index/remove and model switch have in-flight guards (no double-queued jobs); error toasts now say what to do next.
+- Modal scroll lock: useModal freezes body scroll + overscroll-behavior contain (tested: wheel over Settings doesn't scroll the grid).
+- DocumentView: wheel scrolls the extracted-text panel itself.
+- PhotoGrid: O(log n) windowing (memoized offset table + binary search, rAF-throttled scroll), measured month-header height instead of hardcoded 44, memoized Cell kills the per-render context-menu closure, roving tabindex (one tab stop per grid, tested).
+- loadMore offset reads a ref (no skipped pages on concurrent refresh); Thumb retry timer cleared on unmount.
+- Folder filter options with duplicate basenames show the parent dir.
+- Perf: boot reconcile is one id-set difference over the FAISS id map (was per-row reconstruct); blob cache has per-kind hard caps (thumbs 600, full images 12) with true-LRU fallback; thumb IO rootMargin 400->150; mock honors top_k.
+- Backend: atomic claim_next_job (BEGIN IMMEDIATE + conditional UPDATE); corrupt faiss.index quarantined instead of blanket metadata wipe; _save_index clones and writes outside the lock; PDF render caps both axes at 4096px; remove-file tombstone+delete in one transaction; generic 500s on explorer/similar routes; jobs.stop() unpauses; data-dir lock file (second process exits with a clear message); boot progress copy de-jargonated; gen_licenses friendly errors; embed.rs passes a held listen fd to uvicorn (port race gone), cargo check clean.
+- Gates: ui:check 115/115, backend 44/44, typecheck/lint/build/cargo clean.

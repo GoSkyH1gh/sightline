@@ -1480,6 +1480,7 @@ input, select { font: inherit; color: inherit; }
 /* fullscreen overlays (Settings, duplicates review): the grid stays mounted
    behind and never shifts */
 .overlay-full {
+  overscroll-behavior: contain;
   position: fixed;
   inset: 0;
   z-index: 90;

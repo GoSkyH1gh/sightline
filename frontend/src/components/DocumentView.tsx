@@ -77,7 +77,13 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
     document.body.style.overflow = 'hidden'
     // same scroll lock as the photo viewer: the page behind never scrolls
     const backdrop = backdropRef.current
-    const onWheel = (e: WheelEvent) => { e.preventDefault(); e.stopPropagation() }
+    const onWheel = (e: WheelEvent) => {
+      // the extracted-text panel scrolls itself; everything else stays locked
+      const panel = backdrop?.querySelector('.doc-text')
+      if (panel && panel.contains(e.target as Node)) return
+      e.preventDefault()
+      e.stopPropagation()
+    }
     const onTouch = (e: TouchEvent) => { e.preventDefault() }
     backdrop?.addEventListener('wheel', onWheel, { passive: false })
     backdrop?.addEventListener('touchmove', onTouch, { passive: false })

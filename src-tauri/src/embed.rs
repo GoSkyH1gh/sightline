@@ -19,6 +19,10 @@ use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::io::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::io::AsRawSocket;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -199,6 +203,7 @@ impl Reporter {
 pub struct BackendState {
     pub port: u16,
     pub base_url: String,
+    listener: Option<TcpListener>, // holds the bound socket for the backend's fd
     /// Filled only after the readiness probe passes; the frontend polls
     /// backend_token until then (boot screen shows meanwhile).
     pub token: Option<String>,
@@ -216,6 +221,7 @@ impl BackendState {
             token: None,
             error: Some(error),
             server: None,
+            listener: None,
         }
     }
 }
@@ -235,8 +241,22 @@ pub fn random_string(len: usize) -> String {
         .collect()
 }
 
-pub fn free_port() -> Option<u16> {
-    TcpListener::bind(("127.0.0.1", 0)).ok()?.local_addr().ok().map(|a| a.port())
+/// Bind 127.0.0.1:0 and keep the listener alive; the port is handed to the
+/// backend as a socket fd, so the socket stays bound continuously and the
+/// old bind-then-release-then-rebind race disappears.
+pub fn bind_listener() -> Option<(TcpListener, u16)> {
+    let l = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    let port = l.local_addr().ok()?.port();
+    Some((l, port))
+}
+
+#[cfg(unix)]
+fn raw_fd(l: &TcpListener) -> i64 {
+    l.as_raw_fd() as i64
+}
+#[cfg(windows)]
+fn raw_fd(l: &TcpListener) -> i64 {
+    l.as_raw_socket() as i64
 }
 
 /// Minimal HTTP/1.1 GET over a raw socket (no extra deps).
@@ -348,7 +368,8 @@ pub fn start(
     log_ring: Arc<LogRing>,
 ) -> Result<Arc<Mutex<BackendState>>, String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
-    let port = free_port().ok_or("no free port")?;
+    let (listener, port) = bind_listener().ok_or("no free port")?;
+    let listen_fd = raw_fd(&listener);
     let token = random_string(43);
     let boot_id = random_string(16);
     set_backend_env(data_dir, port, &token, &boot_id, paths);
@@ -359,6 +380,7 @@ pub fn start(
         token: None,
         error: None,
         server: None,
+        listener: Some(listener),
     }));
 
     let (tx, rx) = channel::<Result<(), String>>();
@@ -379,6 +401,7 @@ pub fn start(
             globals.set_item("VENV_SITE", paths.site_packages.to_string_lossy().as_ref())?;
             globals.set_item("VENV_PY", paths.python_exe.to_string_lossy().as_ref())?;
             globals.set_item("PORT", port)?;
+            globals.set_item("LISTEN_FD", listen_fd)?;
             let code = CString::new(
                 r#"
 import sys, site, threading, traceback
@@ -389,7 +412,7 @@ sys.executable = VENV_PY
 import uvicorn
 import main as backend_main  # FastAPI app; __main__ guard prevents auto-start
 server = uvicorn.Server(uvicorn.Config(
-    backend_main.app, host="127.0.0.1", port=PORT, loop="asyncio", http="auto", workers=1,
+    backend_main.app, fd=LISTEN_FD, loop="asyncio", http="auto", workers=1,
 ))
 def _run():
     try:
@@ -472,6 +495,8 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
 /// process is exiting anyway and finalizing with live Python threads can hang.
 pub fn stop(state: &Arc<Mutex<BackendState>>) {
     let server = with_state(state, |st| st.server.take());
+    // release the bound socket only after uvicorn has been told to exit
+    with_state(state, |st| st.listener.take());
     if let Some(server) = server {
         Python::attach(|py| {
             let _ = server.bind(py).setattr("should_exit", true);

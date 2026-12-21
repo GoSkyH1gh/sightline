@@ -98,7 +98,12 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
             <Select
               ariaLabel="Folder"
               value={value.folder}
-              options={[{ value: '', label: 'All folders' }, ...folders.map((f) => ({ value: f, label: f.split(/[\\/]/).filter(Boolean).pop() || f }))]}
+              options={[{ value: '', label: 'All folders' }, ...folders.map((f) => {
+                const parts = f.split(/[\/]/).filter(Boolean)
+                const base = parts.pop() || f
+                const parent = parts.pop()
+                return { value: f, label: parent ? `${base} (${parent})` : base }
+              })]}
               onChange={(v) => set({ folder: v })}
             />
           </div>

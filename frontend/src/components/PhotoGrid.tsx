@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
@@ -39,25 +39,79 @@ const GAP = 10
 const BUFFER_ROWS = 5
 
 type Row =
-  | { type: 'head'; ym: string; count: number; h: number }
-  | { type: 'item'; item: FileRow; h: number }
+  | { type: 'head'; ym: string; count: number }
+  | { type: 'item'; item: FileRow }
+
+/** first index with offsets[i] >= v (offsets is sorted ascending) */
+const lowerBound = (offsets: ArrayLike<number>, v: number): number => {
+  let lo = 0
+  let hi = offsets.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (offsets[mid] < v) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+interface CellProps {
+  item: FileRow
+  tabIndex: number
+  onOpen?: (item: FileRow) => void
+  onSimilar?: (item: FileRow) => void
+  onReveal?: (item: FileRow) => void
+  onContextMenu?: (item: FileRow, x: number, y: number) => void
+  onCellFocus: (item: FileRow) => void
+  badge: ReactNode
+}
+
+// Memoized per cell so a scroll-driven range change doesn't re-render every
+// mounted Thumb (the context-menu closure is stable per item).
+const Cell = memo(function Cell({ item, tabIndex, onOpen, onSimilar, onReveal, onContextMenu, onCellFocus, badge }: CellProps) {
+  const onCtx = useCallback(
+    (e: ReactMouseEvent) => {
+      e.preventDefault()
+      onContextMenu?.(item, e.clientX, e.clientY)
+    },
+    [item, onContextMenu],
+  )
+  return (
+    <div role="listitem">
+      <Thumb
+        item={item}
+        onOpen={onOpen}
+        onSimilar={onSimilar}
+        onReveal={onReveal}
+        badge={badge}
+        tabIndex={tabIndex}
+        onCellFocus={onCellFocus}
+        onContextMenu={onContextMenu ? onCtx : undefined}
+      />
+    </div>
+  )
+})
 
 /**
  * The one grid. Flat (Relevance) or grouped under sticky month headers
  * (Date). Arrow-key navigation works across all mounted thumbnails,
  * including across month headers, by comparing visual rows (offsetTop).
  * Large grids are windowed: mounted cells stay bounded no matter how many
- * rows are loaded.
+ * rows are loaded, and the visible range is found by binary search over a
+ * memoized offset table, so scrolling stays O(log n) instead of O(rows).
  */
 const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount = 24, groupByMonth = false, onOpen, onSimilar, onReveal, onContextMenu, badgeFor, label = 'Photos' }: PhotoGridProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [range, setRange] = useState<[number, number]>([0, Infinity])
+  const [width, setWidth] = useState(1280)
+  const [headH, setHeadH] = useState(44)
+  // roving tabindex: exactly one cell is in the tab order at a time
+  const [rovingKey, setRovingKey] = useState<string | null>(null)
 
-  const cells = () => Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('button.thumb') ?? [])
+  const keyOf = (item: FileRow) => String(item.id ?? item.image_path)
 
-  // row model: headers (Date view) and item cells; each row carries its height
+  // row model: headers (Date view) and item cells
   const rows = useMemo<Row[]>(() => {
-    if (!groupByMonth) return items.map((item) => ({ type: 'item', item, h: 0 }))
+    if (!groupByMonth) return items.map((item) => ({ type: 'item', item }))
     const groups = new Map<string, FileRow[]>()
     for (const item of items) {
       const ym = ymOf(item) || 'unknown'
@@ -68,62 +122,76 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount 
     const out: Row[] = []
     for (const ym of months) {
       const group = groups.get(ym)!
-      out.push({ type: 'head', ym, count: group.length, h: 0 })
-      for (const item of group) out.push({ type: 'item', item, h: 0 })
+      out.push({ type: 'head', ym, count: group.length })
+      for (const item of group) out.push({ type: 'item', item })
     }
     return out
   }, [items, groupByMonth])
 
   const windowed = rows.length > WINDOW_THRESHOLD
 
-  // measure cell geometry (square cells: height == column width) and keep the
-  // mounted slice in sync with scroll + resize
+  // geometry: offset table memoized per rows/width/header-height, so scroll
+  // handling and render never rebuild an O(rows) structure per event
+  const geo = useMemo(() => {
+    const cols = Math.max(1, Math.floor((width + GAP) / (CELL_MIN + GAP)))
+    const rowH = (width - (cols - 1) * GAP) / cols + GAP
+    const offsets = new Array<number>(rows.length + 1)
+    let y = 0
+    for (let i = 0; i < rows.length; i++) {
+      offsets[i] = y
+      y += rows[i].type === 'head' ? headH : rowH
+    }
+    offsets[rows.length] = y
+    return { cols, rowH, offsets, total: y }
+  }, [rows, width, headH])
+
+  const cells = () => Array.from(rootRef.current?.querySelectorAll<HTMLButtonElement>('button.thumb') ?? [])
+
+  // keep the mounted slice in sync with scroll + resize (rAF-throttled)
   useEffect(() => {
     if (!windowed) return
     const root = rootRef.current
     if (!root) return
     const scroller = (root.closest('.main') as HTMLElement | null) ?? null
+    let raf = 0
     const measure = () => {
-      const w = root.clientWidth
-      const cols = Math.max(1, Math.floor((w + GAP) / (CELL_MIN + GAP)))
-      const colW = (w - (cols - 1) * GAP) / cols
-      const rowH = colW + GAP
-      const headH = 44
-      // fill in row heights
-      let y = 0
-      const offsets = new Array<number>(rows.length + 1)
-      for (let i = 0; i < rows.length; i++) {
-        offsets[i] = y
-        y += rows[i].type === 'head' ? headH : rowH
+      raf = 0
+      // measure a real month header once it's rendered (margins included)
+      const h = root.querySelector('.month-head') as HTMLElement | null
+      if (h) {
+        const cs = getComputedStyle(h)
+        const mh = h.offsetHeight + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom)
+        if (Math.abs(mh - headH) > 0.5) setHeadH(mh)
       }
-      offsets[rows.length] = y
       const st = scroller ? scroller.scrollTop : window.scrollY
       const vh = scroller ? scroller.clientHeight : window.innerHeight
-      // first row whose bottom is below the scroll top, minus buffer
-      let first = 0
-      while (first < rows.length - 1 && offsets[first + 1] <= st) first++
-      first = Math.max(0, first - BUFFER_ROWS)
+      const { offsets, rowH } = geo
       const budget = vh + 2 * BUFFER_ROWS * rowH
-      let last = first
-      while (last < rows.length && offsets[last] < st + budget) last++
+      const first = Math.max(0, lowerBound(offsets, st) - 1 - BUFFER_ROWS)
+      const last = Math.min(offsets.length - 1, lowerBound(offsets, st + budget) + BUFFER_ROWS)
       setRange((prev) => (prev[0] === first && prev[1] === last ? prev : [first, last]))
     }
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(measure) }
+    const onResize = () => {
+      setWidth(root.clientWidth)
+      if (!raf) raf = requestAnimationFrame(measure)
+    }
     measure()
-    const onScroll = () => measure()
     scroller?.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('scroll', onScroll, { passive: true })
-    const ro = new ResizeObserver(measure)
+    const ro = new ResizeObserver(onResize)
     ro.observe(root)
     return () => {
+      if (raf) cancelAnimationFrame(raf)
       scroller?.removeEventListener('scroll', onScroll)
       window.removeEventListener('scroll', onScroll)
       ro.disconnect()
     }
-  }, [windowed, rows])
+  }, [windowed, headH, geo])
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const cellsNow = cells()
-    // focus may be on a cell's action button (find similar / show in folder);
+    // focus may be on a cell's action button (find similar / open in folder);
     // arrow math still works from there by resolving the cell's thumb
     const active = document.activeElement as HTMLElement | null
     const owner = active?.closest('[role="listitem"]')?.querySelector('button.thumb') as HTMLButtonElement | null
@@ -156,10 +224,23 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount 
     }
   }
 
-  const onCellContext = (item: FileRow) => (e: ReactMouseEvent) => {
-    e.preventDefault()
-    onContextMenu?.(item, e.clientX, e.clientY)
-  }
+  const onCellFocus = useCallback((item: FileRow) => setRovingKey(keyOf(item)), [])
+  const activeKey = rovingKey ?? (items.length > 0 ? keyOf(items[0]) : null)
+  const cellTab = (item: FileRow) => (keyOf(item) === activeKey ? 0 : -1)
+
+  const renderCell = (item: FileRow) => (
+    <Cell
+      key={keyOf(item)}
+      item={item}
+      tabIndex={cellTab(item)}
+      onOpen={onOpen}
+      onSimilar={onSimilar}
+      onReveal={onReveal}
+      onContextMenu={onContextMenu}
+      onCellFocus={onCellFocus}
+      badge={badgeFor ? badgeFor(item) : null}
+    />
+  )
 
   if (loading) {
     return (
@@ -171,41 +252,27 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount 
     )
   }
 
-  const cell = (item: FileRow, key: string | number) => (
-    <div role="listitem" key={key}>
-      <Thumb item={item} onOpen={onOpen} onSimilar={onSimilar} onReveal={onReveal} badge={badgeFor ? badgeFor(item) : null} onContextMenu={onContextMenu ? onCellContext(item) : undefined} />
-    </div>
-  )
-
   if (!windowed) {
     if (!groupByMonth) {
       return (
         <div className="grid" ref={rootRef} role="list" aria-label={label} aria-busy={busy || undefined} onKeyDown={onKeyDown}>
-          {items.map((item) => cell(item, item.id ?? item.image_path))}
+          {items.map(renderCell)}
         </div>
       )
     }
-    const groups = new Map<string, FileRow[]>()
-    for (const item of items) {
-      const ym = ymOf(item) || 'unknown'
-      if (!groups.has(ym)) groups.set(ym, [])
-      groups.get(ym)!.push(item)
-    }
-    const months = [...groups.keys()].sort((a, b) => b.localeCompare(a))
+    // grouped non-windowed path reuses the memoized rows (no re-grouping)
     return (
       <div className="grid grid-months" ref={rootRef} role="list" aria-label={label} aria-busy={busy || undefined} onKeyDown={onKeyDown}>
-        {months.map((ym) => {
-          const group = groups.get(ym)!
-          return (
-            <Fragment key={`h-${ym}`}>
-              <h2 className="month-head" aria-label={ym === 'unknown' ? 'No date' : monthLabel(ym)}>
-                {ym === 'unknown' ? 'No date' : monthLabel(ym)}
-                <span className="month-count">{group.length.toLocaleString()} {group.length === 1 ? 'file' : 'files'}</span>
-              </h2>
-              {group.map((item) => cell(item, item.id ?? item.image_path))}
-            </Fragment>
-          )
-        })}
+        {rows.map((row) =>
+          row.type === 'head' ? (
+            <h2 key={`h-${row.ym}`} className="month-head" aria-label={row.ym === 'unknown' ? 'No date' : monthLabel(row.ym)}>
+              {row.ym === 'unknown' ? 'No date' : monthLabel(row.ym)}
+              <span className="month-count">{row.count.toLocaleString()} {row.count === 1 ? 'file' : 'files'}</span>
+            </h2>
+          ) : (
+            renderCell(row.item)
+          ),
+        )}
       </div>
     )
   }
@@ -213,36 +280,24 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount 
   // windowed: spacer rows reserve the offscreen space so the scrollbar and
   // layout stay stable; sticky month headers keep working (no transforms)
   const [start, end] = range
-  const root = rootRef.current
-  const w = root?.clientWidth ?? 1280
-  const cols = Math.max(1, Math.floor((w + GAP) / (CELL_MIN + GAP)))
-  const rowH = (w - (cols - 1) * GAP) / cols + GAP
-  let topH = 0
-  let bottomH = 0
-  {
-    let y = 0
-    const offsets = new Array<number>(rows.length + 1)
-    for (let i = 0; i < rows.length; i++) { offsets[i] = y; y += rows[i].type === 'head' ? 44 : rowH }
-    offsets[rows.length] = y
-    topH = offsets[Math.min(start, rows.length)]
-    bottomH = offsets[rows.length] - offsets[Math.min(end, rows.length)]
-  }
+  const { offsets } = geo
   const s = Math.min(start, rows.length)
   const e = Math.min(end, rows.length)
+  const topH = offsets[s]
+  const bottomH = geo.total - offsets[e]
   return (
     <div className={`grid${groupByMonth ? ' grid-months' : ''}`} ref={rootRef} role="list" aria-label={label} aria-busy={busy || undefined} onKeyDown={onKeyDown}>
       {s > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: topH }} />}
-      {rows.slice(s, e).map((row, i) => {
-        if (row.type === 'head') {
-          return (
-            <h2 key={`h-${row.ym}`} className="month-head" aria-label={row.ym === 'unknown' ? 'No date' : monthLabel(row.ym)}>
-              {row.ym === 'unknown' ? 'No date' : monthLabel(row.ym)}
-              <span className="month-count">{row.count.toLocaleString()} {row.count === 1 ? 'file' : 'files'}</span>
-            </h2>
-          )
-        }
-        return cell(row.item, row.item.id ?? row.item.image_path ?? `w-${s + i}`)
-      })}
+      {rows.slice(s, e).map((row) =>
+        row.type === 'head' ? (
+          <h2 key={`h-${row.ym}`} className="month-head" aria-label={row.ym === 'unknown' ? 'No date' : monthLabel(row.ym)}>
+            {row.ym === 'unknown' ? 'No date' : monthLabel(row.ym)}
+            <span className="month-count">{row.count.toLocaleString()} {row.count === 1 ? 'file' : 'files'}</span>
+          </h2>
+        ) : (
+          renderCell(row.item)
+        ),
+      )}
       {e < rows.length && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: bottomH }} />}
     </div>
   )

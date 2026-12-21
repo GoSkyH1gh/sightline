@@ -13,6 +13,9 @@ interface ThumbProps {
   onReveal?: (item: FileRow) => void
   onContextMenu?: (e: ReactMouseEvent) => void
   badge?: ReactNode
+  /** roving tabindex for grid keyboard navigation */
+  tabIndex?: number
+  onCellFocus?: (item: FileRow) => void
 }
 
 /**
@@ -22,7 +25,7 @@ interface ThumbProps {
  * are sibling buttons overlaid on top (no nested interactive elements).
  * Fetches start only when the cell scrolls near the viewport (IntersectionObserver).
  */
-const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContextMenu, badge }: ThumbProps) {
+const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContextMenu, badge, tabIndex, onCellFocus }: ThumbProps) {
   // `loadedFor` tracks which path the current src belongs to, so switching
   // images never flashes the previous picture (and no sync setState in effects).
   const [src, setSrc] = useState<string | null>(null)
@@ -41,7 +44,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
         setVisible(true)
         io.disconnect()
       }
-    }, { rootMargin: '400px 0px' })
+    }, { rootMargin: '150px 0px' })
     io.observe(el)
     return () => io.disconnect()
   }, [visible])
@@ -50,6 +53,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
     if (!visible || loadedFor === item.image_path) return
     let cancelled = false
     let attempts = 0
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
     const load = () => {
       setDecodeFailed(false)
       thumbUrl(item.image_path)
@@ -59,12 +63,12 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
           attempts += 1
           // transient failures (e.g. backend restarted mid-session) get a
           // couple of retries before we give up and show the error badge
-          if (attempts < 3) setTimeout(load, 800 * attempts)
+          if (attempts < 3) retryTimer = setTimeout(load, 800 * attempts)
           else setLoadedFor(item.image_path)
         })
     }
     load()
-    return () => { cancelled = true }
+    return () => { cancelled = true; if (retryTimer) clearTimeout(retryTimer) }
   }, [item.image_path, loadedFor, visible])
 
   const ready = loadedFor === item.image_path
@@ -77,6 +81,8 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
       <button
         type="button"
         className="thumb"
+        tabIndex={tabIndex ?? 0}
+        onFocus={() => onCellFocus?.(item)}
         onClick={() => onOpen?.(item)}
         onContextMenu={onContextMenu}
         aria-label={`Open ${kind === 'image' ? 'image' : 'document'} ${item.image_path}`}

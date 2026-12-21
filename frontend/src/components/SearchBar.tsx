@@ -36,6 +36,7 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch, onCle
   const submit = (q: string) => {
     const query = q.trim()
     if (query) onSearch(query)
+    else onClear?.() // empty field = back to the whole library
   }
 
   const onChange = (e: ChangeEvent<HTMLInputElement>) => {

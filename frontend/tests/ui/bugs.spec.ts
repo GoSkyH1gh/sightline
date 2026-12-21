@@ -118,3 +118,119 @@ test('double-clicking Pause sends only one pause request', async ({ page }) => {
   await page.waitForTimeout(800)
   expect(pauses, `pause posted ${pauses} times`).toBe(1)
 })
+
+test('a slow earlier search cannot overwrite a newer one', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  // first /search is artificially slow; later ones answer immediately
+  let n = 0
+  await page.route(`${API}/search`, async (route) => {
+    n += 1
+    if (n === 1) {
+      await new Promise((r) => setTimeout(r, 1500))
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([{ id: 999, image_path: '/fixtures/photos/stale.jpg', thumb: null, date_taken: '2026-01-01', indexed_at: '2026-01-01', width: 10, height: 10, kind: 'image', pages: null, gps_lat: null, gps_lon: null, score: 0.9, folder: '/fixtures/photos', hash: 'stale' }]),
+      })
+      return
+    }
+    await route.continue()
+  })
+  await page.goto('/')
+  const search = page.getByRole('searchbox', { name: 'Search your files' })
+  await search.fill('zzz stale')
+  await search.fill('photos')
+  await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
+  await page.waitForTimeout(2000) // let the slow first response land (or be aborted)
+  await expect(page.locator('.gallery-head')).toContainText('photos')
+  await expect(page.locator('.gallery-head')).not.toContainText('zzz')
+  await expect(page.locator('.grid')).not.toContainText('stale.jpg')
+})
+
+test('dropping an image while the viewer is open does not fire a visual search', async ({ page }) => {
+  let imageSearches = 0
+  await installMock(page, { onboarded: true })
+  await page.route(`${API}/api/search-image**`, async (route) => {
+    imageSearches += 1
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
+  })
+  await page.goto('/')
+  await page.locator('.grid button.thumb').first().click()
+  const viewer = page.getByRole('dialog', { name: /Image viewer/ })
+  await expect(viewer).toBeVisible()
+  await page.locator('.app, main').first().evaluate((el) => {
+    const dt = new DataTransfer()
+    dt.items.add(new File(['x'], 'pic.png', { type: 'image/png' }))
+    el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+  })
+  await page.waitForTimeout(600)
+  expect(imageSearches).toBe(0)
+  await expect(viewer).toBeVisible()
+})
+
+test('clearing the search field returns to the whole library', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  const search = page.getByRole('searchbox', { name: 'Search your files' })
+  await search.fill('photo')
+  await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
+  await search.fill('')
+  await expect(page.getByRole('heading', { name: 'Your photos' })).toBeVisible({ timeout: 20_000 })
+  expect(page.url()).not.toContain('q=')
+})
+
+test('wheel over an open settings overlay does not scroll the grid behind it', async ({ page }) => {
+  await installMock(page, { onboarded: true, huge: 3000 })
+  await page.goto('/')
+  await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
+  await page.locator('main.main').evaluate((el) => { el.scrollTop = 2000 })
+  await page.waitForTimeout(300)
+  const before = await page.locator('main.main').evaluate((el) => el.scrollTop)
+  expect(before).toBeGreaterThan(100)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+  await page.locator('.overlay-full').hover()
+  await page.mouse.wheel(0, 3000)
+  await page.waitForTimeout(400)
+  const after = await page.locator('main.main').evaluate((el) => el.scrollTop)
+  expect(after).toBe(before)
+})
+
+test('grid uses roving tabindex: few Tab presses from search to the first photo', async ({ page }) => {
+  await installMock(page, { onboarded: true, huge: 3000 })
+  await page.goto('/')
+  const search = page.getByRole('searchbox', { name: 'Search your files' })
+  await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
+  await search.focus()
+  let tabs = 0
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press('Tab')
+    tabs += 1
+    const cls = await page.evaluate(() => (document.activeElement as HTMLElement)?.className ?? '')
+    if (String(cls).includes('thumb')) break
+  }
+  // the toolbar sits between search and grid; what matters is that the grid
+  // itself contributes a single tab stop (roving tabindex), not one per cell
+  expect(tabs, `reached a photo cell after ${tabs} Tab presses`).toBeLessThanOrEqual(6)
+  // only one cell is tabbable at a time
+  const tabbable = await page.locator('.grid button.thumb[tabindex="0"]').count()
+  expect(tabbable).toBe(1)
+})
+
+test('pasting an image runs a visual search', async ({ page }) => {
+  let imageSearches = 0
+  await installMock(page, { onboarded: true })
+  await page.route(`${API}/api/search-image**`, async (route) => {
+    imageSearches += 1
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' })
+  })
+  await page.goto('/')
+  await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
+  await page.evaluate(() => {
+    const dt = new DataTransfer()
+    dt.items.add(new File(['x'], 'shot.png', { type: 'image/png' }))
+    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+  })
+  await page.waitForTimeout(600)
+  expect(imageSearches).toBe(1)
+})

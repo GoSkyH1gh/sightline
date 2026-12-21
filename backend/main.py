@@ -162,12 +162,40 @@ def boot_progress(phase: str, pct: int, message: str) -> None:
     print(f"[progress] {phase}|{pct}|{message}", flush=True)
 
 
+_data_dir_lock = None  # file handle held for the process lifetime
+
+
+def _acquire_data_dir_lock(data_dir: Path):
+    """Advisory whole-file lock so a second process on the same data dir exits
+    with a clear message instead of corrupting the database/index."""
+    try:
+        import msvcrt  # Windows
+        f = open(data_dir / ".lock", "a+b")
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            f.close()
+            raise SystemExit("Another Sightline process is already using this data folder.")
+        return f
+    except ImportError:
+        import fcntl  # POSIX
+        f = open(data_dir / ".lock", "a+b")
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            raise SystemExit("Another Sightline process is already using this data folder.")
+        return f
+
+
 @app.on_event("startup")
 async def startup_event():
     global db, queue, model, indexer, watcher
 
-    boot_progress("start", 0, "Starting the local server")
+    boot_progress("start", 0, "Starting up")
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    global _data_dir_lock
+    _data_dir_lock = _acquire_data_dir_lock(DATA_DIR)
     try:
         # create with 0600 from the start: write_text+chmod leaves a window
         # where the bearer token is world-readable
@@ -178,7 +206,7 @@ async def startup_event():
     except OSError:
         pass  # e.g. non-Windows without chmod semantics
 
-    boot_progress("db", -1, "Opening the local database")
+    boot_progress("db", -1, "Opening your library")
     db = Database(DATA_DIR / "sightline.db")
 
     # model/device come from persisted settings; env vars override (dev/testing)
@@ -211,7 +239,7 @@ async def startup_event():
                           hf_repo=repo, cache_folder=str(MODELS_DIR))
 
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
-    boot_progress("load-index", -1, "Loading the search index")
+    boot_progress("load-index", -1, "Loading your search index")
     queue = JobQueue(db)
     indexer = ImageIndexer(model, db, index_dir=str(DATA_DIR), use_ocr=use_ocr,
                            queue=queue)
@@ -376,8 +404,12 @@ async def remove_file_api(request: RemoveFileRequest):
         raise HTTPException(status_code=404, detail="File is not in the index")
     def _remove():
         with indexer.lock:
-            indexer.remove_vector_ids([row["id"]])
-            db.delete_file_ids([row["id"]])
+            # tombstone + row delete atomically, so a crash between them can't
+            # leave a vector without metadata (or vice versa)
+            with db.transaction():
+                db.execute("INSERT OR IGNORE INTO vector_tombstones(id) VALUES (?)", (row["id"],), commit=False)
+                db.execute("DELETE FROM files WHERE id = ?", (row["id"],), commit=False)
+                indexer.tombstones.add(row["id"])
             indexer._cleanup_thumbs([row["hash"]])
             indexer._save_index()
     await asyncio.to_thread(_remove)
@@ -629,7 +661,8 @@ async def reveal_data_dir():
         await asyncio.to_thread(_open_in_file_manager, args)
         return {"status": "success"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to open folder: {e}")
+        print(f"[!] open data folder failed: {e}")
+        raise HTTPException(status_code=500, detail="Couldn't open the data folder. You can find it in your file manager.")
 
 
 @app.post("/api/show-in-folder", dependencies=[Depends(require_token)])
@@ -648,7 +681,8 @@ async def show_in_folder(request: ShowInFolderRequest):
         await asyncio.to_thread(_open_in_file_manager, ["explorer.exe", "/select,", str(path.absolute())])
         return {"status": "success"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to open explorer: {e}")
+        print(f"[!] reveal-in-folder failed: {e}")
+        raise HTTPException(status_code=500, detail="Couldn't open the file's folder.")
 
 
 @app.post("/api/search-image", dependencies=[Depends(require_token)])
@@ -692,7 +726,8 @@ async def search_similar(request: SimilarSearchRequest):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        print(f"[!] search-similar failed: {e}")
+        raise HTTPException(status_code=500, detail="Couldn't find similar images right now")
 
 
 # ------------------------------------------------------- library browsing
@@ -759,7 +794,7 @@ def _render_pdf_page(path: str, page: int, width: int, cache: Path) -> None:
         p = doc[page - 1]
         w, h = p.get_size()
         # clamp both axes so a huge page (e.g. 20000 pt tall) can't OOM
-        zoom = min(width / max(w, 1), 4096 / max(h, 1))
+        zoom = min(width / max(w, 1), 4096 / max(h, 1), 4096 / max(w, 1))
         img = p.render(scale=zoom).to_pil().convert("RGB")
         tmp = cache.with_name(f".{cache.name}.{os.getpid()}-{time.time_ns()}.tmp")
         img.save(tmp, format="JPEG", quality=85)

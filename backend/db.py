@@ -407,18 +407,32 @@ class Database:
         return any(json.loads(r["payload"]).get(payload_key) == payload_value for r in rows)
 
     def claim_next_job(self) -> Optional[sqlite3.Row]:
+        # BEGIN IMMEDIATE takes the write lock up front, and the conditional
+        # UPDATE only lands if the row is still pending, so two processes on
+        # the same data dir can never claim the same job
         with self.lock:
-            row = self.conn.execute(
-                "SELECT * FROM jobs WHERE status = 'pending' ORDER BY id LIMIT 1"
-            ).fetchone()
-            if row is None:
-                return None
-            self.conn.execute(
-                "UPDATE jobs SET status = 'running', phase = 'starting', updated_at = ? WHERE id = ?",
-                (utcnow(), row["id"]),
-            )
-            self.conn.commit()
-            return self.conn.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.conn.execute(
+                    "SELECT * FROM jobs WHERE status = 'pending' ORDER BY id LIMIT 1"
+                ).fetchone()
+                if row is None:
+                    self.conn.commit()
+                    return None
+                cur = self.conn.execute(
+                    "UPDATE jobs SET status = 'running', phase = 'starting', updated_at = ? "
+                    "WHERE id = ? AND status = 'pending'",
+                    (utcnow(), row["id"]),
+                )
+                if cur.rowcount != 1:
+                    self.conn.commit()
+                    return None
+                self.conn.commit()
+                return self.conn.execute("SELECT * FROM jobs WHERE id = ?", (row["id"],)).fetchone()
+            except Exception:
+                self.conn.rollback()
+                raise
 
     def update_job(self, job_id: int, **fields) -> None:
         fields["updated_at"] = utcnow()

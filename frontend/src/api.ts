@@ -548,6 +548,9 @@ export const deleteModel = (model: string) => api<{ status: string; freed_bytes?
 const blobCache = new Map<string, { url: string; at: number }>()
 const BLOB_CACHE_MAX = 600
 const BLOB_EVICT_AFTER_MS = 30_000
+// full-size /image blobs are multi-MB each (the lightbox shares the cache with
+// thumbnails), so they get a much smaller hard cap
+const IMAGE_CACHE_MAX = 12
 
 // cap concurrent media fetches: a 300-result grid mounting at once must not
 // fire 300 blob requests simultaneously
@@ -588,17 +591,30 @@ async function blobUrl(path: string, endpoint: string, signal?: AbortSignal): Pr
     const blob = await res.blob()
     const objUrl = URL.createObjectURL(blob)
     blobCache.set(key, { url: objUrl, at: Date.now() })
-    if (blobCache.size > BLOB_CACHE_MAX) {
-      // evict the least-recently-used entry that has been idle long enough to
-      // not be feeding a still-loading <img>
+    // per-kind hard cap; full-size images get the small one
+    const cap = endpoint === '/image' ? IMAGE_CACHE_MAX : BLOB_CACHE_MAX
+    const countKind = (k: string) => k.startsWith(`${endpoint}|`)
+    const overCap = () => [...blobCache.keys()].filter(countKind).length > cap
+    // first evict idle entries (never one still feeding a loading <img>)...
+    while (overCap()) {
       const now = Date.now()
+      let evicted = false
       for (const [k, v] of blobCache) {
-        if (now - v.at > BLOB_EVICT_AFTER_MS) {
+        if (countKind(k) && now - v.at > BLOB_EVICT_AFTER_MS) {
           URL.revokeObjectURL(v.url)
           blobCache.delete(k)
+          evicted = true
           break
         }
       }
+      if (!evicted) break
+    }
+    // ...then enforce the hard cap with true LRU so memory stays bounded
+    while (overCap()) {
+      const oldest = [...blobCache.entries()].filter(([k]) => countKind(k))[0]
+      if (!oldest) break
+      URL.revokeObjectURL(oldest[1].url)
+      blobCache.delete(oldest[0])
     }
     return objUrl
   } finally {
