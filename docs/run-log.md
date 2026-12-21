@@ -198,3 +198,6 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - /api/duplicates: dup scan sets hnsw.efSearch=16 (restored in finally) — measured 7.5s -> ~2.1s at 50k, same groups; test pins efSearch restoration.
 - hardware: detect_cached() with 24h disk cache in the data dir + in-process memo; /status and /api/hardware use it, /api/hardware?refresh=1 re-probes. Cuts the ~10s first-probe from boot on slow-PS machines.
 - Frontend at 50k rows measured fine (60fps, 42MB heap) — no change needed. Gates: backend 73 passed+1 skip, ui:check 139/139, typecheck/lint/build clean.
+
+## 2026-12-22 01:20 — coverage round-12 HIGH gaps done (backend)
+- tests/test_flows.py (8 tests) closed the 5 backend HIGH gaps and caught 2 real bugs: removed_paths table (remove-from-index persisted, re-add only when mtime changes; cleared on remove-folder/reset/model-wipe) and switch-model rollback via payload prev_model/prev_device. Upload guards pinned: not-indexed 400, empty 400, >25MB 413, bomb 400 (not 500), top_k 422. Backend suite 81 passed + 1 skip.
