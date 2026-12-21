@@ -105,3 +105,64 @@ test('tauri boot: base URL is polled until the backend answers; no API request h
   expect(tauriHits, 'API requests went to the shell-provided base URL').toBeGreaterThan(0)
   expect(defaultHits, 'no request may go to the default :8000 port (the bearer token must not leak there)').toBe(0)
 })
+
+
+test('onboarding primary path: "Choose folders to index" saves model+device, marks onboarded, lands on Library with the folder input focused', async ({ page }) => {
+  const modelPosts: unknown[] = []
+  const settingsPuts: unknown[] = []
+  let onboarded = false
+  await installMock(page, { onboarded: false, hardwareFail: true })
+  await page.route(`${API}/api/model`, async (route) => {
+    modelPosts.push(JSON.parse(route.request().postData() || '{}'))
+    await route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ status: 'queued', job_id: 91, settings: JSON.parse(settingsBody(onboarded)) }),
+    })
+  })
+  await page.route(`${API}/api/settings`, async (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = JSON.parse(route.request().postData() || '{}')
+      settingsPuts.push(body)
+      if (body.settings?.onboarded) onboarded = true
+      return route.fulfill({ status: 200, contentType: 'application/json', body: settingsBody(onboarded) })
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: settingsBody(onboarded) })
+  })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  await page.locator('input[type="radio"][value="clip-ViT-B-32"]').check()
+  await page.getByRole('button', { name: /^Run on/ }).click()
+  await page.getByRole('option', { name: 'CPU', exact: true }).click()
+  await page.getByRole('button', { name: 'Choose folders to index' }).click()
+  // model + device were posted once, onboarded persisted, and browser mode lands
+  // on Settings > Library with the folder input focused
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible({ timeout: 15_000 })
+  expect(modelPosts).toEqual([{ model: 'clip-ViT-B-32', device: 'cpu' }])
+  expect(settingsPuts.some((p) => (p as { settings?: { onboarded?: boolean } }).settings?.onboarded === true)).toBe(true)
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toHaveCount(0)
+  await expect(page.getByLabel('Folder path')).toBeFocused()
+})
+
+test('onboarding finish failure keeps the setup screen and shows an error toast', async ({ page }) => {
+  await installMock(page, { onboarded: false, hardwareFail: true })
+  let fail = true
+  let onboarded = false
+  await page.route(`${API}/api/settings`, async (route) => {
+    if (route.request().method() === 'PUT') {
+      if (fail) {
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'boom' }) })
+      }
+      onboarded = true
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: settingsBody(onboarded) })
+  })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  await page.getByRole('button', { name: 'Finish without indexing' }).click()
+  await expect(page.getByText(/Could not save setup/i)).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  // retry succeeds
+  fail = false
+  await page.getByRole('button', { name: 'Finish without indexing' }).click()
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible({ timeout: 15_000 })
+})

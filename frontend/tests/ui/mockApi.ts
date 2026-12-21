@@ -58,6 +58,7 @@ export interface MockOptions {
   tauri?: boolean // emulate the Tauri shell via a __TAURI_INTERNALS__.invoke mock
   tauriBaseDelay?: number // ms before backend_base_url returns a non-empty URL
   huge?: number // synthesize N extra rows (thumbs served from placeholder.jpg)
+  docs?: number // synthesize N pdf/doc rows (render + thumb fall back to placeholder.jpg)
   searchDelay?: number // ms to hold /search responses (for observing busy states)
 }
 
@@ -154,6 +155,23 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
         date_taken: `2026-0${(i % 9) + 1}-15T10:00:00`, indexed_at: '2026-12-01T10:00:00',
         width: 96, height: 72, kind: 'image', pages: null, gps_lat: null, gps_lon: null,
         folder: '/fixtures/huge', hash: `synth${i}`, mtime: 1760000000, size_bytes: 2000, ocr_text: null,
+      })
+    }
+  }
+
+  if (opts.docs) {
+    for (let i = 0; i < opts.docs; i++) {
+      const isPdf = i % 2 === 0
+      rows.push({
+        id: rows.length + 1,
+        image_path: `/fixtures/docs/doc${i}.${isPdf ? 'pdf' : 'txt'}`,
+        thumb: isPdf ? null : '/fixtures/placeholder.jpg',
+        date_taken: `2026-03-${String((i % 27) + 1).padStart(2, '0')}T09:00:00`,
+        indexed_at: '2026-12-01T10:00:00',
+        width: 800, height: 600, kind: isPdf ? 'pdf' : 'doc', pages: isPdf ? 3 : null,
+        gps_lat: null, gps_lon: null, folder: '/fixtures/docs',
+        hash: `doc${i}`, mtime: 1760000000, size_bytes: 5000,
+        ocr_text: i === opts.docs - 1 ? '' : 'Quarterly report draft with revenue figures',
       })
     }
   }
