@@ -94,3 +94,12 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - Perf: boot reconcile is one id-set difference over the FAISS id map (was per-row reconstruct); blob cache has per-kind hard caps (thumbs 600, full images 12) with true-LRU fallback; thumb IO rootMargin 400->150; mock honors top_k.
 - Backend: atomic claim_next_job (BEGIN IMMEDIATE + conditional UPDATE); corrupt faiss.index quarantined instead of blanket metadata wipe; _save_index clones and writes outside the lock; PDF render caps both axes at 4096px; remove-file tombstone+delete in one transaction; generic 500s on explorer/similar routes; jobs.stop() unpauses; data-dir lock file (second process exits with a clear message); boot progress copy de-jargonated; gen_licenses friendly errors; embed.rs passes a held listen fd to uvicorn (port race gone), cargo check clean.
 - Gates: ui:check 115/115, backend 44/44, typecheck/lint/build/cargo clean.
+
+## 2026-12-21 22:30 — copy-leftover batch (audit-copy2)
+- Human error copy for API validation failures (kind/month/threshold/confirmation/503s) instead of raw param names; "Use POST /api/model" route leak -> "Switch the model from Settings, under Search quality."
+- Removed "pip" from the models description; storage hints no longer say vectors/database.
+- "By image" -> "Search by image"; LibrarySection "Browse" -> "Browse folders", "Re-index" -> "Re-index folder".
+- Em dashes removed from Titlebar tooltip/phase separator and index.html meta.
+- PHASE_LABELS gains ocr: "Reading text in images".
+- ApiError fallback: "Something went wrong (error N)"; Duplicates fallback sentence; ErrorBoundary shows generic copy and console.errors the real error; BackendDown raw traceback moved inside the collapsed startup-log details.
+- Gates: ui:check 115/115, backend 44/44, typecheck/lint clean.

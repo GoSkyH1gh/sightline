@@ -1228,7 +1228,7 @@ export default function App() {
               disabled={!indexed}
             >
               <ImagePlus size={13} />
-              By image
+              Search by image
             </button>
             <label className="switch" title="Also match text found inside images">
               <input

@@ -53,7 +53,7 @@ export default function LibrarySection({
           Index folder
         </button>
         <button type="button" className="btn" onClick={onAddClick} title="Pick a folder with the system dialog">
-          <FolderPlus size={14} /> Browse
+          <FolderPlus size={14} /> Browse folders
         </button>
         <label className="ocr-toggle" title="Extract text inside images (OCR). Slower on big folders; turn off if you only need visual search.">
           <input type="checkbox" checked={ocrOnIndex} onChange={(e) => setOcrOnIndex(e.target.checked)} />
@@ -73,7 +73,7 @@ export default function LibrarySection({
               <span className="folder-path" title={f}>{f}</span>
               <span className="library-folder-actions">
                 <button type="button" className="btn btn-sm" onClick={() => onReindexFolder(f)} title={`Re-index ${folderName(f)}`}>
-                  <RotateCcw size={12} /> Re-index
+                  <RotateCcw size={12} /> Re-index folder
                 </button>
                 <button
                   type="button"

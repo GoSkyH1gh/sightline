@@ -29,6 +29,7 @@ const PHASE_LABELS: Record<string, string> = {
   embedding: 'Understanding images',
   processing: 'Processing files',
   saving: 'Saving the index',
+  ocr: 'Reading text in images',
   paused: 'Paused',
   done: 'Done',
   failed: 'Failed',
@@ -63,7 +64,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
         className={`index-status${active ? ' active' : ''}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title="Indexing status — click for details"
+        title="Indexing status. Click for details."
         onClick={() => setOpen((o) => !o)}
       >
         {text}
@@ -89,7 +90,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                     <li key={j.id} className="index-pop-job">
                       <div className="index-pop-job-head">
                         <span className="index-pop-folder" title={folder}>{folderName || 'Job'}</span>
-                        <span className="index-pop-phase">{paused ? 'Paused' : phaseLabel(j.phase)}{j.total > 0 ? ` — ${j.processed} of ${j.total}` : ''}</span>
+                        <span className="index-pop-phase">{paused ? 'Paused' : phaseLabel(j.phase)}{j.total > 0 ? `, ${j.processed} of ${j.total}` : ''}</span>
                       </div>
                       <div
                         className={`progress-bar${pct === null ? ' indeterminate' : ''}`}

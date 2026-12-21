@@ -119,7 +119,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
           title="Couldn't compare images"
           action={<button type="button" className="btn" onClick={() => load()}>Try again</button>}
         >
-          {error?.message ?? 'The request failed.'}
+          {error?.message ?? "We couldn't finish comparing your photos."}
         </EmptyState>
       )}
       {!loading && data && groups.length === 0 && <NoDuplicates />}

@@ -19,6 +19,11 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, St
     return { error }
   }
 
+  componentDidCatch(error: Error, info: { componentStack?: string }): void {
+    // the UI shows a generic message; the real error stays in the console log
+    console.error('Sightline hit an unexpected error:', error, info.componentStack ?? '')
+  }
+
   render(): ReactNode {
     if (this.state.error) {
       return (
@@ -26,7 +31,7 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, St
           <div className="empty-state" role="alert">
             <div className="empty-icon"><AlertTriangle size={26} /></div>
             <h2>Something went wrong</h2>
-            <p>{this.state.error.message || 'An unexpected error occurred.'}</p>
+            <p>Something went wrong in this screen. The details were logged; reloading usually fixes it.</p>
             <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
               Reload Sightline
             </button>

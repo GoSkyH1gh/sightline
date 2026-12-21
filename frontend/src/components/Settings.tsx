@@ -307,7 +307,7 @@ export default function Settings({
             <SectionCard
               icon={Cpu}
               title="Model & performance"
-              description="Models download from Hugging Face into the app's data folder on first use and run fully locally; nothing is installed with pip. Switching the active model re-indexes your folders."
+              description="Models download from Hugging Face into the app's data folder on first use and run fully locally. Switching the active model re-indexes your folders."
             >
               <Row label="Running on" hint="Where search runs right now.">
                 <span className="setting-stat">{status?.device_label ?? '…'}</span>
@@ -574,10 +574,10 @@ export default function Settings({
                 </div>
               </Row>
               {storage && (
-                <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}, ${storage.vector_count.toLocaleString()} vectors${storage.num_tombstones ? ` (${storage.num_tombstones.toLocaleString()} pending removal)` : ''}`}>
+                <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} indexed files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}${storage.num_tombstones ? `, ${storage.num_tombstones.toLocaleString()} pending removal` : ''}`}>
                   <span className="setting-stat">
                     <strong>{fmtBytes(storage.total_bytes)} total</strong> on this device
-                    ({fmtBytes(storage.db_bytes)} database, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails, {fmtBytes(storage.models_bytes ?? 0)} models){' '}
+                    ({fmtBytes(storage.db_bytes)} library data, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails, {fmtBytes(storage.models_bytes ?? 0)} models){' '}
                     <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
                       <RotateCcw size={13} />
                     </button>
@@ -598,7 +598,7 @@ export default function Settings({
               </Row>
               <Row
                 label="Clear entire index"
-                hint="Removes all indexed files and vectors from the database. Your original files are never touched. Indexed folders stay registered; stop any running jobs first so they do not re-add files right after the wipe."
+                hint="Removes all indexed files from the search index. Your original files are never touched. Indexed folders stay registered; stop any running jobs first so they do not re-add files right after the wipe."
                 danger
               >
                 <button

@@ -366,18 +366,17 @@ export function BackendDown({ onRetry, log, message }: BackendDownProps) {
         It runs on this machine, so restart Sightline to start it again. If it failed
         during startup, the details below show why.
       </p>
-      {message && <pre className="backend-error-detail">{message}</pre>}
       <RetryButton onRetry={onRetry} />
-      {log && (
+      {(log || message) && (
         <details className="backend-log">
           <summary>Startup log (last lines)</summary>
-          <pre>{log}</pre>
+          <pre>{[message, log].filter(Boolean).join(String.fromCharCode(10, 10))}</pre>
           <button
             type="button"
             className="btn btn-sm"
             onClick={async () => {
               try {
-                await navigator.clipboard.writeText(log)
+                await navigator.clipboard.writeText([message, log].filter(Boolean).join(String.fromCharCode(10, 10)))
                 setCopied(true)
                 setTimeout(() => setCopied(false), 2000)
               } catch { /* clipboard unavailable; the text is still selectable */ }

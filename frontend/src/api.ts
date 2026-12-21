@@ -239,7 +239,7 @@ export class ApiError extends Error {
   fatalBackend = false
 
   constructor(status: number, detail: unknown) {
-    super(typeof detail === 'string' ? detail : `Request failed (${status})`)
+    super(typeof detail === 'string' ? detail : `Something went wrong (error ${status})`)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail

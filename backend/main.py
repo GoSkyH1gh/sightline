@@ -739,9 +739,9 @@ async def list_files(folder: Optional[str] = None,
     limit = max(1, min(limit, 1000))
     offset = max(0, offset)
     if kind is not None and kind not in ("image", "doc"):
-        raise HTTPException(status_code=400, detail="kind must be 'image' or 'doc'")
+        raise HTTPException(status_code=400, detail="Pick a file type from the Type filter.")
     if month is not None and not re.match(r"^\d{4}-\d{2}$", month):
-        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
+        raise HTTPException(status_code=400, detail="Choose a month from the Month filter.")
     if folder:
         folder = _norm_path(folder)
     if cluster is not None:
@@ -749,7 +749,7 @@ async def list_files(folder: Optional[str] = None,
             lat_s, lon_s = cluster.split(",")
             float(lat_s); float(lon_s)
         except (ValueError, AttributeError):
-            raise HTTPException(status_code=400, detail="Invalid cluster parameter")
+            raise HTTPException(status_code=400, detail="That link isn't valid.")
     return await asyncio.to_thread(indexer.browse, folder, month, limit, offset, cluster, kind)
 
 
@@ -812,7 +812,7 @@ async def timeline():
 @app.get("/api/duplicates", dependencies=[Depends(require_token)])
 async def duplicates(threshold: Optional[float] = None):
     if threshold is not None and not (0.5 <= threshold <= 0.999):
-        raise HTTPException(status_code=400, detail="threshold must be between 0.5 and 0.999")
+        raise HTTPException(status_code=400, detail="Pick a similarity threshold between 0.5 and 0.999.")
     return await asyncio.to_thread(indexer.find_duplicates, threshold)
 
 
@@ -835,7 +835,7 @@ async def get_settings():
 async def put_settings(request: SettingsPatch):
     if "model" in request.settings or "device" in request.settings:
         raise HTTPException(status_code=400,
-                            detail="Use POST /api/model to switch model or device (it re-indexes queued)")
+                            detail="Switch the model from Settings, under Search quality.")
     try:
         merged = settings_mod.save(db, request.settings)
     except ValueError as e:
@@ -891,7 +891,7 @@ async def reset_index():
     """Wipe all indexed files/vectors. Indexed folders stay registered and
     watched, so the next index job rebuilds incrementally."""
     if indexer is None:
-        raise HTTPException(status_code=503, detail="Indexer not ready")
+        raise HTTPException(status_code=503, detail="Sightline is still starting. Try again in a moment.")
     # reset rewrites the whole FAISS file under the indexer lock; keep that off
     # the event loop so a running job can't freeze every API call
     removed = await asyncio.to_thread(indexer.reset_index)
@@ -930,9 +930,9 @@ async def factory_reset(request: FactoryResetRequest):
     all settings (back to defaults, so the first-run setup shows again).
     Original files on disk are never touched."""
     if request.confirm != "reset everything":
-        raise HTTPException(status_code=400, detail="Missing confirmation phrase")
+        raise HTTPException(status_code=400, detail="Type the confirmation phrase to continue.")
     if indexer is None or queue is None:
-        raise HTTPException(status_code=503, detail="Indexer not ready")
+        raise HTTPException(status_code=503, detail="Sightline is still starting. Try again in a moment.")
     # flag the running job and mark all pending ones cancelled BEFORE wiping, so
     # the worker stops at its next checkpoint instead of re-adding rows; the
     # flag is cleared by the worker itself when it claims the next job
