@@ -204,3 +204,6 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 
 ## 2026-12-22 01:30 — coverage round-12 UI HIGH gaps done
 - document.spec.ts (3 tests) + mockApi docs knob (synthetic pdf/txt rows; /api/render already fell back to placeholder.jpg). Onboarding primary path pinned in boot.spec.ts (choose-folders posts {model,device} once, PUT onboarded, Settings>Library opens with folder input focused) + finish-failure toast/stays/retry. ui:check 144/144. Round-13 chaos/durability audit spawned.
+
+## 2026-12-22 01:40 — resilience tests (medium coverage gaps 8+9)
+- resilience.spec.ts: 401 mid-session -> exactly one token refresh + retry, app keeps working, no refresh storm (5s cooldown held); backend down mid-session -> banner after 2 failed polls (idle interval 15s, hence 35s test timeout), Try again recovers. Mock knobs: failOnce401, setDown, tokenFetches.
