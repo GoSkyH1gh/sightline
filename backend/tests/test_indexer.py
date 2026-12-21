@@ -92,7 +92,7 @@ def test_dangling_row_without_vector_is_reconciled_on_boot(indexer, photo_folder
 
     # reload: reconcile drops the dangling row
     from indexer import ImageIndexer
-    indexer2 = ImageIndexer(model, db, index_dir=str(data_dir), use_ocr=False, classifier=None)
+    indexer2 = ImageIndexer(model, db, index_dir=str(data_dir), use_ocr=False)
     assert indexer2.num_images() == before
     assert db.get_file(dangling) is None
 
@@ -145,15 +145,6 @@ def test_timeline_and_browse(indexer, photo_folder, db):
     page = indexer.browse(limit=2, offset=0)
     assert page["total"] == 4
     assert len(page["files"]) == 2
-
-
-def test_tags_assigned(indexer, photo_folder, db):
-    indexer.index_folder(photo_folder)
-    tags = indexer.list_tags()
-    assert isinstance(tags, list)
-    # every file should have at least one tag row
-    rows = db.query("SELECT COUNT(DISTINCT file_id) AS c FROM file_tags")
-    assert rows[0]["c"] == 4
 
 
 def test_thumbnails_created(indexer, photo_folder, data_dir):

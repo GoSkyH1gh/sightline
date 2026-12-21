@@ -158,8 +158,8 @@ export const pauseJob = (jobId) => api(`/api/jobs/${jobId}/pause`, { method: 'PO
 export const resumeJob = (jobId) => api(`/api/jobs/${jobId}/resume`, { method: 'POST' })
 
 export const cancelJob = (jobId) => api(`/api/jobs/${jobId}/cancel`, { method: 'POST' })
-export const listFiles = ({ folder = null, tag = null, month = null, limit = 200, offset = 0, cluster = null, kind = null, signal } = {}) =>
-  api('/api/files', { params: { folder, tag, month, limit, offset, cluster, kind }, signal })
+export const listFiles = ({ folder = null, month = null, limit = 200, offset = 0, cluster = null, kind = null, signal } = {}) =>
+  api('/api/files', { params: { folder, month, limit, offset, cluster, kind }, signal })
 
 // full row incl. OCR text (list/search payloads omit it to stay small)
 export const getFile = (path, signal) => api('/api/file', { params: { path }, signal })

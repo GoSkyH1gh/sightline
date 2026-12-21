@@ -14,7 +14,7 @@ const NAV_FOOT = [
 ]
 
 /**
- * App sidebar: brand, navigation, indexed folders, and top tags.
+ * App sidebar: brand, navigation, and indexed folders.
  * Live indexing progress lives in the Activity view.
  */
 export default function Sidebar({

@@ -13,7 +13,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("SIGHTLINE_FAKE_MODEL", "1")
     monkeypatch.setenv("SIGHTLINE_DEV", "1")
     monkeypatch.setenv("SIGHTLINE_DATA_DIR", str(tmp_path / "index_data"))
-    monkeypatch.setenv("SIGHTLINE_TAGS", "0")
     monkeypatch.setenv("SIGHTLINE_OCR", "0")
     import importlib
     import main
@@ -77,7 +76,6 @@ def test_index_and_search_flow(client, tmp_path):
     # library endpoints
     assert c.get("/api/files?limit=10", headers=h).json()["total"] == 2
     assert isinstance(c.get("/api/timeline", headers=h).json(), list)
-    assert isinstance(c.get("/api/tags", headers=h).json(), list)
     dups = c.get("/api/duplicates", headers=h).json()
     assert "exact" in dups and "near" in dups
 
@@ -186,11 +184,11 @@ def test_render_pdf_page(client, tmp_path):
     r = c.get("/api/files", params={"kind": "image"}, headers=h)
     assert r.json()["total"] == 1
 
-    # search results carry kind/pages/tags
+    # search results carry kind/pages
     r = c.post("/search", json={"query": "zebra", "top_k": 10, "use_hybrid": True}, headers=h)
     assert r.status_code == 200
     hits = [x for x in r.json() if x["image_path"].endswith("multi.pdf")]
-    assert hits and hits[0]["kind"] == "pdf" and hits[0]["pages"] == 3 and "tags" in hits[0]
+    assert hits and hits[0]["kind"] == "pdf" and hits[0]["pages"] == 3
 
 
 def test_settings_defaults_and_validation(client):

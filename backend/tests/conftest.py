@@ -9,7 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from db import Database
 from indexer import ImageIndexer
 from jobs import JobQueue
-from tags import TagClassifier
 from testing import FakeModel
 
 
@@ -42,9 +41,7 @@ def model():
 
 @pytest.fixture()
 def indexer(model, db, data_dir):
-    # small color-aligned vocabulary so the fake model produces confident tags
-    return ImageIndexer(model, db, index_dir=str(data_dir), use_ocr=False,
-                        classifier=TagClassifier(model, vocabulary=["red", "blue", "green", "screenshot"]))
+    return ImageIndexer(model, db, index_dir=str(data_dir), use_ocr=False)
 
 
 @pytest.fixture()

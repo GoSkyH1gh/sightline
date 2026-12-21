@@ -10,7 +10,6 @@ Sightline is a local desktop app that indexes your photos, screenshots, and scan
 - Search by image: drop a file into the window, or use "find similar" on any result.
 - Duplicate detection: exact copies (content hash) and near-duplicates (embedding similarity), with one-click cleanup to the recycle bin.
 - Library, timeline (grouped by month), and location clusters from EXIF GPS data.
-- Automatic tags from a zero-shot CLIP classifier.
 - Indexing jobs live in a persistent queue, so an interrupted run resumes after a restart.
 
 ## Architecture
@@ -20,11 +19,10 @@ src-tauri/          Tauri 2 shell (Rust): spawns the backend as a sidecar,
                     single instance, tray icon, window lifecycle
 frontend/           React 19 + Vite UI, bundled into the app
 backend/            Python FastAPI sidecar, bound to 127.0.0.1:8000
-  db.py             SQLite (WAL) + FTS5: files, folders, tags, jobs, tombstones
+  db.py             SQLite (WAL) + FTS5: files, folders, jobs, tombstones
   jobs.py           persistent job queue with a single worker; resumes on boot
   indexer.py        incremental indexing, hybrid search, duplicates, timeline
   models.py         CLIP via ONNX (DirectML on AMD, CUDA on NVIDIA, CPU otherwise)
-  tags.py           zero-shot tag vocabulary + classifier
   thumbnails.py     JPEG thumbnails generated at index time
   watcher.py        watchdog file events enqueue indexing jobs
   main.py           API + auth
@@ -89,8 +87,8 @@ All endpoints except `/` require `Authorization: Bearer <token>`.
 | `POST /index` | enqueue an indexing job for a folder |
 | `GET /progress`, `GET /api/jobs` | live progress and job history |
 | `POST /search`, `/api/search-image`, `/api/search-similar` | text, image, and similar-image search |
-| `GET /api/files` | browse the library (`folder`, `tag`, `month`, pagination) |
-| `GET /api/timeline`, `/api/locations`, `/api/tags` | timeline buckets, GPS clusters, tag counts |
+| `GET /api/files` | browse the library (`folder`, `month`, pagination) |
+| `GET /api/timeline`, `/api/locations` | timeline buckets, GPS clusters |
 | `GET /api/duplicates` | exact + near-duplicate groups |
 | `GET /api/thumb`, `/image` | thumbnails and full images |
 | `POST /api/trash` | move files to the recycle bin and drop them from the index |

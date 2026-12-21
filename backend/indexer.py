@@ -3,7 +3,7 @@
 - SQLite (`db.py`) owns all metadata; FAISS only stores vectors, addressed by
   the `files.id` row id via IndexIDMap2, so deletions and moves are cheap.
 - Content hashes (BLAKE2b) make re-indexing incremental and let moved or
-  duplicated files reuse their OCR/tags/embedding.
+  duplicated files reuse their OCR/embedding.
 - Runs inside the persistent job queue (`jobs.py`), so indexing resumes after
   a restart and never blocks the API.
 """
@@ -24,7 +24,6 @@ from PIL import Image
 from db import Database, utcnow, FILE_COLUMNS_LITE
 from metadata_service import MetadataService
 from models import EmbeddingModel
-from tags import TagClassifier
 from thumbnails import ensure_thumb
 
 
@@ -52,8 +51,7 @@ class ImageIndexer:
         return "doc"
 
     def __init__(self, model: EmbeddingModel, db: Database, index_dir: str = "./index_data",
-                 use_ocr: bool = True, classifier: Optional[TagClassifier] = None,
-                 queue=None):
+                 use_ocr: bool = True, queue=None):
         self.model = model
         self.db = db
         self.queue = queue
@@ -72,7 +70,6 @@ class ImageIndexer:
 
         self.use_ocr = use_ocr
         self.ocr_reader = None
-        self.classifier = classifier
 
         self.index = None  # faiss.IndexIDMap2 wrapping IndexHNSWFlat
         from collections import OrderedDict
@@ -189,7 +186,6 @@ class ImageIndexer:
             # invisible to search
             with self.db.transaction():
                 self.db.execute("DELETE FROM files", commit=False)
-                self.db.execute("DELETE FROM file_tags", commit=False)
                 self.db.execute("DELETE FROM vector_tombstones", commit=False)
                 self.db.set_setting("model_name", self.model.model_name, commit=False)
             self.tombstones = set()
@@ -214,7 +210,6 @@ class ImageIndexer:
             if self.db.count_files() > 0:
                 print("[!] DB has files but no vector index; clearing metadata (will re-index)")
                 self.db.execute("DELETE FROM files")
-                self.db.execute("DELETE FROM file_tags")
                 self.db.execute("DELETE FROM vector_tombstones")
                 self.tombstones = set()
             self.index = self._new_index(dim)
@@ -336,7 +331,7 @@ class ImageIndexer:
         print(f"[index] {len(current_disk)} on disk, {len(keep_ids)} kept, "
               f"{len(clone_specs)} cloned by hash, {len(to_process)} to process, {len(deleted_ids)} deleted")
 
-        # 4. Clone rows for moved/duplicated content first (reuse vector, OCR, tags, thumb),
+        # 4. Clone rows for moved/duplicated content first (reuse vector, OCR, thumb),
         #    because the source row may be deleted right after.
         # 5. Apply deletions
         for new_path, src_id, img_hash, mtime in clone_specs:
@@ -362,9 +357,6 @@ class ImageIndexer:
                     print(f"[!] Clone insert failed for {new_path}: {e}")
                     continue
                 self.index.add_with_ids(np.asarray([vec], dtype=np.float32), np.asarray([new_id], dtype=np.int64))
-            tags = self.db.tags_for_files([src_id]).get(src_id, [])
-            if tags:
-                self.db.add_tags(new_id, [(t["name"], t["score"]) for t in tags])
             # Drop the source row only when it belonged to THIS folder and its path
             # vanished from disk (a move within the folder). A cross-folder duplicate
             # (same content in another folder) must keep the original row.
@@ -485,11 +477,6 @@ class ImageIndexer:
                         except Exception as e:
                             print(f"[!] Insert failed for {row['path']}: {e}")
                             ids.append(None)
-                    if self.classifier is not None:
-                        tag_lists = self.classifier.classify(embeddings)
-                        for fid, tags in zip(ids, tag_lists):
-                            if fid is not None and tags:
-                                self.db.add_tags(fid, tags, commit=False)
                 valid = [i for i, fid in enumerate(ids) if fid is not None]
                 if valid:
                     id_arr = np.asarray([ids[i] for i in valid], dtype=np.int64)
@@ -543,17 +530,8 @@ class ImageIndexer:
 
     def set_model(self, model) -> None:
         """Swap the embedding model at runtime (used by the switch_model job)."""
-        # build the tag classifier before swapping self.model, and encode the
-        # vocabulary under _model_lock: an API search encoding on the new session
-        # concurrently with this call would race on the same ONNX session
-        new_classifier = None
-        if self.classifier is not None:
-            with self._model_lock:
-                new_classifier = TagClassifier(model)  # rebuild tag embeddings
         with self.lock:
             self.model = model
-            if new_classifier is not None:
-                self.classifier = new_classifier
 
     def _cleanup_thumbs(self, hashes: list) -> None:
         """Delete thumbnail files whose content hash is no longer referenced."""
@@ -569,12 +547,11 @@ class ImageIndexer:
                         pass
 
     def reset_index(self) -> int:
-        """Drop all indexed files, tags, vectors and thumbnails. Folders stay registered."""
+        """Drop all indexed files, vectors and thumbnails. Folders stay registered."""
         with self.lock:
             removed = self.db.count_files()
             with self.db.transaction():
                 self.db.execute("DELETE FROM files", commit=False)
-                self.db.execute("DELETE FROM file_tags", commit=False)
                 self.db.execute("DELETE FROM vector_tombstones", commit=False)
                 self.db.set_setting("model_name", self.model.model_name, commit=False)
             self.tombstones.clear()
@@ -898,9 +875,6 @@ class ImageIndexer:
 
         results.sort(key=lambda r: r["score"], reverse=True)
         results = results[:top_k]
-        tag_map = self.db.tags_for_files([r["id"] for r in results])
-        for r in results:
-            r["tags"] = [t["name"] for t in tag_map.get(r["id"], [])]
         return results
 
     def search(self, query: str, top_k: int = 20, use_hybrid: bool = True,
@@ -1044,13 +1018,10 @@ class ImageIndexer:
             c["sample_path"] = rows[sid]["path"] if sid in rows else None
         return clusters
 
-    def list_tags(self, limit: int = 60) -> list[dict]:
-        return self.db.list_tags(limit)
-
-    def browse(self, folder: Optional[str] = None, tag: Optional[str] = None,
+    def browse(self, folder: Optional[str] = None,
                month: Optional[str] = None, limit: int = 200, offset: int = 0,
                cluster: Optional[str] = None, kind: Optional[str] = None) -> dict:
-        rows, total = self.db.list_files(folder=folder, tag=tag, month=month, limit=limit,
+        rows, total = self.db.list_files(folder=folder, month=month, limit=limit,
                                          offset=offset, cluster=cluster, kind=kind)
         return {
             "total": total,

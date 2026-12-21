@@ -37,7 +37,6 @@ from db import Database
 from jobs import JobQueue
 from models import EmbeddingModel, CLIPModel
 from indexer import ImageIndexer
-from tags import TagClassifier
 from watcher import FolderWatcher
 import hardware
 import settings as settings_mod
@@ -58,7 +57,9 @@ app = FastAPI(title="Sightline API", docs_url="/docs" if DEV_MODE else None,
 TAURI_ORIGINS = ["tauri://localhost", "http://tauri.localhost"]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:5174"] + TAURI_ORIGINS,
+    # dev servers on other ports can be allowed via SIGHTLINE_ALLOWED_ORIGINS
+    allow_origins=(["http://localhost:5173", "http://localhost:5174"] + TAURI_ORIGINS
+                   + [o.strip() for o in os.environ.get("SIGHTLINE_ALLOWED_ORIGINS", "").split(",") if o.strip()]),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -159,11 +160,10 @@ async def startup_event():
     else:
         model = CLIPModel(model_name=model_name, device=resolved_device)
 
-    classifier = TagClassifier(model) if os.environ.get("SIGHTLINE_TAGS", "1") == "1" else None
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
     queue = JobQueue(db)
     indexer = ImageIndexer(model, db, index_dir=str(DATA_DIR), use_ocr=use_ocr,
-                           classifier=classifier, queue=queue)
+                           queue=queue)
 
     # Job handlers: the indexer runs inside the persistent queue
     queue.register("index_folder", lambda payload, q: indexer.index_folder(
@@ -504,7 +504,7 @@ async def search_similar(request: SimilarSearchRequest):
 # ------------------------------------------------------- library browsing
 
 @app.get("/api/files", dependencies=[Depends(require_token)])
-async def list_files(folder: Optional[str] = None, tag: Optional[str] = None,
+async def list_files(folder: Optional[str] = None,
                      month: Optional[str] = None, limit: int = 200, offset: int = 0,
                      cluster: Optional[str] = None, kind: Optional[str] = None):
     limit = max(1, min(limit, 1000))
@@ -521,7 +521,7 @@ async def list_files(folder: Optional[str] = None, tag: Optional[str] = None,
             float(lat_s); float(lon_s)
         except (ValueError, AttributeError):
             raise HTTPException(status_code=400, detail="Invalid cluster parameter")
-    return await asyncio.to_thread(indexer.browse, folder, tag, month, limit, offset, cluster, kind)
+    return await asyncio.to_thread(indexer.browse, folder, month, limit, offset, cluster, kind)
 
 
 @app.get("/api/file", dependencies=[Depends(require_token)])
@@ -574,11 +574,6 @@ async def timeline():
 @app.get("/api/locations", dependencies=[Depends(require_token)])
 async def locations():
     return await asyncio.to_thread(indexer.locations)
-
-
-@app.get("/api/tags", dependencies=[Depends(require_token)])
-async def tags():
-    return await asyncio.to_thread(indexer.list_tags)
 
 
 @app.get("/api/duplicates", dependencies=[Depends(require_token)])
@@ -646,7 +641,6 @@ async def get_storage():
         "total_bytes": db_bytes + faiss_bytes + thumbs_bytes,
         "num_files": db.count_files(),
         "num_folders": len(db.list_folders()),
-        "num_tags": db.query_one("SELECT COUNT(*) c FROM tags")["c"],
         "num_tombstones": len(indexer.tombstones) if indexer else 0,
         "vector_count": indexer.index.ntotal if indexer else 0,
     }
@@ -654,7 +648,7 @@ async def get_storage():
 
 @app.post("/api/reset", dependencies=[Depends(require_token)])
 async def reset_index():
-    """Wipe all indexed files/vectors/tags. Indexed folders stay registered and
+    """Wipe all indexed files/vectors. Indexed folders stay registered and
     watched, so the next index job rebuilds incrementally."""
     if indexer is None:
         raise HTTPException(status_code=503, detail="Indexer not ready")

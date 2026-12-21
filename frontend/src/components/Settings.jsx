@@ -373,7 +373,7 @@ export default function Settings({
                 </div>
               </Row>
               {storage && (
-                <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}, ${storage.num_tags.toLocaleString()} tags, ${storage.vector_count.toLocaleString()} vectors${storage.num_tombstones ? ` (${storage.num_tombstones.toLocaleString()} pending removal)` : ''}`}>
+                <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}, ${storage.vector_count.toLocaleString()} vectors${storage.num_tombstones ? ` (${storage.num_tombstones.toLocaleString()} pending removal)` : ''}`}>
                   <span className="setting-stat">
                     {fmtBytes(storage.db_bytes)} database, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails,{' '}
                     <strong>{fmtBytes(storage.total_bytes)} total</strong>
@@ -397,7 +397,7 @@ export default function Settings({
               </Row>
               <Row
                 label="Clear entire index"
-                hint="Removes all indexed files, tags and vectors from the database. Your original files are never touched. Indexed folders stay registered and are re-indexed on the next run."
+                hint="Removes all indexed files and vectors from the database. Your original files are never touched. Indexed folders stay registered and are re-indexed on the next run."
                 danger
               >
                 <button
@@ -423,7 +423,7 @@ export default function Settings({
                 <Row label="Sightline" hint="Local-first visual search for your photos, screenshots and documents.">
                   <span className="setting-stat">v{pkg.version}</span>
                 </Row>
-                <Row label="Embedding model" hint="Model used for visual similarity and tagging.">
+                <Row label="Embedding model" hint="Model used for visual search and similarity.">
                   <span className="setting-stat mono">{status?.model_name ?? '…'}</span>
                 </Row>
                 <Row label="Local server" hint="Runs locally on this machine only.">

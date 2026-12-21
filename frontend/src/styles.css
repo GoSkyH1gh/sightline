@@ -111,12 +111,11 @@ input, select { font: inherit; color: inherit; }
 
 .topbar {
   grid-area: header;
-  /* 3-column grid keeps the search bar centered at any width: the left column
-     flexes to balance the right-side controls, which size to their content
-     (a fixed 1fr right column can be narrower than the controls and overlap
-     the search box at ~1280 px) */
+  /* toolbar layout: search anchored left (capped so it never eats the controls),
+     actions pinned right; the 1fr right column absorbs extra width, so the
+     row stays balanced at any window size */
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 620px) auto;
+  grid-template-columns: minmax(260px, 620px) minmax(0, 1fr);
   align-items: center;
   gap: 12px;
   padding: 0 16px;
@@ -124,9 +123,9 @@ input, select { font: inherit; color: inherit; }
   background: var(--bg);
   min-width: 0;
 }
-.topbar .search-wrap { grid-column: 2; max-width: none; margin: 0; }
+.topbar .search-wrap { grid-column: 1; max-width: none; margin: 0; }
 .topbar-end {
-  grid-column: 3;
+  grid-column: 2;
   justify-self: end;
   display: flex;
   align-items: center;
@@ -1024,7 +1023,7 @@ input, select { font: inherit; color: inherit; }
   .doc-text-panel { max-height: 40vh; }
 }
 
-/* medium widths: the 3-column topbar no longer fits, so fall back to a
+/* medium widths: the two-column topbar no longer fits, so fall back to a
    wrapping layout with the search on its own full-width row */
 @media (max-width: 980px) {
   .topbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px; }

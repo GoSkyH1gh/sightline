@@ -1,6 +1,6 @@
 """SQLite storage layer for Sightline.
 
-All structured metadata lives here (files, folders, tags, jobs, settings).
+All structured metadata lives here (files, folders, jobs, settings).
 FAISS only stores vectors; every vector is linked to a row in `files` by id.
 OCR text is mirrored into an FTS5 virtual table for full-text search.
 """
@@ -67,18 +67,6 @@ CREATE TRIGGER IF NOT EXISTS files_au AFTER UPDATE OF ocr_text ON files BEGIN
     INSERT INTO ocr_fts(ocr_fts, rowid, ocr_text) VALUES('delete', old.id, old.ocr_text);
     INSERT INTO ocr_fts(rowid, ocr_text) VALUES (new.id, new.ocr_text);
 END;
-
-CREATE TABLE IF NOT EXISTS tags (
-    id INTEGER PRIMARY KEY,
-    name TEXT UNIQUE NOT NULL
-);
-CREATE TABLE IF NOT EXISTS file_tags (
-    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
-    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-    score REAL NOT NULL,
-    PRIMARY KEY (file_id, tag_id)
-);
-CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag_id);
 
 CREATE TABLE IF NOT EXISTS vector_tombstones (
     id INTEGER PRIMARY KEY
@@ -288,7 +276,7 @@ class Database:
     def count_files(self) -> int:
         return int(self.query_one("SELECT COUNT(*) AS c FROM files")["c"])
 
-    def list_files(self, folder: Optional[str] = None, tag: Optional[str] = None,
+    def list_files(self, folder: Optional[str] = None,
                    month: Optional[str] = None, limit: int = 200, offset: int = 0,
                    cluster: Optional[str] = None, kind: Optional[str] = None,
                    include_ocr: bool = False) -> tuple[list[sqlite3.Row], int]:
@@ -298,9 +286,6 @@ class Database:
             # the old `OR path LIKE` branch forced a full scan on every page
             where += " AND folder = ? COLLATE NOCASE"
             params += [folder]
-        if tag:
-            where += " AND id IN (SELECT file_id FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE t.name = ?)"
-            params.append(tag)
         if month:
             where += " AND substr(sort_date, 1, 7) = ?"
             params.append(month)
@@ -343,58 +328,6 @@ class Database:
             (expr, limit),
         )
         return {r["id"]: -float(r["rank"]) for r in rows}
-
-    # --- tags ---------------------------------------------------------------
-
-    def add_tags(self, file_id: int, tags: list[tuple[str, float]], commit: bool = True) -> None:
-        # one lookup for existing tag ids + one executemany; the old per-tag
-        # INSERT+SELECT ran thousands of queries per 200-file batch
-        if not tags:
-            return
-        names = list(dict.fromkeys(n for n, _ in tags))
-        marks = ",".join("?" for _ in names)
-        ids = {
-            r["name"]: r["id"]
-            for r in self.query(f"SELECT id, name FROM tags WHERE name IN ({marks})", tuple(names))
-        }
-        for name in names:
-            if name not in ids:
-                self.execute("INSERT OR IGNORE INTO tags(name) VALUES (?)", (name,), commit=False)
-                ids[name] = self.query_one("SELECT id FROM tags WHERE name = ?", (name,))["id"]
-        rows = [(file_id, ids[name], score) for name, score in tags]
-        self.executemany(
-            "INSERT OR REPLACE INTO file_tags(file_id, tag_id, score) VALUES (?, ?, ?)", rows, commit=commit
-        )
-
-    def clear_tags(self, file_id: int) -> None:
-        self.execute("DELETE FROM file_tags WHERE file_id = ?", (file_id,))
-
-    def list_tags(self, limit: int = 60) -> list[dict]:
-        rows = self.query(
-            "SELECT t.name, COUNT(*) AS count, AVG(ft.score) AS avg_score "
-            "FROM file_tags ft JOIN tags t ON t.id = ft.tag_id "
-            "GROUP BY t.name ORDER BY count DESC, t.name LIMIT ?",
-            (limit,),
-        )
-        return [dict(r) for r in rows]
-
-    def tags_for_files(self, ids: list[int]) -> dict[int, list[dict]]:
-        if not ids:
-            return {}
-        rows = []
-        for start in range(0, len(ids), 500):  # SQLite caps bound variables (~999)
-            chunk = ids[start:start + 500]
-            marks = ",".join("?" for _ in chunk)
-            rows.extend(self.query(
-                f"SELECT ft.file_id, t.name, ft.score FROM file_tags ft "
-                f"JOIN tags t ON t.id = ft.tag_id WHERE ft.file_id IN ({marks}) "
-                f"ORDER BY ft.score DESC",
-                tuple(chunk),
-            ))
-        out: dict[int, list[dict]] = {}
-        for r in rows:
-            out.setdefault(r["file_id"], []).append({"name": r["name"], "score": r["score"]})
-        return out
 
     # --- duplicates / timeline / locations -----------------------------------
 
