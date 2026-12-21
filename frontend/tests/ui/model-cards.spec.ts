@@ -1,0 +1,111 @@
+import { test, expect } from 'playwright/test'
+import type { Page } from 'playwright/test'
+import { installMock, MODEL_OPTIONS } from './mockApi'
+
+// Phase 1.3: model cards must only ever show valid state combinations. The
+// five states from VISION.md, exactly one active per card:
+//   1. Not downloaded -> size + Download button (no Set active)
+//   2. Downloading    -> progress + Cancel button
+//   3. Ready          -> Set active (+ Delete)
+//   4. Active         -> "Active" label and nothing else
+//   5. Failed         -> what went wrong + Retry
+// "Active" must never appear together with a Download button.
+
+function modelInfo(id: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  const o = MODEL_OPTIONS.find((m) => m.id === id)!
+  return { id: o.id, repo: o.repo, label: o.label, size_hint: o.size, hint: o.hint, installed: false, bytes: 0, active: false, job: null, ...over }
+}
+
+async function openSettingsWithModels(page: Page, models: Record<string, unknown>[], active = 'clip-ViT-L-14'): Promise<void> {
+  const mock = await installMock(page, { onboarded: true, models })
+  mock.state.models.active = active
+  mock.state.settings.model = active
+  await page.goto('/#/settings')
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  await expect(page.locator('.model-card').first()).toBeVisible({ timeout: 15_000 })
+}
+
+function card(page: Page, id: string) {
+  return page.locator('.model-card', { hasText: id })
+}
+
+async function actionNames(page: Page, id: string): Promise<string[]> {
+  const c = card(page, id)
+  const btns = c.locator('.model-card-actions button')
+  const n = await btns.count()
+  const names: string[] = []
+  for (let i = 0; i < n; i++) names.push((await btns.nth(i).innerText()).trim())
+  return names.sort()
+}
+
+test('state: not downloaded shows only Download', async ({ page }) => {
+  await openSettingsWithModels(page, [
+    modelInfo('clip-ViT-B-32'),
+    modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }),
+  ])
+  const c = card(page, 'clip-ViT-B-32')
+  await expect(c.locator('.model-chip')).toHaveText(/Not downloaded/)
+  expect(await actionNames(page, 'clip-ViT-B-32')).toEqual(['Download'])
+  await expect(c.getByRole('button', { name: 'Set active' })).toHaveCount(0)
+})
+
+test('state: downloading shows progress and Cancel, never Download', async ({ page }) => {
+  const mock = await installMock(page, {
+    onboarded: true,
+    models: [modelInfo('clip-ViT-B-32', { job: { id: 5, type: 'download_model', status: 'running', phase: 'Downloading', total: 350_000_000, processed: 120_000_000 } })],
+    jobs: [{ id: 5, type: 'download_model', payload: { model: 'clip-ViT-B-32' }, status: 'running', phase: 'Downloading', total: 350_000_000, processed: 120_000_000, error: null, created_at: '', updated_at: '' }],
+  })
+  mock.state.models.active = 'clip-ViT-L-14'
+  mock.state.settings.model = 'clip-ViT-L-14'
+  mock.state.models.models.push(modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }))
+  await page.goto('/#/settings')
+  await expect(page.locator('.model-card').first()).toBeVisible({ timeout: 15_000 })
+  const c = card(page, 'clip-ViT-B-32')
+  await expect(c.getByRole('progressbar')).toBeVisible()
+  expect(await actionNames(page, 'clip-ViT-B-32')).toEqual(['Cancel'])
+})
+
+test('state: ready (on disk, not active) shows Set active and Delete, no Download', async ({ page }) => {
+  await openSettingsWithModels(page, [
+    modelInfo('clip-ViT-B-16', { installed: true, bytes: 630_000_000 }),
+    modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }),
+  ])
+  const c = card(page, 'clip-ViT-B-16')
+  await expect(c.locator('.model-chip')).toHaveText(/On disk, 630\.0 MB/)
+  expect(await actionNames(page, 'clip-ViT-B-16')).toEqual(['Delete', 'Set active'])
+})
+
+test('state: active shows the Active label and no action buttons', async ({ page }) => {
+  await openSettingsWithModels(page, [
+    modelInfo('clip-ViT-B-32'),
+    modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }),
+  ])
+  const c = card(page, 'clip-ViT-L-14')
+  await expect(c.locator('.model-chip.active')).toHaveText('Active')
+  expect(await actionNames(page, 'clip-ViT-L-14')).toEqual([])
+})
+
+test('state: failed download says what went wrong and offers Retry', async ({ page }) => {
+  const mock = await installMock(page, {
+    onboarded: true,
+    models: [modelInfo('clip-ViT-B-32', { job: { id: 7, type: 'download_model', status: 'failed', phase: 'Downloading', total: 0, processed: 0, error: 'network unreachable' } })],
+  })
+  mock.state.models.active = 'clip-ViT-L-14'
+  mock.state.settings.model = 'clip-ViT-L-14'
+  mock.state.models.models.push(modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }))
+  await page.goto('/#/settings')
+  await expect(page.locator('.model-card').first()).toBeVisible({ timeout: 15_000 })
+  const c = card(page, 'clip-ViT-B-32')
+  await expect(c.locator('.model-card-error, [role="alert"]')).toContainText(/network unreachable/)
+  expect(await actionNames(page, 'clip-ViT-B-32')).toEqual(['Retry'])
+})
+
+test('no card ever shows Active together with Download', async ({ page }) => {
+  // hostile combination: active but flagged not-installed, plus a download job
+  await openSettingsWithModels(page, [
+    modelInfo('clip-ViT-B-32', { installed: false, active: true, job: { id: 9, type: 'download_model', status: 'running', phase: 'Downloading', total: 1, processed: 0 } }),
+  ], 'clip-ViT-B-32')
+  const c = card(page, 'clip-ViT-B-32')
+  await expect(c.locator('.model-chip.active')).toHaveCount(0)
+  await expect(c.getByRole('button', { name: 'Download' })).toHaveCount(0)
+})

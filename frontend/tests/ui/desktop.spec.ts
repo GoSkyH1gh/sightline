@@ -1,0 +1,128 @@
+import { test, expect } from 'playwright/test'
+import { installMock } from './mockApi'
+import { bootWithResults } from './helpers'
+
+// Phase 1.5: no browser behavior leaks through — no default context menu, no
+// page zoom (keys or pinch/wheel), no reload shortcut, no print/view-source,
+// no native select/alert/confirm/prompt, no skip link.
+
+async function installDesktopGuards(page: import('playwright/test').Page): Promise<void> {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>
+    w.__ctxMenuDefault = true
+    w.__keys = [] as { key: string; ctrl: boolean; meta: boolean; defaultPrevented: boolean }[]
+    w.__nativeDialogs = [] as string[]
+    window.addEventListener('contextmenu', (e) => {
+      setTimeout(() => { w.__ctxMenuDefault = !e.defaultPrevented }, 0)
+    })
+    window.addEventListener('keydown', (e) => {
+      const rec = { key: e.key, ctrl: e.ctrlKey, meta: e.metaKey, defaultPrevented: false }
+      w.__keys.push(rec)
+      setTimeout(() => { rec.defaultPrevented = e.defaultPrevented }, 0)
+    })
+    window.addEventListener('wheel', (e) => {
+      if (e.ctrlKey) {
+        const rec = { key: 'wheel-ctrl', ctrl: true, meta: false, defaultPrevented: false }
+        ;(w.__keys as typeof rec[]).push(rec)
+        setTimeout(() => { rec.defaultPrevented = e.defaultPrevented }, 0)
+      }
+    }, { passive: false })
+    for (const name of ['alert', 'confirm', 'prompt'] as const) {
+      const orig = window[name]
+      window[name] = ((...args: unknown[]) => { (w.__nativeDialogs as string[]).push(`${name}(${String(args[0]).slice(0, 60)})`); return orig.apply(window, args) }) as never
+    }
+  })
+}
+
+async function lastKey(page: import('playwright/test').Page, key: string, ctrl = false): Promise<{ defaultPrevented: boolean } | undefined> {
+  const keys = await page.evaluate(() => (window as unknown as { __keys: { key: string; ctrl: boolean; defaultPrevented: boolean }[] }).__keys)
+  return [...keys].reverse().find((k) => k.key === key && k.ctrl === ctrl)
+}
+
+test('right-click is intercepted (no default browser context menu)', async ({ page }) => {
+  await installDesktopGuards(page)
+  await bootWithResults(page)
+  const thumb = page.locator('.grid button.thumb').first()
+  const box = await thumb.boundingBox()
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2, { button: 'right' })
+  await page.waitForTimeout(100)
+  expect(await page.evaluate(() => (window as unknown as { __ctxMenuDefault: boolean }).__ctxMenuDefault)).toBe(false)
+})
+
+test('reload, zoom, print and view-source shortcuts are prevented', async ({ page }) => {
+  await installDesktopGuards(page)
+  await bootWithResults(page)
+  await page.keyboard.press('F5')
+  await page.keyboard.press('Control+r')
+  await page.keyboard.press('Control+Equal')
+  await page.keyboard.press('Control+Minus')
+  await page.keyboard.press('Control+0')
+  await page.keyboard.press('Control+p')
+  await page.keyboard.press('Control+u')
+  await page.waitForTimeout(100)
+  for (const [key, ctrl] of [['F5', false], ['r', true], ['=', true], ['-', true], ['0', true], ['p', true], ['u', true]] as const) {
+    const rec = await lastKey(page, key, ctrl)
+    expect(rec, `key ${key} recorded`).toBeDefined()
+    expect(rec!.defaultPrevented, `${ctrl ? 'Ctrl+' : ''}${key} must be preventDefaulted`).toBe(true)
+  }
+})
+
+test('Ctrl+wheel and Ctrl+plus do not zoom the page', async ({ page }) => {
+  await installDesktopGuards(page)
+  await bootWithResults(page)
+  const scaleBefore = await page.evaluate(() => window.visualViewport?.scale ?? 1)
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, -240)
+  await page.keyboard.press('Equal')
+  await page.keyboard.up('Control')
+  await page.waitForTimeout(150)
+  const scaleAfter = await page.evaluate(() => window.visualViewport?.scale ?? 1)
+  expect(scaleAfter).toBeCloseTo(scaleBefore, 2)
+  const wheelRec = await lastKey(page, 'wheel-ctrl', true)
+  expect(wheelRec?.defaultPrevented, 'ctrl+wheel must be preventDefaulted').toBe(true)
+})
+
+test('no native <select> elements anywhere; no alert/confirm/prompt during a walkthrough', async ({ page }) => {
+  await installDesktopGuards(page)
+  await installMock(page, { onboarded: true, indexing: { processed: 3, total: 23 } })
+  await page.goto('/')
+  await page.getByRole('searchbox', { name: 'Search your files' }).fill('photo')
+  await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
+
+  // open viewer, navigate, close
+  await page.locator('.grid button.thumb').first().click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Escape')
+
+  for (const v of ['library', 'timeline', 'duplicates', 'activity', 'settings', 'locations']) {
+    await page.goto(`/#/${v}`)
+    await page.waitForTimeout(400)
+    expect(await page.locator('select').count(), `no <select> on ${v}`).toBe(0)
+  }
+  // poke destructive-looking buttons (armed delete, remove folder)
+  await page.goto('/#/settings')
+  await page.waitForTimeout(500)
+  const del = page.locator('.model-card .btn-danger').first()
+  if (await del.count()) await del.click()
+  await page.goto('/')
+  await page.waitForTimeout(400)
+  const rm = page.getByRole('button', { name: 'Remove from index' }).first()
+  if (await rm.count()) await rm.click()
+
+  const dialogs = await page.evaluate(() => (window as unknown as { __nativeDialogs: string[] }).__nativeDialogs)
+  expect(dialogs, `native dialogs called: ${dialogs.join(', ')}`).toEqual([])
+})
+
+test('no skip link in the app chrome', async ({ page }) => {
+  await bootWithResults(page)
+  await expect(page.locator('a.skip-link')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: /skip to content/i })).toHaveCount(0)
+})
+
+test('"/" focuses the search field', async ({ page }) => {
+  await bootWithResults(page)
+  await page.locator('main.main').click({ position: { x: 40, y: 40 } })
+  await page.keyboard.press('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeFocused()
+})
