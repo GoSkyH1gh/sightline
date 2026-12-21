@@ -216,3 +216,10 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - A3: hw cache tmp is unique + dot-prefixed (boot GC catches it) and self-cleans on replace failure.
 - K: _faiss_search downcasts IndexIDMap2 to reach hnsw and restores efSearch in finally (was: never applied without downcast; find_duplicates pattern).
 - backend/tests/test_chaos.py: 9 tests. Gates: pytest 90 passed + 1 skip.
+
+## 2026-12-22 02:25 — round 13 chaos fixes (frontend batch)
+- B4: refreshToken is single-flight (shared in-flight promise); the 5s cooldown now only gates *new* refreshes — requests 401ing with the fresh token still get their one retry (lastRefreshOk). Burst of 6 path-401s = one /dev/token call, all recover. Test: chaos.spec burst401 (mock 401s each distinct path once).
+- G1: Thumb onError retries via loadRef + cancelledRef (effect-scoped cancelled flag broke retries — caught by vision corrupt-badge test); retries force-refetch bypassing blobCache (eviction-revoke or undecodable bytes). DocumentView img got onError -> existing loadError panel. Tests: thumbCorruptOnce knob + chaos.spec.
+- H1: localStorage.getItem guarded in App view-pref read and theme.getThemePref (private-mode boot test).
+- J: Settings unmount flushes pending debounced near_dup_threshold save (thresholdRef/onSaveRef). Test: slider fill + Esc within 600ms -> PUT observed.
+- Gates: ui:check 150/150, typecheck/lint/build clean, cargo debug+release clean, embed_smoke debug+release OK, pytest 90+1.
