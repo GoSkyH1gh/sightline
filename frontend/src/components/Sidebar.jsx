@@ -93,7 +93,7 @@ export default function Sidebar({
                 type="button"
                 className="folder-btn"
                 onClick={() => onFolderClick(f)}
-                title={`${f} (click to browse only this folder)`}
+                title={`${f} (click to scope this view to the folder)`}
                 aria-pressed={activeFolder === f}
               >
                 <Folder size={14} className="nav-icon" />

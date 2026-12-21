@@ -547,11 +547,14 @@ export default function App() {
 
   const handleFolderClick = useCallback((folder) => {
     const next = folderRef.current === folder ? '' : folder
-    // single history entry: write the library URL with the new scope once;
-    // the hashchange handler then applies view + folder together
+    // keep the user in context: an active search stays a scoped search,
+    // anything else browses the folder in the library
+    const inSearch = viewRef.current === 'search' && queryRef.current
+    const v = inSearch ? 'search' : 'library'
+    const q = inSearch ? queryRef.current : ''
     setActiveFolder(next)
-    const params = filtersToParams('', next, filtersRef.current)
-    window.location.hash = `#/library${params.toString() ? `?${params}` : ''}`
+    const params = filtersToParams(q, next, filtersRef.current)
+    window.location.hash = `#/${v}${params.toString() ? `?${params}` : ''}`
   }, [])
 
   const handleFiltersChange = useCallback((patch) => {
