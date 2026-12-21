@@ -30,3 +30,6 @@ src-tauri/gen/
 .DS_Store
 Thumbs.db
 nul
+src-tauri/pyembed/
+src-tauri/backend/
+src-tauri/resources-dist/

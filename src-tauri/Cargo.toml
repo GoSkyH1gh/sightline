@@ -17,6 +17,9 @@ rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["time"] }
+# Embedded CPython: the Python backend runs in THIS process (no sidecar).
+# auto-initialize starts the interpreter on first Python::attach.
+pyo3 = { version = "0.30", features = ["auto-initialize"] }
 
 [profile.release]
 opt-level = 2

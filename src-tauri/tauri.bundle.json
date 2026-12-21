@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.org/config/2",
+  "bundle": {
+    "resources": {
+      "pyembed/python/**": "pyembed/python",
+      "backend/**": "backend",
+      "pyembed/python/python310.dll": ".",
+      "pyembed/python/python3.dll": ".",
+      "pyembed/python/vcruntime140.dll": ".",
+      "pyembed/python/vcruntime140_1.dll": "."
+    }
+  }
+}

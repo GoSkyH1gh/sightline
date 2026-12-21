@@ -73,7 +73,7 @@ app.add_middleware(
 # Token: from env (set by the desktop shell) or generated per launch.
 TOKEN = os.environ.get("SIGHTLINE_TOKEN") or secrets.token_urlsafe(32)
 # per-launch id echoed by /status so the desktop shell can tell its own
-# sidecar apart from a foreign process that grabbed the same port
+# embedded backend apart from a foreign process that grabbed the same port
 BOOT_ID = os.environ.get("SIGHTLINE_BOOT_ID") or secrets.token_hex(8)
 TOKEN_FILE = DATA_DIR / ".token"
 

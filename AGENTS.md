@@ -1,6 +1,6 @@
 # Sightline
 
-Desktop app for local-first photo search: Tauri 2 shell (`src-tauri/`), Vite/React frontend (`frontend/`), local Python sidecar (`backend/`). See [README.md](README.md) for architecture.
+Desktop app for local-first photo search: Tauri 2 shell (`src-tauri/`, embeds the Python backend in-process via PyO3), Vite/React frontend (`frontend/`), Python FastAPI backend (`backend/`). See [README.md](README.md) for architecture.
 
 ## UI rules — apply to every UI change
 

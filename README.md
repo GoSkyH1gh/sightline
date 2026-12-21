@@ -15,10 +15,11 @@ Sightline is a local desktop app that indexes your photos, screenshots, and scan
 ## Architecture
 
 ```
-src-tauri/          Tauri 2 shell (Rust): spawns the backend as a sidecar,
-                    single instance, tray icon, window lifecycle
+src-tauri/          Tauri 2 shell (Rust): embeds the Python backend in the app
+                    process via PyO3 (no sidecar), single instance, tray icon
 frontend/           React 19 + Vite UI, bundled into the app
-backend/            Python FastAPI sidecar, bound to 127.0.0.1:8000
+backend/            Python FastAPI app, served by uvicorn in-process on
+                    127.0.0.1 (per-launch free port)
   db.py             SQLite (WAL) + FTS5: files, folders, jobs, tombstones
   jobs.py           persistent job queue with a single worker; resumes on boot
   indexer.py        incremental indexing, hybrid search, duplicates, timeline
@@ -55,20 +56,18 @@ Build an installer:
 
 ```bash
 powershell -File scripts/build-release.ps1
-# 1. PyInstaller sidecar exe -> src-tauri/resources-dist/sightline-backend.exe
-# 2. pnpm build (frontend) + cargo tauri build
-# To embed the sidecar in the installer payload, add it to tauri.conf.json:
-#   "bundle": { "targets": "nsis", "externalBin": ["resources-dist/sightline-backend"] }
-# (the file must exist at build time, which is why step 1 runs first).
-# Alternatively ship sightline-backend.exe next to sightline.exe: the shell
-# also looks there, no bundling needed.
+# 1. python-build-standalone runtime + backend deps -> src-tauri/pyembed/python
+# 2. backend source -> src-tauri/backend (both bundled next to the exe via
+#    src-tauri/tauri.bundle.json)
+# 3. pnpm build (frontend) + cargo tauri build --config tauri.bundle.json
 ```
 
-The shell prefers the bundled `sightline-backend.exe`; without it (dev), it runs
-`backend/main.py` with the project venv's Python. On every launch it picks a free
-127.0.0.1 port, passes a fresh bearer token via `SIGHTLINE_TOKEN`, kills any
-stale sidecar from a previous run (PID file), logs sidecar output to
-`sidecar.log` in the data dir, and respawns the sidecar if it dies mid-session.
+There is no sidecar process: the shell embeds CPython (PyO3) and runs the
+FastAPI app with uvicorn on a thread inside the app itself. On every launch it
+picks a free 127.0.0.1 port and a fresh bearer token (passed to the backend via
+env, handed to the frontend only once `/status` answers with the launch's boot
+id), and captures backend stdout/stderr into `sidecar.log` in the data dir plus
+an in-memory ring the error screen reads.
 
 ## Tests
 
