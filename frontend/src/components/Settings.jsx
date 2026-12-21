@@ -79,12 +79,13 @@ const SECTIONS = [
  * immediately (PUT /api/settings); appearance is a local pref.
  */
 export default function Settings({
-  settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onCompact, onOpenDataDir,
+  settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onFactoryReset, onCompact, onOpenDataDir,
   theme, onThemeChange, status,
 }) {
   const [section, setSection] = useState('model')
-  const [busy, setBusy] = useState(null) // 'reset' | 'compact'
+  const [busy, setBusy] = useState(null) // 'reset' | 'factory' | 'compact'
   const [armed, setArmed] = useState(false)
+  const [armedAll, setArmedAll] = useState(false)
   const [batchInput, setBatchInput] = useState(String(settings?.batch_size ?? 200))
   const [threshold, setThreshold] = useState(settings?.near_dup_threshold ?? 0.97)
   const [pendingModel, setPendingModel] = useState(null) // { model, device } awaiting confirm
@@ -137,6 +138,21 @@ export default function Settings({
     setBusy('reset')
     try {
       await onReset()
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const doFactoryReset = async () => {
+    if (!armedAll) {
+      setArmedAll(true)
+      setTimeout(() => setArmedAll(false), 4000)
+      return
+    }
+    setArmedAll(false)
+    setBusy('factory')
+    try {
+      await onFactoryReset()
     } finally {
       setBusy(null)
     }
@@ -408,6 +424,21 @@ export default function Settings({
                   aria-label={armed ? 'Confirm: clear the entire index' : 'Clear the entire index'}
                 >
                   <Trash2 size={13} /> {armed ? 'Click again to confirm' : busy === 'reset' ? 'Clearing…' : 'Clear index'}
+                </button>
+              </Row>
+              <Row
+                label="Reset everything"
+                hint="Wipes the index, thumbnails, job history, registered folders and all settings, and brings back the first-run setup on next launch. Your original files are never touched."
+                danger
+              >
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={doFactoryReset}
+                  disabled={busy === 'factory'}
+                  aria-label={armedAll ? 'Confirm: reset everything' : 'Reset everything'}
+                >
+                  <Trash2 size={13} /> {armedAll ? 'Click again to confirm' : busy === 'factory' ? 'Resetting…' : 'Reset everything'}
                 </button>
               </Row>
             </SectionCard>

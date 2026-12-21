@@ -281,6 +281,41 @@ def test_storage_and_reset_and_compact(client, tmp_path):
     assert main.db.list_folders() == [str(folder.resolve())]
 
 
+def test_factory_reset_wipes_everything(client, tmp_path):
+    c, main = client
+    h = auth_headers(c)
+    from conftest import make_image
+    folder = tmp_path / "photos"
+    make_image(folder / "a.jpg")
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    wait_job(c, h, r.json()["job_id"])
+    assert main.db.count_files() == 1
+    r = c.put("/api/settings", json={"settings": {"onboarded": True, "search_top_k": 50}}, headers=h)
+    assert r.status_code == 200
+
+    # a wrong confirmation phrase must not wipe anything
+    r = c.post("/api/factory-reset", json={"confirm": "nope"}, headers=h)
+    assert r.status_code == 400
+    assert main.db.count_files() == 1
+
+    r = c.post("/api/factory-reset", json={"confirm": "reset everything"}, headers=h)
+    assert r.status_code == 200 and r.json()["status"] == "ok"
+    assert main.db.count_files() == 0
+    assert main.db.list_folders() == []
+    assert main.db.query_one("SELECT COUNT(*) AS c FROM jobs")["c"] == 0
+    assert main.db.query_one("SELECT COUNT(*) AS c FROM vector_tombstones")["c"] == 0
+    assert main.indexer.index.ntotal == 0
+    thumbs = main.DATA_DIR / "thumbs"
+    assert not thumbs.exists() or list(thumbs.glob("*.jpg")) == []
+    # settings are back to defaults, so first-run setup shows again
+    s = r.json()["settings"]
+    assert s["onboarded"] is False and s["search_top_k"] == 300
+    st = c.get("/api/storage", headers=h).json()
+    assert st["num_files"] == 0 and st["num_folders"] == 0
+    # the API still works afterwards and the library is empty
+    assert c.get("/api/files", headers=h).json()["total"] == 0
+
+
 def test_hardware_and_model_switch(client, tmp_path):
     import time
     c, main = client

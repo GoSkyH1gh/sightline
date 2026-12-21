@@ -212,6 +212,8 @@ export const getStorage = (signal) => api('/api/storage', { signal })
 
 export const resetIndex = () => api('/api/reset', { method: 'POST' })
 
+export const factoryReset = () => api('/api/factory-reset', { method: 'POST', body: { confirm: 'reset everything' } })
+
 export const compactIndex = () => api('/api/compact', { method: 'POST' })
 
 // --- media (auth header required, so fetch as blob and hand out object URLs) --

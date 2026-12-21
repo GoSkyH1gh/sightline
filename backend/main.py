@@ -135,6 +135,10 @@ class TrashRequest(BaseModel):
     paths: List[str]
 
 
+class FactoryResetRequest(BaseModel):
+    confirm: str
+
+
 # ---------------------------------------------------------------- startup
 
 @app.on_event("startup")
@@ -693,6 +697,51 @@ async def reset_index():
     # the event loop so a running job can't freeze every API call
     removed = await asyncio.to_thread(indexer.reset_index)
     return {"status": "ok", "removed_files": removed}
+
+
+def _factory_reset_sync() -> dict:
+    """Wipe jobs, folders, files, vectors, thumbnails and settings. Runs under
+    the indexer lock (off the event loop) so a running index job can't interleave
+    writes mid-wipe; the cancel flag was set beforehand, so that job aborts at
+    its next checkpoint."""
+    with indexer.lock:
+        with db.transaction():
+            db.execute("DELETE FROM jobs", commit=False)
+            db.execute("DELETE FROM files", commit=False)  # FTS triggers clean ocr_fts
+            db.execute("DELETE FROM vector_tombstones", commit=False)
+            db.execute("DELETE FROM folders", commit=False)
+            db.execute("DELETE FROM settings", commit=False)
+            # keep the model marker consistent with the now-empty index
+            db.set_setting("model_name", indexer.model.model_name, commit=False)
+        indexer.tombstones.clear()
+        indexer.index = indexer._new_index(indexer.model.embedding_dim)
+        indexer._save_index()
+        for f in indexer.thumbs_dir.glob("*.jpg"):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        print("[index] Factory reset: wiped files, vectors, thumbnails, folders, jobs and settings")
+        return settings_mod.load_all(db)
+
+
+@app.post("/api/factory-reset", dependencies=[Depends(require_token)])
+async def factory_reset(request: FactoryResetRequest):
+    """Reset everything: index, thumbnails, job history, registered folders and
+    all settings (back to defaults, so the first-run setup shows again).
+    Original files on disk are never touched."""
+    if request.confirm != "reset everything":
+        raise HTTPException(status_code=400, detail="Missing confirmation phrase")
+    if indexer is None or queue is None:
+        raise HTTPException(status_code=503, detail="Indexer not ready")
+    # flag the running job and mark all pending ones cancelled BEFORE wiping, so
+    # the worker stops at its next checkpoint instead of re-adding rows; the
+    # flag is cleared by the worker itself when it claims the next job
+    queue.request_cancel(None)
+    if watcher is not None:
+        watcher.pause_all()  # unschedules all watches; re-added on the next /index
+    settings = await asyncio.to_thread(_factory_reset_sync)
+    return {"status": "ok", "settings": settings}
 
 
 @app.post("/api/compact", dependencies=[Depends(require_token)])

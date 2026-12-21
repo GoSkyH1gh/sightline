@@ -694,6 +694,18 @@ export default function App() {
     }
   }, [refreshStorage])
 
+  const handleFactoryReset = useCallback(async () => {
+    try {
+      await api.factoryReset()
+      toast.success('Everything was reset; first-run setup will show again')
+      // reload so every piece of local state is rebuilt from the wiped backend
+      // and the onboarding flow takes over (settings are back to defaults)
+      setTimeout(() => window.location.reload(), 700)
+    } catch (e) {
+      toast.error(`Could not reset: ${e.message}`)
+    }
+  }, [])
+
   const handleOpenDataDir = useCallback(async () => {
     if (!storage?.data_dir) return
     try {
@@ -1125,6 +1137,7 @@ export default function App() {
             onRefreshStorage={refreshStorage}
             storageError={storageError}
             onReset={handleReset}
+            onFactoryReset={handleFactoryReset}
             onCompact={handleCompact}
             onOpenDataDir={handleOpenDataDir}
             theme={themePref}
