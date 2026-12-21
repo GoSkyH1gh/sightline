@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 from PIL import Image
 from PIL.ExifTags import TAGS, IFD
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 
@@ -69,7 +69,7 @@ class MetadataService:
 
             if not metadata["date_taken"]:
                 mtime = os.path.getmtime(image_path)
-                metadata["date_taken"] = datetime.fromtimestamp(mtime).isoformat()
+                metadata["date_taken"] = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
 
         except Exception as e:
             print(f"Metadata extraction failed for {image_path}: {e}")

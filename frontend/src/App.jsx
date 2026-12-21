@@ -389,7 +389,11 @@ export default function App() {
     loadMoreAbortRef.current = ac
     try {
       const r = await api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: library.files.length, signal: ac.signal })
-      setLibrary((l) => ({ ...l, files: [...l.files, ...r.files], total: r.total }))
+      setLibrary((l) => {
+        const seen = new Set(l.files.map((f) => f.id ?? f.path ?? f.image_path))
+        const fresh = r.files.filter((f) => !seen.has(f.id ?? f.path ?? f.image_path))
+        return { ...l, files: [...l.files, ...fresh], total: r.total }
+      })
     } catch (e) {
       if (e.name !== 'AbortError') toast.error(`Could not load more: ${e.message}`)
     } finally {
@@ -621,7 +625,7 @@ export default function App() {
   const handleOpenDataDir = useCallback(async () => {
     if (!storage?.data_dir) return
     try {
-      await api.showInFolder(storage.data_dir)
+      await api.revealDataDir()
     } catch (e) {
       toast.error(`Could not open the data folder: ${e.message}`)
     }

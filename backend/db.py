@@ -263,6 +263,14 @@ class Database:
             f"SELECT {FILE_COLUMNS} FROM files WHERE path = ? COLLATE NOCASE", (str(path),)
         )
 
+    def column_by_path(self, column: str, path: str):
+        # for hot per-thumb endpoints: never materialize the 200 KB ocr_text
+        # column just to get a path/thumb value
+        assert column in FILE_COLUMNS_LITE or column in ("id", "kind", "pages", "hash")
+        return self.query_one(
+            f"SELECT {column} AS v FROM files WHERE path = ? COLLATE NOCASE", (str(path),)
+        )
+
     def files_by_ids(self, ids: list[int], columns: str = FILE_COLUMNS) -> dict[int, sqlite3.Row]:
         if not ids:
             return {}

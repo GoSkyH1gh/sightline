@@ -169,6 +169,7 @@ export const getLocations = (signal) => api('/api/locations', { signal })
 export const getDuplicates = (threshold = null, signal) => api('/api/duplicates', { params: { threshold }, signal })
 export const trashFiles = (paths) => api('/api/trash', { method: 'POST', body: { paths } })
 export const showInFolder = (path) => api('/api/show-in-folder', { method: 'POST', body: { path } })
+export const revealDataDir = () => api('/api/reveal-data-dir', { method: 'POST' })
 
 export const getSettings = (signal) => api('/api/settings', { signal })
 export const getHardware = (signal) => api('/api/hardware', { signal })

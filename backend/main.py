@@ -7,6 +7,7 @@ reach the index. In dev mode (SIGHTLINE_DEV=1) the token is also exposed at
 """
 
 import os
+import re
 import platform
 import secrets
 import sys
@@ -273,7 +274,10 @@ async def stop_indexing():
 
 @app.post("/api/remove-folder", dependencies=[Depends(require_token)])
 async def remove_folder_api(request: IndexRequest):
-    job_id, _created = queue.enqueue("remove_folder", {"folder_path": request.folder_path})
+    folder = Path(_norm_path(request.folder_path))
+    if str(folder) not in set(indexer.indexed_folders):
+        raise HTTPException(status_code=404, detail="Folder is not indexed")
+    job_id, _created = queue.enqueue("remove_folder", {"folder_path": str(folder)})
     if watcher:
         watcher.remove_watch(request.folder_path)
     return {"status": "accepted", "job_id": job_id}
@@ -283,6 +287,8 @@ async def remove_folder_api(request: IndexRequest):
 async def search_images(request: SearchRequest):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
+    if not request.query.strip():
+        raise HTTPException(status_code=400, detail="Search query is empty")
     try:
         return await asyncio.to_thread(
             indexer.search, request.query, request.top_k, request.use_hybrid, request.folder_paths
@@ -296,10 +302,10 @@ async def get_image(path: str):
     image_path = Path(_norm_path(path))
     # only indexed files are served: the token must not become a read-any-file
     # primitive; serve the canonical DB path so NOCASE lookups still resolve
-    row = db.get_file_by_path(str(image_path))
+    row = db.column_by_path("path", str(image_path))
     if row is None:
         raise HTTPException(status_code=404, detail="Not an indexed file")
-    canonical = Path(row["path"])
+    canonical = Path(row["v"])
     if not canonical.exists():
         raise HTTPException(status_code=404, detail="Image not found")
     return FileResponse(canonical)
@@ -308,10 +314,10 @@ async def get_image(path: str):
 @app.get("/api/thumb", dependencies=[Depends(require_token)])
 async def get_thumb(path: str):
     """Serve the pre-generated thumbnail for an indexed image."""
-    row = db.get_file_by_path(_norm_path(path))
-    if row is None or not row["thumb"]:
+    row = db.column_by_path("thumb", _norm_path(path))
+    if row is None or not row["v"]:
         raise HTTPException(status_code=404, detail="No thumbnail")
-    thumb_path = DATA_DIR / "thumbs" / row["thumb"]
+    thumb_path = DATA_DIR / "thumbs" / row["v"]
     if not thumb_path.exists():
         raise HTTPException(status_code=404, detail="Thumbnail missing")
     return FileResponse(thumb_path, media_type="image/jpeg",
@@ -408,6 +414,22 @@ async def cancel_job(job_id: int):
     return {"status": "success", "job_id": job_id}
 
 
+@app.post("/api/reveal-data-dir", dependencies=[Depends(require_token)])
+async def reveal_data_dir():
+    """Open the app's own data directory in the OS file manager."""
+    import subprocess as sp
+    try:
+        if os.name == "nt":
+            sp.run(["explorer.exe", str(DATA_DIR)])
+        elif sys.platform == "darwin":
+            sp.run(["open", str(DATA_DIR)])
+        else:
+            sp.run(["xdg-open", str(DATA_DIR)])
+        return {"status": "success"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to open folder: {e}")
+
+
 @app.post("/api/show-in-folder", dependencies=[Depends(require_token)])
 async def show_in_folder(request: ShowInFolderRequest):
     # only indexed files can be revealed: the token must not become a
@@ -472,6 +494,11 @@ async def list_files(folder: Optional[str] = None, tag: Optional[str] = None,
                      month: Optional[str] = None, limit: int = 200, offset: int = 0,
                      cluster: Optional[str] = None, kind: Optional[str] = None):
     limit = max(1, min(limit, 1000))
+    offset = max(0, offset)
+    if kind is not None and kind not in ("image", "doc"):
+        raise HTTPException(status_code=400, detail="kind must be 'image' or 'doc'")
+    if month is not None and not re.match(r"^\d{4}-\d{2}$", month):
+        raise HTTPException(status_code=400, detail="month must be YYYY-MM")
     if folder:
         folder = _norm_path(folder)
     if cluster is not None:
@@ -542,6 +569,8 @@ async def tags():
 
 @app.get("/api/duplicates", dependencies=[Depends(require_token)])
 async def duplicates(threshold: Optional[float] = None):
+    if threshold is not None and not (0.5 <= threshold <= 0.999):
+        raise HTTPException(status_code=400, detail="threshold must be between 0.5 and 0.999")
     return await asyncio.to_thread(indexer.find_duplicates, threshold)
 
 

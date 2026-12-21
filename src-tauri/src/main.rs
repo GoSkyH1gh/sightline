@@ -49,15 +49,20 @@ fn backend_base_url(state: tauri::State<'_, AppState>) -> Result<String, String>
     Ok(state.base_url.lock().map_err(|e| e.to_string())?.clone())
 }
 
-/// Bundled PyInstaller onefile, shipped via bundle.externalBin in release builds.
+/// Bundled PyInstaller onefile in a release build: looked up in the resource
+/// dir (when bundled via bundle.externalBin) and next to the app executable
+/// (when shipped side-by-side; see scripts/build-release.ps1).
 fn backend_exe(app: &tauri::AppHandle) -> Option<PathBuf> {
-    let r = app.path().resource_dir().ok()?;
-    let p = r.join("sightline-backend.exe");
-    if p.exists() {
-        Some(p)
-    } else {
-        None
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(r) = app.path().resource_dir() {
+        candidates.push(r.join("sightline-backend.exe"));
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("sightline-backend.exe"));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
 }
 
 /// Locate the backend source directory: env override, or a repo checkout

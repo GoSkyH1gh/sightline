@@ -94,7 +94,11 @@ class ImageIndexer:
             return h.hexdigest()
         except Exception as e:
             print(f"Hash failed for {file_path}: {e}")
-            return f"err-{os.path.getmtime(file_path)}"
+            try:
+                size = os.path.getsize(file_path)
+            except OSError:
+                size = -1
+            return f"err-{size}"
 
     def _progress(self, job_id, **kw):
         if self.queue is not None and job_id is not None:
@@ -278,7 +282,7 @@ class ImageIndexer:
 
         # 2. Existing rows owned by this folder
         owned_rows = self.db.query(
-            "SELECT * FROM files WHERE folder = ?", (folder_str,)
+            "SELECT id, path, mtime, hash FROM files WHERE folder = ?", (folder_str,)
         )
         owned_by_path = {r["path"]: r for r in owned_rows}
 
@@ -297,25 +301,30 @@ class ImageIndexer:
             self._check_cancel(queue, job_id)
             processed += 1
             if processed % 50 == 0 or processed == len(current_disk):
-                self._progress(job_id, processed=processed)
-            row = owned_by_path.get(path_str)
-            if row is not None and abs(mtime - row["mtime"]) < 0.1:
-                keep_ids.append(row["id"])
-                continue
-            img_hash = self._calculate_hash(Path(path_str))
-            src = self.db.find_by_hash(img_hash)
-            if src is not None and src["path"] != path_str:
-                clone_specs.append((path_str, src["id"], img_hash, mtime))
-                if row is not None:
-                    deleted_ids.append(row["id"])  # path now holds a copy of another file
-            elif src is not None and src["path"] == path_str:
-                # same content at same path but mtime moved: just refresh mtime
-                keep_ids.append(src["id"])
-                mtime_refreshes.append((src["id"], mtime))
-            else:
-                if row is not None:
-                    deleted_ids.append(row["id"])  # content changed in place: drop the old row
-                to_process.append((path_str, img_hash, mtime))
+                self._progress_throttled(job_id, processed=processed)
+            try:
+                row = owned_by_path.get(path_str)
+                if row is not None and abs(mtime - row["mtime"]) < 0.1:
+                    keep_ids.append(row["id"])
+                    continue
+                img_hash = self._calculate_hash(Path(path_str))
+                src = self.db.find_by_hash(img_hash)
+                if src is not None and src["path"] != path_str:
+                    clone_specs.append((path_str, src["id"], img_hash, mtime))
+                    if row is not None:
+                        deleted_ids.append(row["id"])  # path now holds a copy of another file
+                elif src is not None and src["path"] == path_str:
+                    # same content at same path but mtime moved: just refresh mtime
+                    keep_ids.append(src["id"])
+                    mtime_refreshes.append((src["id"], mtime))
+                else:
+                    if row is not None:
+                        deleted_ids.append(row["id"])  # content changed in place: drop the old row
+                    to_process.append((path_str, img_hash, mtime))
+            except Exception as e:
+                # a file that vanished mid-scan must not fail the whole folder job;
+                # the next scan's deletion pass removes any stale row
+                print(f"[!] Planning failed for {path_str}: {e}")
 
         if mtime_refreshes:
             self.db.executemany(
@@ -367,6 +376,8 @@ class ImageIndexer:
         if deleted_ids:
             self.remove_vector_ids(deleted_ids)
             self.db.delete_file_ids(deleted_ids)
+            deleted_hashes = [owned_by_path[p]["hash"] for p in deleted_paths if p in owned_by_path]
+            self._cleanup_thumbs(deleted_hashes)
 
         # 6. Process genuinely new/changed files in batches
         ocr_backfill: list = []  # (file_id, path) for images; OCR runs after saving
@@ -491,7 +502,8 @@ class ImageIndexer:
             # checkpoint the vector index at most every 5 batches / 15 s instead
             # of rewriting the whole HNSW file after every batch (O(n^2) disk I/O)
             now = time.monotonic()
-            if i % (self.BATCH_SIZE * 5) == 0 or now - getattr(self, "_last_index_save", 0) > 15:
+            save_every = 15 if self.index.ntotal < 50_000 else 60
+            if i % (self.BATCH_SIZE * 5) == 0 or now - getattr(self, "_last_index_save", 0) > save_every:
                 self._last_index_save = now
                 self._save_index()
                 self._progress(job_id, phase="saving", total=len(to_process), processed=i + len(batch))
@@ -787,7 +799,7 @@ class ImageIndexer:
             try:
                 base = getattr(self.index, "index", self.index)
                 if hasattr(base, "hnsw"):
-                    base.hnsw.efSearch = max(64, fetch_k)
+                    base.hnsw.efSearch = max(64, min(fetch_k, 2048))
             except Exception:
                 pass
             scores, ids = self.index.search(q, fetch_k)
@@ -1003,10 +1015,11 @@ class ImageIndexer:
                     continue
                 # lite columns: full ocr_text per member made this payload multi-MB
                 rows = self.db.files_by_ids(members, columns=FILE_COLUMNS_LITE)
+                shown = members[:50]  # cap the payload; count still reports the full group
                 near.append({
                     "kind": "near",
                     "count": len(members),
-                    "files": [dict(rows[m]) for m in members if m in rows],
+                    "files": [dict(rows[m]) for m in shown if m in rows],
                 })
         near.sort(key=lambda g: g["count"], reverse=True)
         result["near"] = near[:200]

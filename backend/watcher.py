@@ -21,23 +21,24 @@ class FolderWatchHandler(FileSystemEventHandler):
         self.supported_formats = supported_formats
 
     def on_modified(self, event):
-        if not event.is_directory:
-            self._handle_event(event.src_path)
+        self._handle_event(event.src_path, event.is_directory)
 
     def on_created(self, event):
-        if not event.is_directory:
-            self._handle_event(event.src_path)
+        self._handle_event(event.src_path, event.is_directory)
 
     def on_deleted(self, event):
-        if not event.is_directory:
-            self._handle_event(event.src_path)
+        self._handle_event(event.src_path, event.is_directory)
 
     def on_moved(self, event):
-        if not event.is_directory:
-            self._handle_event(event.dest_path)
-            self._handle_event(event.src_path)
+        # directory moves must re-enqueue too: inotify/FSEvents only report the
+        # dir event itself, so a whole subtree move would otherwise be missed
+        self._handle_event(event.dest_path, event.is_directory)
+        self._handle_event(event.src_path, event.is_directory)
 
-    def _handle_event(self, path_str: str):
+    def _handle_event(self, path_str: str, is_directory: bool = False):
+        if is_directory:
+            self.on_change(Path(path_str))
+            return
         path = Path(path_str)
         if path.suffix.lower() in self.supported_formats:
             self.on_change(path.parent)
