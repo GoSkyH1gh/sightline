@@ -1,6 +1,6 @@
 import type { FormEvent, RefObject } from 'react'
 
-import { Search, Images, CalendarDays, Copy, MapPin, FolderPlus, Folder, X, Activity as ActivityIcon, Settings as SettingsIcon } from 'lucide-react'
+import { Search, Images, CalendarDays, Copy, FolderPlus, Folder, X, Activity as ActivityIcon, Settings as SettingsIcon } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 import type { View } from '../App'
@@ -11,7 +11,6 @@ const NAV: NavEntry[] = [
   { id: 'search', label: 'Search', icon: Search },
   { id: 'library', label: 'Library', icon: Images },
   { id: 'timeline', label: 'Timeline', icon: CalendarDays },
-  { id: 'locations', label: 'Locations', icon: MapPin },
   { id: 'duplicates', label: 'Duplicates', icon: Copy },
   { id: 'activity', label: 'Activity', icon: ActivityIcon },
 ]

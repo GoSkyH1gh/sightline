@@ -44,7 +44,7 @@ for (const w of [1024, 1920]) {
   })
 }
 
-const VIEWS = ['library', 'timeline', 'duplicates', 'activity', 'settings', 'locations'] as const
+const VIEWS = ['library', 'timeline', 'duplicates', 'activity', 'settings'] as const
 
 for (const w of [640, 1280, 2560]) {
   test.describe(`width ${w} other views`, () => {

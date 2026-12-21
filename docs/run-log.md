@@ -4,12 +4,22 @@ Start: Mon Dec 21 18:42:19 GTBST 2026. Hard stop: 04:42 GTBST (10h). Stop condit
 
 ## Phase log
 
-- 18:42 — Phase 0 (oracle): building `pnpm ui:check` (Playwright + mocked backend + scripts/gen_fixtures.py). In progress.
+- 18:42 — Phase 0 done (7cf770c): ui:check oracle — Playwright + mockApi.ts + scripts/gen_fixtures.py (80 synthetic fixtures: photos/screenshots/wide 6000x400/tall 400x6000/corrupt/duplicates; gitignored). 4 smoke tests.
+- 19:04 — Phase 1 failing tests committed (b43717d): viewer fit/scroll-lock/Esc-focus, overlay shift+bounds, model-card 5 states, layout at 6 widths x 100/125/150%, desktop behavior bans. 31 pass / 47 fail.
+- 19:18 — Phase 1 all green (94c89e2), one commit per fix:
+  - 06b43ea desktop guards (contextmenu/F5/Ctrl+R/zoom/print/view-source/ctrl+wheel/pinch prevented; skip link removed)
+  - 3c6b696 viewer: absolute-fit img (tall image overflowed), wheel lock on backdrop
+  - b840710 + a17e767 topbar wraps (no overlap/overflow 640..2560), tauri min size 640x480
+  - 62cdb34 selects collision-aware (drop-up), list-only scrolling; overlay tests 9/9
+  - 94c89e2 model cards: exact 5-state machine; backend dir_size inode-dedupe + skip/prune pytorch_model.bin (3x size bug fixed, 44 backend tests)
+- 19:19 — Phase 2 starts: vision implementation in order (Locations out, Date view, titlebar status, Settings moves, states, context menu+persist, keyboard).
 
 ## Completed tasks
 
-(none yet)
+- Phase 0 oracle (ui:check harness + fixtures)
+- Phase 1 all five known-problem groups as passing tests
 
 ## Decisions
 
-(none yet)
+- 19:18 Model on-disk size: skip pytorch_model.bin when model.safetensors exists (loader prefers safetensors) + inode-deduped dir_size. Advertised sizes are decimal; fmtBytes now decimal too.
+- Playwright opens overlays via el.click() in no-shift tests so the harness's own scroll-into-view isn't counted as layout shift.

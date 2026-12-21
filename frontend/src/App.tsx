@@ -10,7 +10,6 @@ import Timeline from './components/Timeline'
 import Duplicates from './components/Duplicates'
 
 import Activity from './components/Activity'
-import Locations from './components/Locations'
 import DocumentView from './components/DocumentView'
 import SearchFilters from './components/SearchFilters'
 import { monthLabel } from './format'
@@ -29,9 +28,9 @@ import type { ThemePref } from './theme'
 
 import { getThemePref, setThemePref, resolveTheme } from './theme'
 
-export type View = 'search' | 'library' | 'timeline' | 'duplicates' | 'locations' | 'activity' | 'settings'
+export type View = 'search' | 'library' | 'timeline' | 'duplicates' | 'activity' | 'settings'
 
-const VIEWS: View[] = ['search', 'library', 'timeline', 'duplicates', 'locations', 'activity', 'settings']
+const VIEWS: View[] = ['search', 'library', 'timeline', 'duplicates', 'activity', 'settings']
 
 type Filters = Omit<SearchFilterValues, 'folder'>
 
@@ -1192,13 +1191,6 @@ export default function App() {
             onOpen={(files, item) => openItem(files, item)}
             onReveal={handleReveal}
             onTrashDone={handleTrashDone}
-          />
-        )}
-        {view === 'locations' && (
-          <Locations
-            onOpen={(items, item) => openItem(items, item)}
-            onSimilar={handleSimilar}
-            onReveal={handleReveal}
           />
         )}
         {view === 'activity' && (

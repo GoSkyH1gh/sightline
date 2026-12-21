@@ -95,7 +95,7 @@ test('no native <select> elements anywhere; no alert/confirm/prompt during a wal
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('Escape')
 
-  for (const v of ['library', 'timeline', 'duplicates', 'activity', 'settings', 'locations']) {
+  for (const v of ['library', 'timeline', 'duplicates', 'activity', 'settings']) {
     await page.goto(`/#/${v}`)
     await page.waitForTimeout(400)
     expect(await page.locator('select').count(), `no <select> on ${v}`).toBe(0)
