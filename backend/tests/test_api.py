@@ -395,3 +395,33 @@ def test_files_folder_param_is_case_insensitive(client, tmp_path):
     exact = c.get("/api/files", params={"folder": str(folder)}, headers=h).json()
     flipped = c.get("/api/files", params={"folder": str(folder).swapcase()}, headers=h).json()
     assert exact["total"] == flipped["total"] == 1
+
+
+def test_search_image_upload_validation(client, tmp_path):
+    """/api/search-image accepts real images and rejects non-images with a
+    clean 400 (not a raw 500 leaking the PIL error)."""
+    from conftest import make_image
+    c, main = client
+    h = auth_headers(c)
+
+    folder = tmp_path / "Photos"
+    make_image(folder / "red.jpg", color=(220, 30, 30))
+    c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    for _ in range(300):
+        p = c.get("/progress", headers=h).json()
+        if not p["is_running"] and p["phase"] in ("done", "idle"):
+            break
+        time.sleep(0.05)
+
+    img = make_image(tmp_path / "query.png", color=(220, 30, 30))
+    with open(img, "rb") as f:
+        r = c.post("/api/search-image", files={"file": ("query.png", f, "image/png")}, headers=h)
+    assert r.status_code == 200
+    assert r.json() and r.json()[0]["image_path"].endswith("red.jpg")
+
+    bad = tmp_path / "note.txt"
+    bad.write_text("not an image")
+    with open(bad, "rb") as f:
+        r = c.post("/api/search-image", files={"file": ("note.txt", f, "text/plain")}, headers=h)
+    assert r.status_code == 400
+    assert "not a readable image" in r.json()["detail"]

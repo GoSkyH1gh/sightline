@@ -469,14 +469,19 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = 100,
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
     MAX_UPLOAD = 25 * 1024 * 1024
+    content = await file.read(MAX_UPLOAD + 1)
+    if len(content) > MAX_UPLOAD:
+        raise HTTPException(status_code=413, detail="Image too large (max 25 MB)")
+    if not content:
+        raise HTTPException(status_code=400, detail="Empty upload")
     try:
-        content = await file.read(MAX_UPLOAD + 1)
-        if len(content) > MAX_UPLOAD:
-            raise HTTPException(status_code=413, detail="Image too large (max 25 MB)")
         image = Image.open(io.BytesIO(content)).convert("RGB")
+    except Exception:
+        raise HTTPException(status_code=400, detail="That file is not a readable image")
+    try:
         return await asyncio.to_thread(indexer.search_by_image, image, top_k, folder_paths)
-    except HTTPException:
-        raise
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
