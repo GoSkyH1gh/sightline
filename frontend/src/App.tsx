@@ -1039,7 +1039,6 @@ export default function App() {
 
   return (
     <div className="app" onDragStart={onDragStart} onDragEnd={onDragEnd} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
-      <a className="skip-link" href="#main">Skip to content</a>
       <input
         ref={fileInputRef}
         type="file"

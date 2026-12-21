@@ -6,6 +6,28 @@ import { applyTheme, getThemePref } from './theme'
 
 applyTheme(getThemePref()) // before first paint to avoid a theme flash
 
+// Desktop-app behavior: this is a webview, not a browser tab. Kill every
+// browser shortcut and gesture that would leak through: context menu (a real
+// custom menu is shown where right-click makes sense), reload, zoom (keys,
+// ctrl+wheel, pinch), print, view-source. Copy/paste and app shortcuts
+// (/, Ctrl+K, arrows, Esc) are not affected.
+document.addEventListener('contextmenu', (e) => e.preventDefault())
+window.addEventListener('keydown', (e) => {
+  const mod = e.ctrlKey || e.metaKey
+  if (e.key === 'F5') { e.preventDefault(); return }
+  if (!mod) return
+  const k = e.key.toLowerCase()
+  if (k === 'r' || k === 'p' || k === 'u' // reload, print, view-source
+    || k === '=' || k === '+' || k === '-' || k === '_' || k === '0' // zoom in/out/reset
+    || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract') {
+    e.preventDefault()
+  }
+}, { capture: true })
+window.addEventListener('wheel', (e) => { if (e.ctrlKey) e.preventDefault() }, { passive: false })
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+  window.addEventListener(type, (e) => e.preventDefault())
+}
+
 const rootEl = document.getElementById('root')
 if (!rootEl) throw new Error('Missing #root element')
 
