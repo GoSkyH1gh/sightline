@@ -18,15 +18,23 @@ cd "$(dirname "$0")/../src-tauri"
 if [ "$MODE" = "--release" ]; then
   cargo build --release
   [ -f target/release/sightline.exe ] || { echo "release exe missing after build" >&2; exit 1; }
-  STAGE="$(mktemp -d)/app"
-  mkdir -p "$STAGE"
-  # copy the exe ALONE: no DLLs from target/release, so the run proves the
-  # pyembed/ bundle layout + explicit add_dll_directory bootstrap work
+  # Stage the bundled layout exactly like the installer gets it, but built
+  # from the already-installed uv runtime + backend venv (no network needed):
+  # <stage>/sightline.exe (copied ALONE — no DLLs from target/release, so the
+  # run proves the pyembed/ layout + explicit add_dll_directory bootstrap),
+  # <stage>/pyembed/python (PBS runtime + venv site-packages),
+  # <stage>/backend (top-level modules only).
+  CLEANUP="$(mktemp -d)"
+  STAGE="$CLEANUP/app"
+  mkdir -p "$STAGE/pyembed"
   cp target/release/sightline.exe "$STAGE/sightline.exe"
-  cp -r pyembed "$STAGE/pyembed"
-  cp -r backend "$STAGE/backend"
+  PY_SRC="$(dirname "$(uv python find 3.10)")"
+  cp -r "$PY_SRC" "$STAGE/pyembed/python"
+  mkdir -p "$STAGE/pyembed/python/Lib/site-packages"
+  cp -r ../backend/.venv/Lib/site-packages/. "$STAGE/pyembed/python/Lib/site-packages/"
+  mkdir -p "$STAGE/backend"
+  cp ../backend/*.py "$STAGE/backend/"
   EXE="$STAGE/sightline.exe"
-  CLEANUP="$STAGE"
 else
   cargo build
   [ -f target/debug/sightline.exe ] || { echo "debug exe missing after build" >&2; exit 1; }
@@ -37,9 +45,8 @@ fi
 LOG="$(mktemp)"
 DATA="$(mktemp -d)"
 cleanup() {
-  [ -n "${PID:-}" ] && kill "$PID" 2>/dev/null || true
-  [ -n "${PID:-}" ] && wait "$PID" 2>/dev/null || true
-  rm -rf "$LOG" "$DATA" ${CLEANUP:+"$(dirname "$CLEANUP")"} 2>/dev/null || true
+  if [ -n "${PID:-}" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi
+  rm -rf "$LOG" "$DATA" ${CLEANUP:+"$CLEANUP"} 2>/dev/null || true
 }
 trap cleanup EXIT
 

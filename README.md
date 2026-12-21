@@ -29,7 +29,7 @@ backend/            Python FastAPI app, served by uvicorn in-process on
   main.py           API + auth
 ```
 
-Storage lives in the OS local app-data dir (`%LOCALAPPDATA%\\com.sightline.app\\index_data` in the desktop app, `backend/index_data/` in dev): a SQLite database, a FAISS HNSW vector index addressed by row id, and a thumbnail cache. Indexing writes checkpoints after every batch, so a crash loses at most one batch.
+Storage lives in the OS local app-data dir (`%LOCALAPPDATA%\\com.sightline.app\\index_data` in the desktop app, `backend/index_data/` in dev): a SQLite database, a FAISS HNSW vector index addressed by row id, and a thumbnail cache. Indexing writes checkpoints after every batch, so a crash loses at most one batch. Uninstalling the app does not remove this folder (it can grow to many GB with models and thumbnails) — delete it manually if you want everything gone.
 
 **Security model:** the backend binds to `127.0.0.1` only and requires a per-launch bearer token (written to `index_data/.token`, mode 0600). The Tauri shell reads the token and hands it to the frontend via an IPC command; in browser dev mode (`SIGHTLINE_DEV=1`) the token is exposed at `/dev/token` for the Vite dev server. Nothing is reachable from the network.
 
