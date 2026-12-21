@@ -186,7 +186,7 @@ input, select { font: inherit; color: inherit; }
 }
 .nav-item:hover { background: var(--bg-hover); color: var(--text); }
 .nav-item[aria-current="page"] { background: var(--bg-active); color: var(--text); }
-.nav-item[aria-current="page"] .nav-icon { color: var(--accent); }
+.nav-item[aria-current="page"] .nav-icon { color: var(--accent-text, var(--accent)); }
 .nav-icon { color: var(--text-3); flex: none; }
 .nav-item:hover .nav-icon { color: var(--text-2); }
 .nav-count {
@@ -224,7 +224,7 @@ input, select { font: inherit; color: inherit; }
   padding: 2px 6px;
   border-radius: var(--radius-sm);
 }
-.side-label button:hover { background: var(--bg-hover); color: var(--accent); }
+.side-label button:hover { background: var(--bg-hover); color: var(--accent-text, var(--accent)); }
 
 .folder-list { display: flex; flex-direction: column; gap: 2px; padding: 0 4px; }
 .folder-row {
@@ -604,7 +604,7 @@ input, select { font: inherit; color: inherit; }
   color: var(--text-2);
 }
 .dup-kind.exact { color: var(--text-2); }
-.dup-kind.near { color: var(--accent); }
+.dup-kind.near { color: var(--accent-text, var(--accent)); }
 .dup-count { font-size: 13px; font-weight: 600; }
 .dup-head .btn { margin-left: auto; }
 .dup-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
@@ -617,6 +617,12 @@ input, select { font: inherit; color: inherit; }
   inset: 0;
   z-index: 100;
   background: rgba(5, 6, 8, 0.88);
+  /* the backdrop stays dark in both themes, so its chrome needs light-on-dark
+     text regardless of the app theme */
+  --text: #eceef2;
+  --text-2: #b9bec9;
+  --text-3: #9aa0ac;
+  --accent: #f0b429;
   display: flex;
   flex-direction: column;
   animation: fadein 120ms ease;
@@ -691,6 +697,9 @@ input, select { font: inherit; color: inherit; }
   inset: 0;
   z-index: 90;
   background: rgba(15, 16, 19, 0.82);
+  --text: #eceef2;
+  --text-2: #b9bec9;
+  --accent: #f0b429;
   display: grid;
   place-items: center;
   border: 3px dashed var(--accent);
@@ -1006,8 +1015,8 @@ input, select { font: inherit; color: inherit; }
   cursor: pointer;
 }
 .folder-btn:hover { color: var(--text); }
-.folder-row.active .folder-btn { color: var(--accent); }
-.folder-row.active .folder-btn .nav-icon { color: var(--accent); }
+.folder-row.active .folder-btn { color: var(--accent-text, var(--accent)); }
+.folder-row.active .folder-btn .nav-icon { color: var(--accent-text, var(--accent)); }
 
 @media (max-width: 900px) {
   .loc-layout { grid-template-columns: 1fr; }
@@ -1064,6 +1073,7 @@ input, select { font: inherit; color: inherit; }
   --text-3: #5f6470;
   --accent: #9a6b00;
   --accent-hover: #b07d00;
+  --accent-text: #7a5200;
   --accent-ink: #ffffff;
   --danger: #c23a32;
   --danger-hover: #d24a42;
@@ -1344,7 +1354,7 @@ input, select { font: inherit; color: inherit; }
 .settings-nav-item:hover { background: var(--bg-hover); color: var(--text); }
 .settings-nav-item[aria-current='page'] {
   background: var(--bg-active);
-  color: var(--accent);
+  color: var(--accent-text, var(--accent));
   font-weight: 600;
 }
 .settings-nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }

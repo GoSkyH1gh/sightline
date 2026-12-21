@@ -79,7 +79,7 @@ const SECTIONS = [
  * immediately (PUT /api/settings); appearance is a local pref.
  */
 export default function Settings({
-  settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, onRefreshStorage, onReset, onCompact, onOpenDataDir,
+  settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onCompact, onOpenDataDir,
   theme, onThemeChange, status,
 }) {
   const [section, setSection] = useState('model')
@@ -202,7 +202,7 @@ export default function Settings({
             <SectionCard
               icon={Cpu}
               title="Model & performance"
-              description="What powers search and where it runs. Switching the model rebuilds the index. Every folder is re-indexed automatically."
+              description="What powers search and where it runs."
             >
               <Row label="Running on" hint="Where search runs right now.">
                 <span className="setting-stat">{status?.device_label ?? '…'}</span>
@@ -255,7 +255,7 @@ export default function Settings({
             >
               <Row
                 label="Read text inside images (OCR)"
-                hint="Lets you search for words visible in screenshots and scans. Slower on big folders; the checkbox next to Index overrides this per folder."
+                hint="Lets you search for words visible in screenshots and scans. Slower on big folders; the Text (OCR) checkbox in the sidebar overrides this per folder."
               >
                 <Toggle
                   label="Read text inside images by default"
@@ -383,12 +383,12 @@ export default function Settings({
                   </span>
                 </Row>
               )}
-              {!storage && !storageDismissed && (
-                <ErrorBanner error={new Error('Storage stats unavailable')} onDismiss={() => setStorageDismissed(true)} onRetry={onRefreshStorage} />
+              {!storage && storageError && !storageDismissed && (
+                <ErrorBanner error={storageError} onDismiss={() => setStorageDismissed(true)} onRetry={onRefreshStorage} />
               )}
               <Row
                 label="Rebuild search index"
-                hint="Rebuilds the search index without deleted entries. Safe to run anytime; large indexes take a moment."
+                hint="Removes deleted files from the search index. Safe to run anytime; large indexes take a moment."
               >
                 <button type="button" className="btn btn-sm" onClick={doCompact} disabled={busy === 'compact'}>
                   {busy === 'compact' ? <Loader2 size={13} className="spin" /> : <Database size={13} />}
@@ -397,7 +397,7 @@ export default function Settings({
               </Row>
               <Row
                 label="Clear entire index"
-                hint="Removes all indexed files, tags and vectors from the database. Your original files are never touched. Indexed folders stay registered and will rebuild on the next index."
+                hint="Removes all indexed files, tags and vectors from the database. Your original files are never touched. Indexed folders stay registered and are re-indexed on the next run."
                 danger
               >
                 <button
@@ -426,7 +426,7 @@ export default function Settings({
                 <Row label="Embedding model" hint="Model used for visual similarity and tagging.">
                   <span className="setting-stat mono">{status?.model_name ?? '…'}</span>
                 </Row>
-                <Row label="Backend" hint="Runs locally on this machine only.">
+                <Row label="Local server" hint="Runs locally on this machine only.">
                   <span className="setting-stat mono">Python {status?.python_version ?? '\u2026'}</span>
                 </Row>
               </SectionCard>
@@ -451,9 +451,9 @@ export default function Settings({
                     {licenses.groups.map((g) => (
                       <details className="license-group" key={g.id}>
                         <summary>
-                          {g.title}, {g.items.length}{' '}
+                          {g.title}: {g.items.length} {g.items.length === 1 ? 'component' : 'components'}{' '}
                           <span className="license-summary">
-                            {Object.entries(g.summary).map(([lic, c]) => `${c}× ${lic}`).join(', ')}
+                            ({Object.entries(g.summary).map(([lic, c]) => `${c} ${lic}`).join(', ')})
                           </span>
                         </summary>
                         <ul className="license-list">

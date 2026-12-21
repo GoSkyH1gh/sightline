@@ -99,7 +99,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
         onClick={() => { const next = !open; setOpen(next); setHighlight(next ? currentIndex : -1) }}
         onKeyDown={onButtonKey}
       >
-        <span className="select-value">{current ? current.label : '—'}</span>
+        <span className="select-value">{current ? current.label : 'None'}</span>
         <ChevronDown size={14} className={`select-chevron ${open ? 'open' : ''}`} aria-hidden="true" />
       </button>
       {open && (

@@ -48,7 +48,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
   const options = hardware?.model_options ?? []
   const gpuName = hardware?.gpu?.name
   const hwLine = hardware
-    ? `Detected: ${hardware.cpu_cores ?? '?'} CPU cores, ${hardware.ram_gb ?? '?'} GB RAM${gpuName ? `, ${gpuName}${hardware.gpu?.vram_gb ? ` with ${hardware.gpu.vram_gb} GB VRAM` : ''}` : ', no GPU detected'}`
+    ? `Detected: ${hardware.cpu_cores ?? '?'} CPU cores, ${hardware.ram_gb != null ? Math.round(hardware.ram_gb) : '?'} GB RAM${gpuName ? `, ${gpuName}${hardware.gpu?.vram_gb ? ` with ${Math.round(hardware.gpu.vram_gb)} GB VRAM` : ''}` : ', no GPU detected'}`
     : null
 
   const finish = async (choice) => {
@@ -67,7 +67,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
         <h2>Set up Sightline</h2>
         <p>
           Choose a model for this machine. The recommendation is based on your hardware
-          {hwLine && <span className="onboard-hw mono">. {hwLine}</span>}. Everything runs
+          {hwLine && <span className="onboard-hw mono"> ({hwLine})</span>}. Everything runs
           locally; nothing is uploaded anywhere.
         </p>
 
@@ -124,7 +124,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
             Choose folders to index
           </button>
           <button type="button" className="btn" disabled={busy} onClick={() => finish({ model, device })}>
-            Skip for now
+            Skip setup
           </button>
         </div>
         <p className="onboard-note">You can change the model later in Settings. Switching re-indexes your folders.</p>

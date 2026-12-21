@@ -13,6 +13,10 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
   const [busy, setBusy] = useState(false)
   const [armed, setArmed] = useState(null) // group key awaiting confirm (two-step destructive action)
   const [expanded, setExpanded] = useState(() => new Set()) // group keys showing all files
+  // render groups in batches: hundreds of groups at once would mount thousands
+  // of thumbs and make arrow-key navigation query them all per keypress
+  const PAGE = 12
+  const [visible, setVisible] = useState(PAGE)
 
   const GROUP_CAP = 24 // don't render hundreds of thumbs for one huge near-group
 
@@ -80,10 +84,10 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
           {loading ? 'Checking\u2026' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}
         </span>
       </div>
-      <ErrorBanner error={error} onDismiss={() => setError(null)} />
-      {loading && !data && <div className="loading-inline"><div className="spinner" /> Comparing images\u2026</div>}
+      <ErrorBanner error={error} onRetry={() => load()} onDismiss={() => setError(null)} />
+      {loading && !data && <div className="loading-inline"><div className="spinner" /> {'Comparing images\u2026'}</div>}
       {!loading && data && groups.length === 0 && <NoDuplicates />}
-      {groups.map((g, gi) => (
+      {groups.slice(0, visible).map((g, gi) => (
         <section className="dup-group" key={`${gkey(g, gi)}`} aria-label={`${g.kind} duplicate group of ${g.count}`}>
           <div className="dup-head">
             <span className={`dup-kind ${g.kind}`}>{g.kind === 'exact' ? 'Exact' : 'Near'}</span>
@@ -127,6 +131,11 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
           )}
         </section>
       ))}
+      {!loading && data && groups.length > visible && (
+        <button type="button" className="btn btn-sm dup-expand" onClick={() => setVisible((v) => v + PAGE)}>
+          Show {Math.min(PAGE, groups.length - visible)} more of {groups.length.toLocaleString()} groups
+        </button>
+      )}
       {!loading && data && groups.length > 0 && (
         <p style={{ color: 'var(--text-3)', fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 6 }}>
           <Copy size={13} /> Exact groups match by file content; near groups are visually almost identical.

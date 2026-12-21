@@ -70,7 +70,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, badge }) 
           <img src={src} alt="" loading="lazy" decoding="async" className="loaded" draggable={false} />
         )}
         {failed && <span className="thumb-badge">Couldn't load preview</span>}
-        {badge != null && <span className="thumb-badge">{badge}</span>}
+        {badge != null && !failed && <span className="thumb-badge">{badge}</span>}
         {kind !== 'image' && <span className="thumb-kind">{ext}</span>}
       </button>
       {(onSimilar || onReveal) && (

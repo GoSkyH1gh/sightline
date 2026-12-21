@@ -13,7 +13,7 @@ MODEL_OPTIONS: list[dict] = [
     {"id": "clip-ViT-B-32", "label": "Fast", "size": "~350 MB",
      "hint": "Good quality and quick on any machine. Best for CPU-only or older PCs."},
     {"id": "clip-ViT-L-14", "label": "Balanced", "size": "~1.7 GB",
-     "hint": "Best quality-to-speed trade-off. Recommended for most desktops with a GPU."},
+     "hint": "Good quality-to-speed trade-off for most desktops with a GPU."},
     {"id": "laion/CLIP-ViT-H-14-laion2B-s32B-b79K", "label": "Highest quality", "size": "~3.9 GB",
      "hint": "Sharpest results, but slow and large. Needs a strong GPU (12 GB+ VRAM) and plenty of RAM."},
 ]

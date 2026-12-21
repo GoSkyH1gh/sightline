@@ -8,7 +8,7 @@ import Thumb from './Thumb'
  * layout never jumps when results arrive. Memoized so the status poll doesn't
  * re-render hundreds of cells every few seconds.
  */
-const Gallery = memo(function Gallery({ items, loading, skeletonCount = 24, onOpen, onSimilar, onReveal, badgeFor, label = 'Images' }) {
+const Gallery = memo(function Gallery({ items, loading, skeletonCount = 24, onOpen, onSimilar, onReveal, badgeFor, label = 'Files' }) {
   const gridRef = useRef(null)
 
   const columns = () => {

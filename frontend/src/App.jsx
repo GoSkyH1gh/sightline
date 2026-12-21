@@ -12,6 +12,7 @@ import Activity from './components/Activity'
 import Locations from './components/Locations'
 import DocumentView from './components/DocumentView'
 import SearchFilters from './components/SearchFilters'
+import { monthLabel } from './format'
 import Settings from './components/Settings'
 import { OnboardingEmpty, OnboardingFlow, NoResults, NoSimilarResults, SearchIdle, BackendDown, ErrorBanner, EmptyState } from './components/States'
 import * as api from './api'
@@ -92,6 +93,7 @@ export default function App() {
   const [ocrOnIndex, setOcrOnIndex] = useState(true)
   const [settings, setSettings] = useState(null)
   const [storage, setStorage] = useState(null)
+  const [storageError, setStorageError] = useState(null)
   const [hardware, setHardware] = useState(null)
   const hardwareRef = useRef(null)
   const [themePref, setThemePrefState] = useState(getThemePref())
@@ -116,6 +118,7 @@ export default function App() {
   const abortRef = useRef(null)
   const lastCountRef = useRef(-1)
   const queryRef = useRef('')
+  const hashReadyRef = useRef(false)
   const readyRef = useRef(false)
   const fatalRef = useRef(false)
   const rawResultsRef = useRef(null) // unfiltered results, for client-side filters
@@ -145,6 +148,7 @@ export default function App() {
   // shareable and back/forward steps through them
   useEffect(() => {
     const applyHash = (run) => {
+      hashReadyRef.current = true
       const { view: v, q, folder, filters: f } = parseHash()
       setView(v)
       setActiveFolder(folder)
@@ -342,7 +346,6 @@ export default function App() {
     } catch (e) {
       if (e.name === 'AbortError') return
       setSearch({ query: '', results: null, loading: false, error: e })
-      toast.error(`Couldn't run visual search: ${e.message}. Try a different image.`)
     }
   }, [navigate])
 
@@ -359,7 +362,6 @@ export default function App() {
       setLiveMsg(`Found ${results.length} similar images`)
     } catch (e) {
       setSearch((s) => ({ ...s, loading: false, error: e }))
-      toast.error(`Couldn't find similar images: ${e.message}`)
     }
   }, [navigate])
 
@@ -470,7 +472,7 @@ export default function App() {
     try {
       const r = await api.setModel(patch)
       setSettings(r.settings)
-      toast.success('Model switch queued. All folders will be re-indexed with the new model.')
+      toast.success('Model switch queued; re-indexing all folders.')
     } catch (e) {
       toast.error(`Could not switch model: ${e.message}`)
       throw e
@@ -512,7 +514,8 @@ export default function App() {
   const handleCancelJob = useCallback(async (id) => {
     try {
       await api.cancelJob(id)
-      toast.info('Indexing stopped')
+      const job = jobsRef.current?.find((j) => j.id === id)
+      toast.info(job?.type === 'index_folder' ? 'Indexing stopped' : 'Job cancelled')
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not stop: ${e.message}`)
@@ -522,7 +525,7 @@ export default function App() {
   const handleStopAll = useCallback(async () => {
     try {
       await api.stopIndexing()
-      toast.info('Stopping all indexing')
+      toast.info('Cancellation requested for all jobs')
       await refreshJobs()
     } catch (e) {
       toast.error(e.message)
@@ -558,6 +561,8 @@ export default function App() {
   // keep active filters in the URL for the current view (shareable/reload-safe);
   // replaceState because filter tweaks are ephemeral UI state, not history entries
   useEffect(() => {
+    // don't rewrite the URL before the initial deep link has been applied
+    if (!hashReadyRef.current) return
     const params = filtersToParams(viewRef.current === 'search' ? queryRef.current : '', folderRef.current, filters)
     window.history.replaceState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
   }, [filters, view, activeFolder])
@@ -567,7 +572,10 @@ export default function App() {
   const refreshStorage = useCallback(async () => {
     try {
       setStorage(await api.getStorage())
-    } catch { /* keep the stale stats; the row stays usable */ }
+      setStorageError(null)
+    } catch (e) {
+      setStorageError(e) // keep the stale stats; the row stays usable
+    }
   }, [])
 
   const handleSaveSettings = useCallback(async (patch, opts = {}) => {
@@ -769,7 +777,7 @@ export default function App() {
         <>
           <div className="gallery-head">
             <h1 className="gallery-title">Library</h1>
-            <span className="gallery-sub">loading\u2026</span>
+            <span className="gallery-sub">{'loading\u2026'}</span>
           </div>
           <Gallery items={[]} loading skeletonCount={24} />
         </>
@@ -785,7 +793,7 @@ export default function App() {
         {activeFolder && (
           <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setFolderScope('')} />
         )}
-        {filters.month && <Chip label={filters.month} onClear={() => handleFiltersChange({ month: '' })} />}
+        {filters.month && <Chip label={monthLabel(filters.month)} onClear={() => handleFiltersChange({ month: '' })} />}
         {filters.kind && (
           <Chip label={filters.kind === 'doc' ? 'Documents' : 'Images'} onClear={() => handleFiltersChange({ kind: '' })} />
         )}
@@ -949,7 +957,7 @@ export default function App() {
                   {search.query ? `Results for \u201C${search.query}\u201D` : 'Similar images'}
                 </h1>
                 <span className="gallery-sub">
-                  {search.loading
+                  {search.loading && !search.results
                     ? 'searching\u2026'
                     : (() => {
                         const n = search.results?.length ?? 0
@@ -959,7 +967,7 @@ export default function App() {
                 {activeFolder && (
                   <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setFolderScope('')} />
                 )}
-                {filters.month && <Chip label={filters.month} onClear={() => handleFiltersChange({ month: '' })} />}
+                {filters.month && <Chip label={monthLabel(filters.month)} onClear={() => handleFiltersChange({ month: '' })} />}
                 {filters.kind && (
                   <Chip label={filters.kind === 'doc' ? 'Documents' : 'Images'} onClear={() => handleFiltersChange({ kind: '' })} />
                 )}
@@ -1012,6 +1020,7 @@ export default function App() {
             onSwitchModel={handleSwitchModel}
             storage={storage}
             onRefreshStorage={refreshStorage}
+            storageError={storageError}
             onReset={handleReset}
             onCompact={handleCompact}
             onOpenDataDir={handleOpenDataDir}
