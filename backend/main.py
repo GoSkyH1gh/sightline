@@ -23,6 +23,7 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
@@ -51,25 +52,13 @@ import model_store
 HOST = os.environ.get("SIGHTLINE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("SIGHTLINE_PORT", "8000"))
 DEV_MODE = os.environ.get("SIGHTLINE_DEV", "") == "1"
+# set by the Tauri shell: token arrives via env and must not hit disk
+EMBEDDED = os.environ.get("SIGHTLINE_EMBED", "") == "1"
 DATA_DIR = Path(os.environ.get("SIGHTLINE_DATA_DIR", "./index_data")).resolve()
 MODELS_DIR = DATA_DIR / "models"
 ACTIVE_MODEL = os.environ.get("SIGHTLINE_MODEL", "clip-ViT-L-14")
 
 # ---------------------------------------------------------------- app
-
-app = FastAPI(title="Sightline API", docs_url="/docs" if DEV_MODE else None,
-              openapi_url="/openapi.json" if DEV_MODE else None)
-
-TAURI_ORIGINS = ["tauri://localhost", "http://tauri.localhost"]
-app.add_middleware(
-    CORSMiddleware,
-    # dev servers on other ports can be allowed via SIGHTLINE_ALLOWED_ORIGINS
-    allow_origins=(["http://localhost:5173", "http://localhost:5174"] + TAURI_ORIGINS
-                   + [o.strip() for o in os.environ.get("SIGHTLINE_ALLOWED_ORIGINS", "").split(",") if o.strip()]),
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 # Token: from env (set by the desktop shell) or generated per launch.
 TOKEN = os.environ.get("SIGHTLINE_TOKEN") or secrets.token_urlsafe(32)
@@ -89,6 +78,25 @@ def _norm_path(p: str) -> str:
         return str(Path(p))
 
 
+def _decode_image(content: bytes):
+    return Image.open(io.BytesIO(content)).convert("RGB")
+
+
+def _checked_source(path_str: str) -> Optional[Path]:
+    """Re-validate an indexed path at serve time: refuse symlinks and paths
+    whose resolution changed since indexing (symlink/TOCTOU swap)."""
+    try:
+        p = Path(path_str)
+        if p.is_symlink():
+            return None
+        resolved = p.resolve()
+        if str(resolved) != _norm_path(path_str) or not resolved.is_file():
+            return None
+        return resolved
+    except OSError:
+        return None
+
+
 PUBLIC_PATHS = {"/"}
 if DEV_MODE:
     PUBLIC_PATHS |= {"/dev/token", "/docs", "/openapi.json"}
@@ -97,8 +105,45 @@ if DEV_MODE:
 async def require_token(request: Request, creds: Optional[HTTPAuthorizationCredentials] = Depends(bearer)):
     if request.url.path in PUBLIC_PATHS:
         return
-    if creds is None or not secrets.compare_digest(creds.credentials, TOKEN):
+    ok = False
+    if creds is not None:
+        try:
+            # compare as bytes: compare_digest on str raises TypeError for
+            # non-ASCII credentials (latin-1 decoded header), which must 401
+            ok = secrets.compare_digest(creds.credentials.encode("utf-8", "ignore"),
+                                        TOKEN.encode("utf-8"))
+        except Exception:
+            ok = False
+    if not ok:
         raise HTTPException(status_code=401, detail="Unauthorized")
+
+
+TAURI_ORIGINS = ["tauri://localhost", "http://tauri.localhost"]
+# localhost dev-server origins only in dev mode: a release build must not
+# grant CORS read access to any local web app that happens to use those ports
+DEV_ORIGINS = ["http://localhost:5173", "http://localhost:5174"] if DEV_MODE else []
+# extra origins can still be injected via env (tests, custom dev servers)
+EXTRA_ORIGINS = [o.strip() for o in os.environ.get("SIGHTLINE_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
+# auth is app-level so a future route can't forget it; public paths are checked
+# inside require_token
+app = FastAPI(title="Sightline API", docs_url="/docs" if DEV_MODE else None,
+              openapi_url="/openapi.json" if DEV_MODE else None,
+              dependencies=[Depends(require_token)])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=DEV_ORIGINS + TAURI_ORIGINS + EXTRA_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+# Host-header allowlist: DNS-rebinding defense in depth (the bearer token is
+# the real barrier). TestClient sends Host: testserver, allowed in dev only.
+# the middleware strips the port before matching, so these are bare hostnames
+_ALLOWED_HOSTS = ["127.0.0.1", "localhost", "tauri.localhost"]
+if DEV_MODE:
+    _ALLOWED_HOSTS += ["testserver"]
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=_ALLOWED_HOSTS)
 
 
 # Global state
@@ -220,18 +265,21 @@ async def startup_event():
         raise SystemExit(
             f"Sightline can't write to its data folder ({DATA_DIR}): {e.strerror or e}"
         )
-    try:
-        # create with 0600 from the start: write_text+chmod leaves a window
-        # where the bearer token is world-readable
-        # tmp + rename so a kill mid-write can't leave a zero-byte token file
-        tmp_token = TOKEN_FILE.with_name(TOKEN_FILE.name + ".tmp")
-        fd = os.open(tmp_token, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(TOKEN)
-        os.chmod(tmp_token, 0o600)
-        os.replace(tmp_token, TOKEN_FILE)
-    except OSError as e:
-        print(f"[startup] Could not write the token file {TOKEN_FILE}: {e}")
+    if not EMBEDDED:
+        # standalone/dev server only: the embedded backend receives the token
+        # via env, so it never needs to be on disk
+        try:
+            # create with 0600 from the start: write_text+chmod leaves a window
+            # where the bearer token is world-readable
+            # tmp + rename so a kill mid-write can't leave a zero-byte token file
+            tmp_token = TOKEN_FILE.with_name(TOKEN_FILE.name + ".tmp")
+            fd = os.open(tmp_token, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(TOKEN)
+            os.chmod(tmp_token, 0o600)
+            os.replace(tmp_token, TOKEN_FILE)
+        except OSError as e:
+            print(f"[startup] Could not write the token file {TOKEN_FILE}: {e}")
 
     # remove model-seed temp dirs left by a killed first run
     if MODELS_DIR.exists():
@@ -404,12 +452,18 @@ async def dev_token():
     return {"token": TOKEN}
 
 
-@app.post("/index", dependencies=[Depends(require_token)])
+@app.post("/index")
 async def index_folder(request: IndexRequest):
     """Enqueue an incremental index job for a folder (resumable, non-blocking)."""
     folder = Path(request.folder_path).resolve()
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(status_code=400, detail="Invalid folder path")
+    try:
+        data_resolved = DATA_DIR.resolve()
+    except OSError:
+        data_resolved = DATA_DIR
+    if folder == data_resolved or data_resolved.is_relative_to(folder):
+        raise HTTPException(status_code=400, detail="Sightline can't index its own data folder")
     payload = {"folder_path": str(folder)}
     if request.ocr is not None:
         payload["ocr"] = request.ocr
@@ -424,7 +478,7 @@ async def index_folder(request: IndexRequest):
     return {"status": "accepted", "job_id": job_id}
 
 
-@app.post("/api/stop-indexing", dependencies=[Depends(require_token)])
+@app.post("/api/stop-indexing")
 async def stop_indexing():
     queue.request_cancel()
     queue.db.cancel_pending_or_running(None)
@@ -435,7 +489,7 @@ class RemoveFileRequest(BaseModel):
     path: str
 
 
-@app.post("/api/remove-file", dependencies=[Depends(require_token)])
+@app.post("/api/remove-file")
 async def remove_file_api(request: RemoveFileRequest):
     """Drop one file from the index (tombstone + row + thumbnail) without
     touching the file on disk. Used by the photo context menu."""
@@ -457,7 +511,7 @@ async def remove_file_api(request: RemoveFileRequest):
     return {"status": "ok", "removed": 1}
 
 
-@app.post("/api/remove-folder", dependencies=[Depends(require_token)])
+@app.post("/api/remove-folder")
 async def remove_folder_api(request: IndexRequest):
     folder = Path(_norm_path(request.folder_path))
     if str(folder) not in set(indexer.indexed_folders):
@@ -468,7 +522,7 @@ async def remove_folder_api(request: IndexRequest):
     return {"status": "accepted", "job_id": job_id}
 
 
-@app.post("/search", dependencies=[Depends(require_token)])
+@app.post("/search")
 async def search_images(request: SearchRequest):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
@@ -486,7 +540,7 @@ async def search_images(request: SearchRequest):
         raise HTTPException(status_code=500, detail="Search failed")
 
 
-@app.get("/image", dependencies=[Depends(require_token)])
+@app.get("/image")
 async def get_image(path: str):
     image_path = Path(_norm_path(path))
     # only indexed files are served: the token must not become a read-any-file
@@ -494,13 +548,13 @@ async def get_image(path: str):
     row = db.column_by_path("path", str(image_path))
     if row is None:
         raise HTTPException(status_code=404, detail="Not an indexed file")
-    canonical = Path(row["v"])
-    if not canonical.exists():
+    serve = _checked_source(row["v"])
+    if serve is None:
         raise HTTPException(status_code=404, detail="Image not found")
-    return FileResponse(canonical)
+    return FileResponse(serve)
 
 
-@app.get("/api/thumb", dependencies=[Depends(require_token)])
+@app.get("/api/thumb")
 async def get_thumb(path: str):
     """Serve the pre-generated thumbnail for an indexed image."""
     row = db.column_by_path("thumb", _norm_path(path))
@@ -516,9 +570,12 @@ async def get_thumb(path: str):
         full = db.query_one("SELECT path, hash FROM files WHERE path = ?", (_norm_path(path),))
         if full is None:
             raise HTTPException(status_code=404, detail="Thumbnail missing")
+        src = _checked_source(full["path"])
+        if src is None:
+            raise HTTPException(status_code=404, detail="Thumbnail missing")
         try:
             from thumbnails import ensure_thumb
-            name = await asyncio.to_thread(ensure_thumb, Path(full["path"]), DATA_DIR / "thumbs", full["hash"])
+            name = await asyncio.to_thread(ensure_thumb, src, DATA_DIR / "thumbs", full["hash"])
             thumb_path = DATA_DIR / "thumbs" / name
         except Exception:
             raise HTTPException(status_code=404, detail="Thumbnail missing")
@@ -526,7 +583,7 @@ async def get_thumb(path: str):
                         headers={"Cache-Control": "public, max-age=86400, immutable"})
 
 
-@app.get("/status", dependencies=[Depends(require_token)])
+@app.get("/status")
 async def get_status():
     hw = await asyncio.to_thread(hardware.detect)
     saved = settings_mod.load_all(db)
@@ -548,7 +605,7 @@ async def get_status():
     }
 
 
-@app.get("/api/hardware", dependencies=[Depends(require_token)])
+@app.get("/api/hardware")
 async def get_hardware():
     hw = await asyncio.to_thread(hardware.detect)
     saved = settings_mod.load_all(db)
@@ -567,7 +624,7 @@ class ModelPatch(BaseModel):
     device: Optional[str] = None
 
 
-@app.post("/api/model", dependencies=[Depends(require_token)])
+@app.post("/api/model")
 async def switch_model(request: ModelPatch):
     """Persist a model/device choice and queue a switch: the index is wiped and
     every registered folder is re-indexed with the new model."""
@@ -600,7 +657,7 @@ def _active_model_job(model_id: str, include_failed: bool = True) -> Optional[di
     return best_failed
 
 
-@app.get("/api/models", dependencies=[Depends(require_token)])
+@app.get("/api/models")
 async def list_models_api():
     """All selectable models with install state, on-disk size and any running
     download/switch job (for progress). Files live in <data_dir>/models."""
@@ -611,7 +668,7 @@ async def list_models_api():
     return {"models": models, "models_dir": str(MODELS_DIR), "active": active}
 
 
-@app.post("/api/models/download", dependencies=[Depends(require_token)])
+@app.post("/api/models/download")
 async def download_model_api(request: ModelPatch):
     """Queue a background download of a model into the app's data folder."""
     try:
@@ -625,7 +682,7 @@ async def download_model_api(request: ModelPatch):
     return {"status": "accepted" if created else "already_queued", "job_id": job_id}
 
 
-@app.post("/api/models/delete", dependencies=[Depends(require_token)])
+@app.post("/api/models/delete")
 async def delete_model_api(request: ModelPatch):
     """Delete a downloaded model's files. The active model and models with a
     running download/switch are refused."""
@@ -647,26 +704,26 @@ async def delete_model_api(request: ModelPatch):
     return {"status": "ok", "freed_bytes": freed}
 
 
-@app.get("/progress", dependencies=[Depends(require_token)])
+@app.get("/progress")
 async def get_progress():
     snap = queue.snapshot()
     snap["num_images"] = indexer.num_images()
     return snap
 
 
-@app.get("/api/jobs", dependencies=[Depends(require_token)])
+@app.get("/api/jobs")
 async def get_jobs():
     return queue.db.list_jobs(50)
 
 
-@app.post("/api/jobs/{job_id}/pause", dependencies=[Depends(require_token)])
+@app.post("/api/jobs/{job_id}/pause")
 async def pause_job(job_id: int):
     if not queue.db.pause_job(job_id):
         raise HTTPException(status_code=409, detail="Job is not running")
     return {"status": "paused", "job_id": job_id}
 
 
-@app.post("/api/jobs/{job_id}/resume", dependencies=[Depends(require_token)])
+@app.post("/api/jobs/{job_id}/resume")
 async def resume_job(job_id: int):
     if not queue.db.resume_job(job_id):
         raise HTTPException(status_code=409, detail="Job is not paused")
@@ -675,13 +732,13 @@ async def resume_job(job_id: int):
     return {"status": "resumed", "job_id": job_id}
 
 
-@app.post("/api/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+@app.post("/api/jobs/{job_id}/cancel")
 async def cancel_job(job_id: int):
     queue.request_cancel(job_id)
     return {"status": "success", "job_id": job_id}
 
 
-@app.post("/api/jobs/{job_id}/retry", dependencies=[Depends(require_token)])
+@app.post("/api/jobs/{job_id}/retry")
 async def retry_job(job_id: int):
     """Re-enqueue a failed/cancelled job with its original payload."""
     row = queue.db.query_one("SELECT type, payload, status FROM jobs WHERE id = ?", (job_id,))
@@ -701,7 +758,7 @@ def _open_in_file_manager(args: list) -> None:
     sp.run(args, timeout=15, check=False)
 
 
-@app.post("/api/reveal-data-dir", dependencies=[Depends(require_token)])
+@app.post("/api/reveal-data-dir")
 async def reveal_data_dir():
     """Open the app's own data directory in the OS file manager."""
     if os.name == "nt":
@@ -719,7 +776,7 @@ async def reveal_data_dir():
         raise HTTPException(status_code=500, detail="Couldn't open the data folder. You can find it in your file manager.")
 
 
-@app.post("/api/show-in-folder", dependencies=[Depends(require_token)])
+@app.post("/api/show-in-folder")
 async def show_in_folder(request: ShowInFolderRequest):
     # only indexed files can be revealed: the token must not become a
     # file-existence oracle for arbitrary paths
@@ -739,7 +796,7 @@ async def show_in_folder(request: ShowInFolderRequest):
         raise HTTPException(status_code=500, detail="Couldn't open the file's folder.")
 
 
-@app.post("/api/search-image", dependencies=[Depends(require_token)])
+@app.post("/api/search-image")
 async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, ge=1, le=1000),
                           folder_paths: Optional[List[str]] = None):
     if not indexer.is_indexed():
@@ -751,7 +808,9 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, 
     if not content:
         raise HTTPException(status_code=400, detail="Empty upload")
     try:
-        image = Image.open(io.BytesIO(content)).convert("RGB")
+        # decode off the event loop: a 60 MP image allocates ~180 MB and would
+        # freeze every other API call for seconds
+        image = await asyncio.to_thread(_decode_image, content)
     except Exception:
         raise HTTPException(status_code=400, detail="That file is not a readable image")
     try:
@@ -763,7 +822,7 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, 
         raise HTTPException(status_code=500, detail="Search failed")
 
 
-@app.post("/api/search-similar", dependencies=[Depends(require_token)])
+@app.post("/api/search-similar")
 async def search_similar(request: SimilarSearchRequest):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
@@ -771,12 +830,15 @@ async def search_similar(request: SimilarSearchRequest):
     row = db.get_file_by_path(_norm_path(request.image_path))
     if row is None:
         raise HTTPException(status_code=404, detail="Not an indexed file")
+    if _checked_source(row["path"]) is None:
+        raise HTTPException(status_code=404, detail="File is no longer on disk")
     try:
         return await asyncio.to_thread(
             indexer.search_similar, row["path"], request.top_k, request.folder_paths
         )
     except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        print(f"[!] search-similar source missing: {e}")
+        raise HTTPException(status_code=404, detail="File is no longer on disk")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -786,7 +848,7 @@ async def search_similar(request: SimilarSearchRequest):
 
 # ------------------------------------------------------- library browsing
 
-@app.get("/api/files", dependencies=[Depends(require_token)])
+@app.get("/api/files")
 async def list_files(folder: Optional[str] = None,
                      month: Optional[str] = None, limit: int = 200, offset: int = 0,
                      cluster: Optional[str] = None, kind: Optional[str] = None):
@@ -807,7 +869,7 @@ async def list_files(folder: Optional[str] = None,
     return await asyncio.to_thread(indexer.browse, folder, month, limit, offset, cluster, kind)
 
 
-@app.get("/api/file", dependencies=[Depends(require_token)])
+@app.get("/api/file")
 async def get_file(path: str):
     """Full row for one file, including OCR text (list/search payloads omit it)."""
     row = db.get_file_by_path(_norm_path(path))
@@ -818,12 +880,15 @@ async def get_file(path: str):
     return d
 
 
-@app.get("/api/render", dependencies=[Depends(require_token)])
+@app.get("/api/render")
 async def render_page(path: str, page: int = 1, width: int = 1200):
     """Render one page of an indexed PDF to JPEG (cached under the thumbs dir)."""
     row = db.get_file_by_path(_norm_path(path))
     if row is None or row["kind"] != "pdf":
         raise HTTPException(status_code=404, detail="Not an indexed PDF")
+    src = _checked_source(row["path"])
+    if src is None:
+        raise HTTPException(status_code=404, detail="Source file no longer exists")
     page = max(1, min(page, row["pages"] or 1))
     width = max(200, min(width, 2400))
     cache = DATA_DIR / "thumbs" / f"{row['hash']}_p{page}_{width}.jpg"
@@ -831,7 +896,7 @@ async def render_page(path: str, page: int = 1, width: int = 1200):
         try:
             # render in a worker thread: a large page can take seconds and must
             # not freeze every other API call
-            await asyncio.to_thread(_render_pdf_page, row["path"], page, width, cache)
+            await asyncio.to_thread(_render_pdf_page, str(src), page, width, cache)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="Source file no longer exists")
         except Exception as e:
@@ -861,13 +926,13 @@ def _render_pdf_page(path: str, page: int, width: int, cache: Path) -> None:
         doc.close()
 
 
-@app.get("/api/timeline", dependencies=[Depends(require_token)])
+@app.get("/api/timeline")
 async def timeline():
     return await asyncio.to_thread(indexer.timeline)
 
 
 
-@app.get("/api/duplicates", dependencies=[Depends(require_token)])
+@app.get("/api/duplicates")
 async def duplicates(threshold: Optional[float] = None):
     if threshold is not None and not (0.5 <= threshold <= 0.999):
         raise HTTPException(status_code=400, detail="Pick a similarity threshold between 0.5 and 0.999.")
@@ -880,7 +945,7 @@ class SettingsPatch(BaseModel):
     settings: dict
 
 
-@app.get("/api/settings", dependencies=[Depends(require_token)])
+@app.get("/api/settings")
 async def get_settings():
     # model/device options are static config; include them so the onboarding
     # screen can render even if /api/hardware (dxdiag etc.) is slow or fails
@@ -889,7 +954,7 @@ async def get_settings():
             "device_options": settings_mod.DEVICE_OPTIONS}
 
 
-@app.put("/api/settings", dependencies=[Depends(require_token)])
+@app.put("/api/settings")
 async def put_settings(request: SettingsPatch):
     if "model" in request.settings or "device" in request.settings:
         raise HTTPException(status_code=400,
@@ -909,7 +974,7 @@ async def put_settings(request: SettingsPatch):
     return merged
 
 
-@app.get("/api/storage", dependencies=[Depends(require_token)])
+@app.get("/api/storage")
 async def get_storage():
     def dir_size(p: Path) -> int:
         total = 0
@@ -944,7 +1009,7 @@ async def get_storage():
     }
 
 
-@app.post("/api/reset", dependencies=[Depends(require_token)])
+@app.post("/api/reset")
 async def reset_index():
     """Wipe all indexed files/vectors. Indexed folders stay registered and
     watched, so the next index job rebuilds incrementally."""
@@ -982,7 +1047,7 @@ def _factory_reset_sync() -> dict:
         return settings_mod.load_all(db)
 
 
-@app.post("/api/factory-reset", dependencies=[Depends(require_token)])
+@app.post("/api/factory-reset")
 async def factory_reset(request: FactoryResetRequest):
     """Reset everything: index, thumbnails, job history, registered folders and
     all settings (back to defaults, so the first-run setup shows again).
@@ -1001,14 +1066,14 @@ async def factory_reset(request: FactoryResetRequest):
     return {"status": "ok", "settings": settings}
 
 
-@app.post("/api/compact", dependencies=[Depends(require_token)])
+@app.post("/api/compact")
 async def compact_index():
     """Rebuild the vector index without tombstoned entries (frees memory/disk)."""
     job_id, _created = queue.enqueue("compact", {})
     return {"status": "accepted", "job_id": job_id}
 
 
-@app.post("/api/trash", dependencies=[Depends(require_token)])
+@app.post("/api/trash")
 async def trash_files(request: TrashRequest):
     """Move files to the OS recycle bin (fallback: delete)."""
     # recycling + the FAISS save can block on the indexer lock; keep both off
@@ -1035,7 +1100,8 @@ def _trash_files_sync(paths: list) -> dict:
             if outcome == "deleted":
                 deleted.append(str(path))
         except Exception as e:
-            failed.append({"path": str(path), "error": str(e)})
+            print(f"[!] trash failed for {path}: {e}")
+            failed.append({"path": str(path), "error": "Couldn't move this file to the recycle bin"})
     if rows:
         with indexer.lock:
             ids = [r["id"] for r in rows]

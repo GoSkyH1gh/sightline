@@ -101,6 +101,12 @@ FILE_COLUMNS_LITE = (
     "id, path, folder, hash, mtime, size_bytes, width, height, date_taken, "
     "camera_model, gps_lat, gps_lon, thumb, indexed_at, kind, pages"
 )
+# whitelists for f-string column interpolation: a bad column name must raise,
+# not reach the SQL parser (asserts vanish under python -O)
+_FILE_COLUMNS_SET = {c.strip() for c in FILE_COLUMNS.split(",")}
+_FILE_COLUMNS_LITE_SET = {c.strip() for c in FILE_COLUMNS_LITE.split(",")}
+_JOB_COLUMNS_SET = {"id", "type", "payload", "status", "phase", "total", "processed",
+                    "error", "created_at", "updated_at"}
 
 
 class Database:
@@ -275,6 +281,9 @@ class Database:
         return int(cur.lastrowid)
 
     def update_file(self, file_id: int, row: dict, commit: bool = True) -> None:
+        bad = set(row) - _FILE_COLUMNS_SET
+        if bad:
+            raise ValueError(f"update_file: unknown columns {sorted(bad)}")
         cols = ", ".join(f"{k} = :{k}" for k in row)
         self.execute(f"UPDATE files SET {cols} WHERE id = :id", {**row, "id": file_id}, commit=commit)
 
@@ -306,7 +315,8 @@ class Database:
     def column_by_path(self, column: str, path: str):
         # for hot per-thumb endpoints: never materialize the 200 KB ocr_text
         # column just to get a path/thumb value
-        assert column in FILE_COLUMNS_LITE or column in ("id", "kind", "pages", "hash")
+        if column not in _FILE_COLUMNS_LITE_SET:
+            raise ValueError(f"column_by_path: unknown column {column!r}")
         return self.query_one(
             f"SELECT {column} AS v FROM files WHERE path = ? COLLATE NOCASE", (str(path),)
         )
@@ -522,6 +532,9 @@ class Database:
 
     def update_job(self, job_id: int, **fields) -> None:
         fields["updated_at"] = utcnow()
+        bad = set(fields) - _JOB_COLUMNS_SET
+        if bad:
+            raise ValueError(f"update_job: unknown columns {sorted(bad)}")
         cols = ", ".join(f"{k} = ?" for k in fields)
         self.execute(f"UPDATE jobs SET {cols} WHERE id = ?", tuple(fields.values()) + (job_id,))
 
