@@ -2,6 +2,14 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
   'August', 'September', 'October', 'November', 'December']
 
 /** "2026-12" -> "December 2026" */
+/** Decimal units so on-disk labels line up with advertised download sizes. */
+export function fmtBytes(n: number): string {
+  if (!n) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(units.length - 1, Math.floor(Math.log10(n) / 3))
+  return `${(n / 1000 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
+}
+
 export function monthLabel(ym: string): string {
   const [y, m] = ym.split('-').map(Number)
   return `${MONTHS[m - 1] || m} ${y}`

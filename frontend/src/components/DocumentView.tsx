@@ -56,7 +56,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') { e.stopPropagation(); onClose() }
       else if (e.key === 'ArrowRight' && isPdf) setPage((p) => Math.min(pages, p + 1))
       else if (e.key === 'ArrowLeft' && isPdf) setPage((p) => Math.max(1, p - 1))
       else if (e.key === 'Tab') {
@@ -75,9 +75,17 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
     }
     document.addEventListener('keydown', onKey)
     document.body.style.overflow = 'hidden'
+    // same scroll lock as the photo viewer: the page behind never scrolls
+    const backdrop = backdropRef.current
+    const onWheel = (e: WheelEvent) => { e.preventDefault(); e.stopPropagation() }
+    const onTouch = (e: TouchEvent) => { e.preventDefault() }
+    backdrop?.addEventListener('wheel', onWheel, { passive: false })
+    backdrop?.addEventListener('touchmove', onTouch, { passive: false })
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = ''
+      backdrop?.removeEventListener('wheel', onWheel)
+      backdrop?.removeEventListener('touchmove', onTouch)
     }
   }, [page, pages, isPdf, onClose])
 

@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch } from 'lucide-react'
+import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch, Copy, Trash2, ZoomIn } from 'lucide-react'
 
-import { imageUrl } from '../api'
-import type { FileRow } from '../api'
+import { imageUrl, getFile } from '../api'
+
+import type { FileRow, FileDetail } from '../api'
+
 import type { ItemHandler } from './PhotoGrid'
+
+import { fmtBytes } from '../format'
 
 /** A lightbox item is a file row; search results additionally carry a score. */
 export type LightboxItem = FileRow & { score?: number }
@@ -16,19 +20,28 @@ interface LightboxProps {
   onNavigate: (index: number) => void
   onSimilar?: ItemHandler
   onReveal?: ItemHandler
+  onCopyPath?: ItemHandler
+  onRemoveFromIndex?: ItemHandler
 }
 
 /**
- * Modal image viewer. Focus is moved into the dialog on open and returned to
- * the trigger on close; arrows navigate, Escape closes.
+ * Modal image viewer. The image always fits the window; Z or a click toggles
+ * 100% zoom where panning is contained in the stage. Arrows navigate, Esc
+ * closes and focus returns to the thumbnail that opened it. The details bar
+ * shows name (top), date, dimensions, folder and file size.
  */
-export default function Lightbox({ items, index, onClose, onNavigate, onSimilar, onReveal }: LightboxProps) {
+export default function Lightbox({ items, index, onClose, onNavigate, onSimilar, onReveal, onCopyPath, onRemoveFromIndex }: LightboxProps) {
   const [src, setSrc] = useState<string | null>(null)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [loadErrorFor, setLoadErrorFor] = useState<string | null>(null)
+  // keyed by path so switching images resets zoom/details without setState in effects
+  const [detail, setDetail] = useState<{ path: string; data: FileDetail } | null>(null)
+  const [zoomedPath, setZoomedPath] = useState<string | null>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
   const item = items[index]
+  const zoomed = item ? zoomedPath === item.image_path : false
   const loadError = item && loadErrorFor === item.image_path
 
   // remember the trigger so focus can be returned to it on close
@@ -48,6 +61,9 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
     imageUrl(item.image_path)
       .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
       .catch(() => { if (!cancelled) { setLoadErrorFor(item.image_path); setLoadedFor(item.image_path) } })
+    getFile(item.image_path)
+      .then((d) => { if (!cancelled) setDetail({ path: item.image_path, data: d }) })
+      .catch(() => { /* details are best-effort; the image itself matters more */ })
     return () => { cancelled = true }
   }, [item, index, loadedFor])
 
@@ -56,6 +72,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
       if (e.key === 'Escape') { e.stopPropagation(); onClose() }
       else if (e.key === 'ArrowRight') onNavigate(Math.min(items.length - 1, index + 1))
       else if (e.key === 'ArrowLeft') onNavigate(Math.max(0, index - 1))
+      else if ((e.key === 'z' || e.key === 'Z') && item) setZoomedPath((p) => (p === item.image_path ? null : item.image_path))
       else if (e.key === 'Tab') {
         // keep focus inside the dialog
         const backdrop = backdropRef.current
@@ -74,10 +91,18 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
     document.addEventListener('keydown', onKey)
     document.body.style.overflow = 'hidden'
     // lock the page behind: body overflow alone doesn't stop an inner scroll
-    // container (main.main) from scroll-chaining on wheel over the backdrop
+    // container (main.main) from scroll-chaining on wheel over the backdrop.
+    // When zoomed, the wheel pans the stage instead — that stays inside.
     const backdrop = backdropRef.current
-    const onWheel = (e: WheelEvent) => { e.preventDefault(); e.stopPropagation() }
-    const onTouch = (e: TouchEvent) => { e.preventDefault() }
+    const onWheel = (e: WheelEvent) => {
+      if (zoomed && stageRef.current && stageRef.current.contains(e.target as Node)) return
+      e.preventDefault()
+      e.stopPropagation()
+    }
+    const onTouch = (e: TouchEvent) => {
+      if (zoomed && stageRef.current && stageRef.current.contains(e.target as Node)) return
+      e.preventDefault()
+    }
     backdrop?.addEventListener('wheel', onWheel, { passive: false })
     backdrop?.addEventListener('touchmove', onTouch, { passive: false })
     return () => {
@@ -86,12 +111,16 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
       backdrop?.removeEventListener('wheel', onWheel)
       backdrop?.removeEventListener('touchmove', onTouch)
     }
-  }, [index, items.length, onClose, onNavigate])
+  }, [index, items.length, onClose, onNavigate, zoomed, item])
 
   if (!item) return null
+  const detailData = detail?.path === item.image_path ? detail.data : null
   const meta: string[] = []
   if (item.date_taken) meta.push(new Date(item.date_taken).toLocaleString())
   if (item.width && item.height) meta.push(`${item.width}\u00D7${item.height}`)
+  const folder = detailData?.folder || item.image_path.split(/[\\/]/).slice(0, -1).join('/')
+  if (folder) meta.push(folder.split(/[\\/]/).filter(Boolean).pop() || folder)
+  if (detailData?.size_bytes) meta.push(fmtBytes(detailData.size_bytes))
   if (item.score != null) meta.push(`${(item.score * 100).toFixed(0)}% match`)
 
   return (
@@ -105,6 +134,20 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
     >
       <div className="lightbox-top" onClick={(e) => e.stopPropagation()}>
         <span className="path" title={item.image_path}>{item.image_path}</span>
+        <button
+          type="button"
+          className={`icon-btn${zoomed ? ' active' : ''}`}
+          aria-label={zoomed ? 'Zoom to fit' : 'Zoom to 100%'}
+          title={zoomed ? 'Zoom to fit (Z)' : 'Zoom to 100% (Z)'}
+          aria-pressed={zoomed}
+          onClick={() => setZoomedPath((p) => (p === item.image_path ? null : item.image_path))}
+        >
+          <ZoomIn size={15} />
+        </button>
+        <button type="button" className="icon-btn" aria-label="Copy path" title="Copy path"
+          onClick={() => onCopyPath?.(item)}>
+          <Copy size={15} />
+        </button>
         <button type="button" className="icon-btn" aria-label="Find similar images" title="Find similar images"
           onClick={() => onSimilar?.(item)}>
           <ScanSearch size={15} />
@@ -113,13 +156,30 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
           onClick={() => onReveal?.(item)}>
           <FolderOpen size={15} />
         </button>
+        <button type="button" className="icon-btn danger" aria-label="Remove from index" title="Remove from index (the file itself is kept)"
+          onClick={() => onRemoveFromIndex?.(item)}>
+          <Trash2 size={15} />
+        </button>
         <button type="button" className="icon-btn" ref={closeRef} aria-label="Close viewer" onClick={onClose}>
           <X size={16} />
         </button>
       </div>
-      <div className="lightbox-stage" onClick={(e) => e.stopPropagation()}>
-        {loadedFor === item.image_path && src
-          ? <img src={src} alt={item.image_path} draggable={false} />
+      <div
+        ref={stageRef}
+        className={`lightbox-stage${zoomed ? ' zoomed' : ''}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {loadedFor === item.image_path && src && !loadError
+          ? (
+            <img
+              src={src}
+              alt={item.image_path}
+              draggable={false}
+              className={zoomed ? 'zoomed' : undefined}
+              onClick={() => setZoomedPath((p) => (p === item.image_path ? null : item.image_path))}
+              onError={() => setLoadErrorFor(item.image_path)}
+            />
+          )
           : loadError
             ? (
               <div className="lightbox-load-error" role="alert">

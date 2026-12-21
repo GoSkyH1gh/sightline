@@ -658,6 +658,17 @@ input, select { font: inherit; color: inherit; }
   padding: 0 56px 24px;
   position: relative;
 }
+.lightbox-stage.zoomed { overflow: auto; display: block; padding: 16px 56px 24px; cursor: default; }
+.lightbox-stage.zoomed img {
+  position: static;
+  max-width: none;
+  max-height: none;
+  width: auto;
+  height: auto;
+  cursor: zoom-out;
+  user-select: none;
+}
+.lightbox-stage:not(.zoomed) img { cursor: zoom-in; }
 .lightbox-stage img {
   /* absolute + inset + margin auto is the reliable "fit any aspect ratio in
      any box" pattern: percentage max-* alone doesn't resolve against the

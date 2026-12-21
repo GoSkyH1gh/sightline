@@ -1164,6 +1164,8 @@ export default function App() {
           onNavigate={(i) => setLightbox((l) => (l ? { ...l, index: i } : l))}
           onSimilar={(item) => { setLightbox(null); handleSimilar(item) }}
           onReveal={handleReveal}
+          onCopyPath={handleCopyPath}
+          onRemoveFromIndex={(item) => { setLightbox(null); void handleRemoveFromIndex(item) }}
         />
       )}
 

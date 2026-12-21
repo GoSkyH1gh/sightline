@@ -17,6 +17,8 @@ import type {
 import type { OnboardingHardware } from './States'
 import type { ThemePref } from '../theme'
 
+import { fmtBytes } from '../format'
+
 import pkg from '../../package.json'
 import licenses from '../licenses.json'
 
@@ -77,14 +79,6 @@ function Toggle({ checked, onChange, label }: ToggleProps) {
   )
 }
 
-// decimal units so on-disk labels line up with the advertised download sizes
-// ("~1.7 GB" on the model cards is decimal, like the HF repo sizes)
-const fmtBytes = (n: number): string => {
-  if (!n) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.min(units.length - 1, Math.floor(Math.log10(n) / 3))
-  return `${(n / 1000 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
-}
 
 interface SectionDef { id: string; icon: LucideIcon; label: string }
 

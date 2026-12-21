@@ -95,3 +95,57 @@ test.describe('viewer at 150% display scaling', () => {
     }
   })
 })
+
+// Phase 3 viewer upgrade (VISION.md): full details (name, date, folder, size),
+// the four actions, and Z / click to toggle 100% zoom with panning contained.
+
+test('viewer shows folder and file size in the details and offers copy path + remove from index', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  const dialog = await openViewerFromSearch(page, 'photo')
+  await expect(dialog.getByRole('button', { name: 'Copy path' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Remove from index' })).toBeVisible()
+  // meta bar carries date, dimensions, folder and size (from /api/file)
+  const meta = dialog.locator('.lightbox-meta')
+  await expect(meta).toContainText('photos')
+  await expect(meta).toContainText(/\d+\s?(B|KB|MB)/)
+  // remove from index drops the file from the index (and the viewer closes)
+  const before = await page.locator('.grid button.thumb').count()
+  await dialog.getByRole('button', { name: 'Remove from index' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(async () => await page.locator('.grid button.thumb').count()).toBe(before - 1)
+})
+
+test('Z and clicking the image toggle 100% zoom; panning stays inside the viewer', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  const dialog = await openViewerFromSearch(page, 'panorama')
+  const img = dialog.locator('img')
+  await expect(img).toBeVisible()
+  await expect.poll(async () => await img.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBe(6000)
+  const fitBox = await img.boundingBox()
+  expect(fitBox!.width, 'fits the window when not zoomed').toBeLessThanOrEqual(1280 + 0.5)
+
+  await page.keyboard.press('z')
+  await expect.poll(async () => (await img.boundingBox())!.width).toBe(6000)
+  const stage = dialog.locator('.lightbox-stage')
+  expect(await stage.evaluate((el) => el.scrollWidth > el.clientWidth), 'stage scrolls horizontally when zoomed').toBe(true)
+  // wheel over the zoomed image pans the stage, never the page behind
+  const mainScrollBefore = await page.locator('main.main').evaluate((el) => el.scrollTop)
+  await page.mouse.move(640, 400)
+  await page.mouse.wheel(300, 0) // horizontal pan — the panorama overflows sideways
+  await page.waitForTimeout(250)
+  const stageScroll = await stage.evaluate((el) => el.scrollTop + el.scrollLeft)
+  expect(stageScroll, 'stage panned').toBeGreaterThan(0)
+  expect(await page.locator('main.main').evaluate((el) => el.scrollTop), 'page behind did not scroll').toBe(mainScrollBefore)
+
+  // Z again (or clicking the image) returns to fit
+  await page.keyboard.press('z')
+  await expect.poll(async () => (await img.boundingBox())!.width).toBeLessThanOrEqual(1280 + 0.5)
+  await page.keyboard.press('z')
+  await expect.poll(async () => (await img.boundingBox())!.width).toBe(6000)
+  await img.click()
+  await expect.poll(async () => (await img.boundingBox())!.width).toBeLessThanOrEqual(1280 + 0.5)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+})
