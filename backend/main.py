@@ -64,6 +64,9 @@ app.add_middleware(
 
 # Token: from env (set by the desktop shell) or generated per launch.
 TOKEN = os.environ.get("SIGHTLINE_TOKEN") or secrets.token_urlsafe(32)
+# per-launch id echoed by /status so the desktop shell can tell its own
+# sidecar apart from a foreign process that grabbed the same port
+BOOT_ID = os.environ.get("SIGHTLINE_BOOT_ID") or secrets.token_hex(8)
 TOKEN_FILE = DATA_DIR / ".token"
 
 bearer = HTTPBearer(auto_error=False)
@@ -145,7 +148,9 @@ async def startup_event():
     saved = settings_mod.load_all(db)
     model_name = os.environ.get("SIGHTLINE_MODEL") or saved.get("model", ACTIVE_MODEL)
     device_pref = os.environ.get("SIGHTLINE_DEVICE") or saved.get("device", "auto")
-    resolved_device = hardware.resolve_device(device_pref)
+    # detect() can shell out to dxdiag (tens of seconds on some machines);
+    # keep it off the event loop so the API answers immediately at boot
+    resolved_device = await asyncio.to_thread(hardware.resolve_device, device_pref)
     if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
         from testing import FakeModel
         model = FakeModel(name=model_name)
@@ -195,6 +200,10 @@ async def startup_event():
             raise
 
     queue.register("switch_model", _switch_model)
+    watcher = FolderWatcher(indexer, queue=queue)
+    # wire the dirty-set flush before the worker starts: a resumed job that
+    # finishes immediately must not slip past the hook
+    queue.on_finished = watcher.flush_dirty
     queue.start()
 
     # if folders are registered but nothing is indexed (model wipe, lost index
@@ -209,8 +218,6 @@ async def startup_event():
             for folder in folders:
                 queue.enqueue("index_folder", {"folder_path": folder})
 
-    watcher = FolderWatcher(indexer, queue=queue)
-    queue.on_finished = watcher.flush_dirty
     watcher.start()
 
     print(f"[+] Model '{model.model_name}' loaded")
@@ -328,6 +335,7 @@ async def get_status():
         "ram_gb": hw.get("ram_gb"),
         "indexed_folders": indexer.indexed_folders if indexer else [],
         "dev_mode": DEV_MODE,
+        "boot_id": BOOT_ID,
         "python_version": platform.python_version(),
     }
 
@@ -402,11 +410,18 @@ async def cancel_job(job_id: int):
 
 @app.post("/api/show-in-folder", dependencies=[Depends(require_token)])
 async def show_in_folder(request: ShowInFolderRequest):
-    path = Path(request.path)
+    # only indexed files can be revealed: the token must not become a
+    # file-existence oracle for arbitrary paths
+    row = db.get_file_by_path(_norm_path(request.path))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Not an indexed file")
+    path = Path(row["path"])
     if not path.exists():
         raise HTTPException(status_code=404, detail="File not found")
     try:
-        subprocess.run(["explorer.exe", "/select,", str(path.absolute())], check=True)
+        # explorer exits non-zero for some successful /select launches, so
+        # don't treat a non-zero exit as failure
+        subprocess.run(["explorer.exe", "/select,", str(path.absolute())])
         return {"status": "success"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open explorer: {e}")
@@ -434,12 +449,18 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = 100,
 async def search_similar(request: SimilarSearchRequest):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
+    # only indexed files: no embedding arbitrary files from disk
+    row = db.get_file_by_path(_norm_path(request.image_path))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Not an indexed file")
     try:
         return await asyncio.to_thread(
-            indexer.search_similar, _norm_path(request.image_path), request.top_k, request.folder_paths
+            indexer.search_similar, row["path"], request.top_k, request.folder_paths
         )
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -451,6 +472,8 @@ async def list_files(folder: Optional[str] = None, tag: Optional[str] = None,
                      month: Optional[str] = None, limit: int = 200, offset: int = 0,
                      cluster: Optional[str] = None, kind: Optional[str] = None):
     limit = max(1, min(limit, 1000))
+    if folder:
+        folder = _norm_path(folder)
     if cluster is not None:
         try:
             lat_s, lon_s = cluster.split(",")
@@ -592,7 +615,9 @@ async def reset_index():
     watched, so the next index job rebuilds incrementally."""
     if indexer is None:
         raise HTTPException(status_code=503, detail="Indexer not ready")
-    removed = indexer.reset_index()
+    # reset rewrites the whole FAISS file under the indexer lock; keep that off
+    # the event loop so a running job can't freeze every API call
+    removed = await asyncio.to_thread(indexer.reset_index)
     return {"status": "ok", "removed_files": removed}
 
 
@@ -606,9 +631,15 @@ async def compact_index():
 @app.post("/api/trash", dependencies=[Depends(require_token)])
 async def trash_files(request: TrashRequest):
     """Move files to the OS recycle bin (fallback: delete)."""
+    # recycling + the FAISS save can block on the indexer lock; keep both off
+    # the event loop so a running index job can't freeze the whole API
+    return await asyncio.to_thread(_trash_files_sync, request.paths)
+
+
+def _trash_files_sync(paths: list) -> dict:
     removed, failed = [], []
     rows = []
-    for p in request.paths:
+    for p in paths:
         path = Path(_norm_path(p))
         # only indexed files can be trashed: the token must not become a
         # delete-any-file primitive, so the DB row is checked BEFORE recycling
@@ -617,9 +648,10 @@ async def trash_files(request: TrashRequest):
             failed.append({"path": str(path), "error": "Not an indexed file"})
             continue
         try:
-            _recycle_or_delete(path)
+            # recycle the canonical DB path, not the client-supplied spelling
+            _recycle_or_delete(Path(row["path"]))
             rows.append(row)
-            removed.append(str(path))
+            removed.append(row["path"])
         except Exception as e:
             failed.append({"path": str(path), "error": str(e)})
     if rows:

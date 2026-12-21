@@ -62,6 +62,12 @@ async function refreshToken() {
   try {
     if (isTauri()) {
       const { invoke } = await import('@tauri-apps/api/core')
+      // the shell may have respawned the sidecar on a new port; re-learn both
+      // the base URL and the token so one crash can't strand the page
+      try {
+        const base = await invoke('backend_base_url')
+        if (base) API_URL = base
+      } catch { /* keep the old base URL */ }
       token = await invoke('backend_token')
       return true
     }
@@ -74,9 +80,11 @@ async function refreshToken() {
   }
 }
 
-async function authedFetch(url, { method = 'GET', body, rawBody, signal } = {}) {
-  // rawBody may be a factory so a 401 retry can rebuild a consumed body
-  const make = () => fetch(url, {
+async function authedFetch(path, { method = 'GET', body, rawBody, signal } = {}) {
+  // rawBody may be a factory so a 401 retry can rebuild a consumed body.
+  // The URL is built inside make() so a retry after refreshToken() picks up a
+  // respawned sidecar's new port.
+  const make = () => fetch(`${API_URL}${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -86,7 +94,17 @@ async function authedFetch(url, { method = 'GET', body, rawBody, signal } = {}) 
       : (body ? JSON.stringify(body) : undefined),
     signal,
   })
-  let res = await make()
+  let res
+  try {
+    res = await make()
+  } catch (e) {
+    // network error (sidecar mid-respawn): re-learn the endpoint once and retry
+    if (e.name !== 'AbortError' && isTauri() && (await refreshToken())) {
+      try { res = await make() } catch (e2) { if (e2.name === 'AbortError') throw e2; throw e }
+    } else {
+      throw e
+    }
+  }
   if (res.status === 401 && (await refreshToken())) res = await make()
   return res
 }
@@ -98,7 +116,7 @@ export async function api(path, { method = 'GET', body, params, signal } = {}) {
       if (v !== null && v !== undefined && v !== '') url.searchParams.set(k, v)
     }
   }
-  const res = await authedFetch(url, { method, body, signal })
+  const res = await authedFetch(url.pathname + url.search, { method, body, signal })
   if (!res.ok) {
     let detail = res.statusText
     try {
@@ -121,7 +139,7 @@ export const searchSimilar = (imagePath, { topK = 100, folderPaths = null, signa
 export const searchImageFile = (file, { topK = 100, signal } = {}) => {
   const url = new URL(`${API_URL}/api/search-image`)
   url.searchParams.set('top_k', topK)
-  return authedFetch(url, {
+  return authedFetch(url.pathname + url.search, {
     method: 'POST',
     signal,
     rawBody: () => { const fd = new FormData(); fd.append('file', file); return fd },
@@ -205,7 +223,7 @@ async function blobUrl(path, endpoint, signal) {
   try {
     const url = new URL(`${API_URL}${endpoint}`)
     url.searchParams.set('path', path)
-    const res = await authedFetch(url, { signal })
+    const res = await authedFetch(url.pathname + url.search, { signal })
     if (!res.ok) throw new ApiError(res.status, 'Media not found')
     const blob = await res.blob()
     const objUrl = URL.createObjectURL(blob)
@@ -248,7 +266,7 @@ export const renderUrl = (path, page = 1, width = 1400, signal) => {
   url.searchParams.set('path', path)
   url.searchParams.set('page', page)
   url.searchParams.set('width', width)
-  return authedFetch(url, { signal })
+  return authedFetch(url.pathname + url.search, { signal })
     .then(async (res) => {
       if (!res.ok) throw new ApiError(res.status, 'Could not render page')
       const objUrl = URL.createObjectURL(await res.blob())

@@ -603,7 +603,8 @@ input, select { font: inherit; color: inherit; }
   background: var(--bg-active);
   color: var(--text-2);
 }
-.dup-kind.exact { color: var(--danger); }
+.dup-kind.exact { color: var(--text-2); }
+.dup-kind.near { color: var(--accent); }
 .dup-count { font-size: 13px; font-weight: 600; }
 .dup-head .btn { margin-left: auto; }
 .dup-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }

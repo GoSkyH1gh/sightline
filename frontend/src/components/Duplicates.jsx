@@ -35,7 +35,9 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
     } catch (e) {
       if (e.name !== 'AbortError') setError(e)
     } finally {
-      setLoading(false)
+      // StrictMode aborts the first effect run; its finally must not flip
+      // loading off while the second run's fetch is still in flight
+      if (!signal?.aborted) setLoading(false)
     }
   }, [])
 
@@ -84,7 +86,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
       {groups.map((g, gi) => (
         <section className="dup-group" key={`${gkey(g, gi)}`} aria-label={`${g.kind} duplicate group of ${g.count}`}>
           <div className="dup-head">
-            <span className={`dup-kind ${g.kind}`}>{g.kind}</span>
+            <span className={`dup-kind ${g.kind}`}>{g.kind === 'exact' ? 'Exact' : 'Near'}</span>
             <span className="dup-count">{g.count} files</span>
             <button
               type="button"

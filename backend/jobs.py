@@ -57,6 +57,15 @@ class JobQueue:
     def enqueue(self, type_: str, payload: dict) -> tuple[int, bool]:
         """Enqueue a job; returns (job_id, created). For DEDUPE_TYPES an identical
         pending/running job is a no-op (atomic in db.enqueue_job_dedup)."""
+        if type_ == "index_folder":
+            # normalize the payload so an API enqueue (with ocr flag) and a
+            # watcher enqueue (without) dedup against each other instead of
+            # stacking two full re-scans of the same folder; a missing flag
+            # resolves to the same ocr_default setting the indexer would use
+            ocr = payload.get("ocr")
+            if ocr is None:
+                ocr = self.db.get_setting("ocr_default", True)
+            payload = {"folder_path": payload["folder_path"], "ocr": bool(ocr)}
         if type_ in self.DEDUPE_TYPES:
             job_id, created = self.db.enqueue_job_dedup(type_, payload)
         else:

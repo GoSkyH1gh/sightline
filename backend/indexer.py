@@ -21,7 +21,7 @@ import faiss
 import numpy as np
 from PIL import Image
 
-from db import Database, utcnow, path_prefix_pattern, FILE_COLUMNS_LITE
+from db import Database, utcnow, FILE_COLUMNS_LITE
 from metadata_service import MetadataService
 from models import EmbeddingModel
 from tags import TagClassifier
@@ -434,9 +434,9 @@ class ImageIndexer:
 
             self._progress(job_id, phase="embedding", total=len(to_process), processed=i + len(batch))
             # embed images as images, text-only documents as text; keep row order
-            embeddings = np.zeros((len(rows), self.model.embedding_dim), dtype=np.float32)
             img_idx = [i for i in range(len(rows)) if i < len(images) and images[i] is not None]
             with self._model_lock:
+                embeddings = np.zeros((len(rows), self.model.embedding_dim), dtype=np.float32)
                 if img_idx:
                     vecs = np.asarray(self.model.encode_images([images[i] for i in img_idx]), dtype=np.float32)
                     for i, v in zip(img_idx, vecs):
@@ -463,6 +463,8 @@ class ImageIndexer:
             # one transaction per batch, and DB+FAISS mutations happen under the
             # indexer lock together so reset/trash from the API can't interleave
             # (a commit per row would also be an fsync per row, stalling reads)
+            # ids stays aligned with rows (None where the insert failed) so a
+            # single failed insert can't shift ids onto the wrong vectors
             ids = []
             with self.lock:
                 with self.db.transaction():
@@ -471,17 +473,19 @@ class ImageIndexer:
                             ids.append(self.db.insert_file(row, commit=False))
                         except Exception as e:
                             print(f"[!] Insert failed for {row['path']}: {e}")
+                            ids.append(None)
                     if self.classifier is not None:
                         tag_lists = self.classifier.classify(embeddings)
                         for fid, tags in zip(ids, tag_lists):
-                            if tags:
+                            if fid is not None and tags:
                                 self.db.add_tags(fid, tags, commit=False)
-                if ids:
-                    id_arr = np.asarray(ids, dtype=np.int64)
-                    self.index.add_with_ids(embeddings[:len(ids)], id_arr)
+                valid = [i for i, fid in enumerate(ids) if fid is not None]
+                if valid:
+                    id_arr = np.asarray([ids[i] for i in valid], dtype=np.int64)
+                    self.index.add_with_ids(embeddings[valid], id_arr)
 
             for row_idx, img_path in enumerate(batch_image_paths):
-                if img_path is not None and row_idx < len(ids):
+                if img_path is not None and row_idx < len(ids) and ids[row_idx] is not None:
                     ocr_backfill.append((ids[row_idx], img_path))
 
             # checkpoint the vector index at most every 5 batches / 15 s instead
@@ -500,20 +504,25 @@ class ImageIndexer:
         #    The FTS trigger on files.ocr_text keeps text search in sync.
         if ocr_enabled and ocr_backfill:
             self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=0)
-            # short transactions (25 files each) instead of one spanning the whole
-            # phase: the DB lock is only held per chunk, so API reads stay responsive
-            # during a large OCR run
+            # OCR is slow, so extract outside any transaction: holding the DB lock
+            # across _extract_text (or across a pause in _check_cancel) would freeze
+            # every API read for the whole chunk. Results are applied in short
+            # per-chunk transactions instead.
             for start in range(0, len(ocr_backfill), 25):
                 chunk = ocr_backfill[start:start + 25]
-                with self.db.transaction():
-                    for k, (fid, path_str) in enumerate(chunk, start):
-                        self._check_cancel(queue, job_id)
-                        try:
-                            text = self._extract_text(Path(path_str))
-                            if text:
-                                self.db.update_file(fid, {"ocr_text": text[: self.MAX_DOC_TEXT_CHARS]}, commit=False)
-                        except Exception as e:
-                            print(f"[!] OCR backfill failed for {path_str}: {e}")
+                self._check_cancel(queue, job_id)
+                extracted = []
+                for fid, path_str in chunk:
+                    try:
+                        text = self._extract_text(Path(path_str))
+                        if text:
+                            extracted.append((fid, text[: self.MAX_DOC_TEXT_CHARS]))
+                    except Exception as e:
+                        print(f"[!] OCR backfill failed for {path_str}: {e}")
+                if extracted:
+                    with self.db.transaction():
+                        for fid, text in extracted:
+                            self.db.update_file(fid, {"ocr_text": text}, commit=False)
                 self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=start + len(chunk))
 
         self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
@@ -522,10 +531,17 @@ class ImageIndexer:
 
     def set_model(self, model) -> None:
         """Swap the embedding model at runtime (used by the switch_model job)."""
+        # build the tag classifier before swapping self.model, and encode the
+        # vocabulary under _model_lock: an API search encoding on the new session
+        # concurrently with this call would race on the same ONNX session
+        new_classifier = None
+        if self.classifier is not None:
+            with self._model_lock:
+                new_classifier = TagClassifier(model)  # rebuild tag embeddings
         with self.lock:
             self.model = model
-            if self.classifier is not None:
-                self.classifier = TagClassifier(model)  # rebuild tag embeddings
+            if new_classifier is not None:
+                self.classifier = new_classifier
 
     def _cleanup_thumbs(self, hashes: list) -> None:
         """Delete thumbnail files whose content hash is no longer referenced."""
@@ -980,8 +996,10 @@ class ImageIndexer:
         near = []
         for members in groups.values():
             if len(members) > 1:
-                # skip groups that are already exact-duplicate groups
-                if len({hash_by_id.get(m) for m in members}) == 1:
+                # skip groups that are already exact-duplicate groups; members
+                # without a hash must not collapse into a single None bucket
+                hashes = {hash_by_id[m] for m in members if hash_by_id.get(m) is not None}
+                if hashes and len(hashes) == 1 and len(hashes) == len(members):
                     continue
                 # lite columns: full ocr_text per member made this payload multi-MB
                 rows = self.db.files_by_ids(members, columns=FILE_COLUMNS_LITE)

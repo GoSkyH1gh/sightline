@@ -111,16 +111,6 @@ FILE_COLUMNS_LITE = (
 )
 
 
-def escape_like(s: str) -> str:
-    """Escape LIKE wildcards so folder names containing % or _ don't over-match."""
-    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def path_prefix_pattern(folder: str) -> str:
-    """LIKE pattern matching everything under a folder, separator-safe on Windows."""
-    return escape_like(str(folder).rstrip("\\/")) + os.sep.replace("\\", "\\\\") + "%"
-
-
 class Database:
     """Thread-safe wrapper around a single SQLite connection (WAL mode)."""
 
@@ -253,13 +243,6 @@ class Database:
         cols = ", ".join(f"{k} = :{k}" for k in row)
         self.execute(f"UPDATE files SET {cols} WHERE id = :id", {**row, "id": file_id}, commit=commit)
 
-    def delete_files_under(self, folder: str) -> int:
-        cur = self.execute(
-            "DELETE FROM files WHERE folder = ? OR path LIKE ? ESCAPE '\\'",
-            (folder, path_prefix_pattern(folder)),
-        )
-        return cur.rowcount
-
     def delete_file_ids(self, ids: list[int]) -> int:
         if not ids:
             return 0
@@ -305,7 +288,7 @@ class Database:
         if folder:
             # folder always stores the indexed root, so this hits idx_files_folder;
             # the old `OR path LIKE` branch forced a full scan on every page
-            where += " AND folder = ?"
+            where += " AND folder = ? COLLATE NOCASE"
             params += [folder]
         if tag:
             where += " AND id IN (SELECT file_id FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE t.name = ?)"

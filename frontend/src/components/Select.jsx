@@ -72,7 +72,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
       case ' ':
         e.preventDefault()
         if (!open) { setOpen(true); setHighlight(currentIndex) }
-        else if (highlight >= 0) choose(options[highlight].value)
+        else if (highlight >= 0 && highlight < options.length) choose(options[highlight].value)
         break
       case 'Escape':
         if (open) { e.preventDefault(); e.stopPropagation(); setOpen(false); setHighlight(-1) }

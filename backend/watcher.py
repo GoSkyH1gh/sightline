@@ -139,6 +139,11 @@ class FolderWatcher:
     def _flush(self, folder_str: str):
         with self._debounce_lock:
             self._timers.pop(folder_str, None)
+            still_watched = folder_str in self.watches
+        if not still_watched:
+            # the watch was removed while this debounce timer was pending; the
+            # root must not be re-indexed (or resurrected) after removal
+            return
         if self.queue is None:
             print(f"[watcher] Change in {folder_str} (no queue attached, skipping)")
             return
@@ -159,6 +164,10 @@ class FolderWatcher:
             pending = sorted(self._dirty)
             self._dirty.clear()
         for root in pending:
+            with self._debounce_lock:
+                still_watched = root in self.watches
+            if not still_watched:
+                continue
             if self.queue is not None and not self.queue.db.has_pending_job(
                 "index_folder", "folder_path", root
             ):

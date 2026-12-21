@@ -371,3 +371,29 @@ def test_paths_outside_index_are_rejected(client, tmp_path):
     assert r.json()["trashed"] == []
     assert len(r.json()["failed"]) == 1
     assert outside.exists()
+
+    # /api/search-similar and /api/show-in-folder refuse non-indexed paths too
+    assert c.post("/api/search-similar", json={"image_path": str(outside)}, headers=h).status_code == 404
+    assert c.post("/api/show-in-folder", json={"path": str(outside)}, headers=h).status_code == 404
+    # ...but an indexed image is accepted
+    assert c.post("/api/search-similar", json={"image_path": str(row["path"])}, headers=h).status_code == 200
+
+
+def test_files_folder_param_is_case_insensitive(client, tmp_path):
+    """A case-flipped folder root must still browse via the NOCASE index."""
+    from conftest import make_image
+    c, main = client
+    h = auth_headers(c)
+
+    folder = tmp_path / "Photos"
+    make_image(folder / "red.jpg", color=(220, 30, 30))
+    c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    for _ in range(300):
+        p = c.get("/progress", headers=h).json()
+        if not p["is_running"] and p["phase"] in ("done", "idle"):
+            break
+        time.sleep(0.05)
+
+    exact = c.get("/api/files", params={"folder": str(folder)}, headers=h).json()
+    flipped = c.get("/api/files", params={"folder": str(folder).swapcase()}, headers=h).json()
+    assert exact["total"] == flipped["total"] == 1

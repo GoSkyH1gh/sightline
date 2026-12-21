@@ -155,7 +155,10 @@ export default function App() {
         abortRef.current?.abort()
         setSearch({ query: '', results: null, loading: false, error: null })
       } else if (run && v === 'search' && q && q !== queryRef.current && readyRef.current) {
-        runSearchRef.current?.(q, { folder, filters: f })
+        // fromHash: this search was triggered by back/forward (or a deep link),
+        // so it must replaceState -- pushing would make Back unable to escape
+        // the search chain
+        runSearchRef.current?.(q, { folder, filters: f, fromHash: true })
       }
     }
     const onHash = () => applyHash(true)
@@ -274,11 +277,11 @@ export default function App() {
     const folder = opts.folder !== undefined ? opts.folder : folderRef.current
     const f = opts.filters || filtersRef.current
     // pushState (not location.hash) so this doesn't re-trigger the hashchange
-    // handler; only a genuinely new query gets its own history entry, re-runs
-    // triggered by filter/folder changes replace the current one
+    // handler; only a genuinely new, user-initiated query gets its own history
+    // entry -- back/forward re-runs and filter/folder re-runs replace it
     const params = filtersToParams(query, folder, f)
     const url = `#/search${params.toString() ? `?${params}` : ''}`
-    if (query === prevQuery) window.history.replaceState(null, '', url)
+    if (query === prevQuery || opts.fromHash) window.history.replaceState(null, '', url)
     else window.history.pushState(null, '', url)
     setView('search')
     setSearch((s) => ({ ...s, query, loading: true, error: null }))
@@ -549,15 +552,15 @@ export default function App() {
   }, [])
 
   const handleFiltersChange = useCallback((patch) => {
-    setFilters((f) => {
-      const next = { ...f, ...patch }
-      // keep active filters in the URL for the current view (shareable/reload-safe)
-      const params = filtersToParams(viewRef.current === 'search' ? queryRef.current : '', folderRef.current, next)
-      // replaceState: filter tweaks are ephemeral UI state, not history entries
-      window.history.replaceState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
-      return next
-    })
+    setFilters((f) => ({ ...f, ...patch }))
   }, [])
+
+  // keep active filters in the URL for the current view (shareable/reload-safe);
+  // replaceState because filter tweaks are ephemeral UI state, not history entries
+  useEffect(() => {
+    const params = filtersToParams(viewRef.current === 'search' ? queryRef.current : '', folderRef.current, filters)
+    window.history.replaceState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
+  }, [filters, view, activeFolder])
 
   // ------------------------------------------------------------------ settings
 

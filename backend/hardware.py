@@ -165,8 +165,8 @@ def recommend(hw: dict | None = None) -> dict:
     if hw.get("directml") and gpu and vram >= 12 and ram >= 24:
         return {
             "model": MODEL_OPTIONS[2]["id"], "device": "directml",
-            "reason": (f"Strong GPU detected ({gpu['name']}, {vram} GB VRAM) with {ram} GB RAM."
-                       ". The highest-quality model runs fast here."),
+            "reason": (f"Strong GPU detected ({gpu['name']}, {vram} GB VRAM) with {ram} GB RAM. "
+                       "The highest-quality model runs fast here."),
         }
     if hw.get("directml") and gpu:
         return {
