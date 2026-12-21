@@ -131,7 +131,6 @@ export default function DocumentView({ item, onClose, onReveal }) {
           <div className="doc-text-head">
             <FileText size={14} />
             <span>{isPdf ? `Extracted text (${pages} page${pages === 1 ? '' : 's'})` : 'File contents'}</span>
-            {isPdf && <span className="doc-page">Page {page} of {pages}</span>}
           </div>
           <div className="doc-text">
             {text ? text : <span className="doc-text-empty">No text could be extracted from this file.</span>}

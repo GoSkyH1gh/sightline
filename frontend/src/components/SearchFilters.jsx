@@ -23,7 +23,12 @@ export default function SearchFilters({ folders, months, value, onChange }) {
   useEffect(() => {
     if (!open) return
     const onDoc = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false) }
-    const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        setOpen(false)
+        wrapRef.current?.querySelector('.filters-btn')?.focus()
+      }
+    }
     document.addEventListener('mousedown', onDoc)
     document.addEventListener('keydown', onKey)
     return () => {
@@ -48,7 +53,7 @@ export default function SearchFilters({ folders, months, value, onChange }) {
         type="button"
         className={`btn btn-sm filters-btn ${activeCount > 0 ? 'has-active' : ''}`}
         aria-expanded={open}
-        aria-haspopup="true"
+        aria-haspopup="dialog"
         onClick={() => setOpen((o) => !o)}
       >
         <SlidersHorizontal size={13} />

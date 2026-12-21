@@ -1,61 +1,89 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { Check, ChevronDown } from 'lucide-react'
 
 /**
  * Custom dropdown that feels like a native desktop menu: a button showing the
- * current value, opening a listbox with checkmark + arrow-key navigation,
- * closing on outside click / Escape. Replaces raw <select> in Settings and
- * the filters popover.
+ * current value, opening a listbox with full keyboard support (focus stays on
+ * the button, ArrowUp/Down move the highlight via aria-activedescendant, Enter
+ * chooses, Escape closes and returns focus is unnecessary since it never left),
+ * closing on outside click / Tab.
  *
- * options: [{ value, label, hint? }] — label may contain a marker like
- * " — recommended"; pass plain strings.
+ * options: [{ value, label, hint? }]
  */
+
 export default function Select({ value, onChange, options, ariaLabel, disabled, className = '' }) {
   const [open, setOpen] = useState(false)
   const [highlight, setHighlight] = useState(-1)
   const rootRef = useRef(null)
   const listRef = useRef(null)
+  const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
+  const optId = (i) => `sel-${uid}-${i}`
 
   const current = options.find((o) => o.value === value)
+  const currentIndex = Math.max(0, options.findIndex((o) => o.value === value))
 
   useEffect(() => {
     if (!open) return
     const onDoc = (e) => { if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false) }
-    const onKey = (e) => { if (e.key === 'Escape') { setOpen(false); rootRef.current?.querySelector('button')?.focus() } }
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }
     document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey, true)
     return () => {
       document.removeEventListener('mousedown', onDoc)
-      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey, true)
     }
   }, [open])
 
   useEffect(() => {
-    if (open && listRef.current && highlight >= 0) {
-      listRef.current.querySelectorAll('[role="option"]')[highlight]?.scrollIntoView({ block: 'nearest' })
+    if (open && highlight >= 0) {
+      listRef.current?.querySelectorAll('[role="option"]')[highlight]?.scrollIntoView({ block: 'nearest' })
     }
   }, [open, highlight])
 
   const choose = (v) => {
     onChange(v)
     setOpen(false)
-    rootRef.current?.querySelector('button')?.focus()
+    setHighlight(-1)
   }
 
+  // All keyboard interaction happens on the button: the listbox is never
+  // focused, the highlighted option is exposed through aria-activedescendant.
   const onButtonKey = (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault()
-      setOpen(true)
-      setHighlight(Math.max(0, options.findIndex((o) => o.value === value)))
+    if (disabled) return
+    switch (e.key) {
+      case 'ArrowDown':
+        e.preventDefault()
+        if (!open) { setOpen(true); setHighlight(currentIndex) }
+        else setHighlight((h) => Math.min(options.length - 1, (h < 0 ? currentIndex : h) + 1))
+        break
+      case 'ArrowUp':
+        e.preventDefault()
+        if (!open) { setOpen(true); setHighlight(currentIndex) }
+        else setHighlight((h) => Math.max(0, (h < 0 ? currentIndex : h) - 1))
+        break
+      case 'Home':
+        if (open) { e.preventDefault(); setHighlight(0) }
+        break
+      case 'End':
+        if (open) { e.preventDefault(); setHighlight(options.length - 1) }
+        break
+      case 'Enter':
+      case ' ':
+        e.preventDefault()
+        if (!open) { setOpen(true); setHighlight(currentIndex) }
+        else if (highlight >= 0) choose(options[highlight].value)
+        break
+      case 'Escape':
+        if (open) { e.preventDefault(); e.stopPropagation(); setOpen(false); setHighlight(-1) }
+        break
+      case 'Tab':
+        setOpen(false)
+        setHighlight(-1)
+        break
+      default:
+        break
     }
-  }
-
-  const onListKey = (e) => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); setHighlight((h) => Math.min(options.length - 1, h + 1)) }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setHighlight((h) => Math.max(0, h - 1)) }
-    else if (e.key === 'Enter' && highlight >= 0) { e.preventDefault(); choose(options[highlight].value) }
-    else if (e.key === 'Tab') { setOpen(false) }
   }
 
   return (
@@ -66,18 +94,20 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-activedescendant={open && highlight >= 0 ? optId(highlight) : undefined}
         disabled={disabled}
-        onClick={() => { setOpen((o) => !o); setHighlight(Math.max(0, options.findIndex((o) => o.value === value))) }}
+        onClick={() => { const next = !open; setOpen(next); setHighlight(next ? currentIndex : -1) }}
         onKeyDown={onButtonKey}
       >
         <span className="select-value">{current ? current.label : '—'}</span>
         <ChevronDown size={14} className={`select-chevron ${open ? 'open' : ''}`} aria-hidden="true" />
       </button>
       {open && (
-        <ul className="select-list" role="listbox" aria-label={ariaLabel} ref={listRef} onKeyDown={onListKey} tabIndex={-1}>
+        <ul className="select-list" role="listbox" aria-label={ariaLabel} ref={listRef}>
           {options.map((o, i) => (
             <li
               key={o.value}
+              id={optId(i)}
               role="option"
               aria-selected={o.value === value}
               className={`select-option ${o.value === value ? 'selected' : ''} ${i === highlight ? 'highlight' : ''}`}
@@ -85,6 +115,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
               onClick={() => choose(o.value)}
             >
               <span className="select-option-label">{o.label}</span>
+              {o.hint && <span className="select-option-hint">{o.hint}</span>}
               {o.value === value && <Check size={13} className="select-check" aria-hidden="true" />}
             </li>
           ))}

@@ -34,7 +34,12 @@ export async function initApi() {
       }
     }
   } else {
-    const res = await fetch(`${API_URL}/dev/token`)
+    let res
+    try {
+      res = await fetch(`${API_URL}/dev/token`)
+    } catch {
+      throw new ApiError(0, 'Cannot reach the local indexer at ' + API_URL + '. Start it with SIGHTLINE_DEV=1 (see README), then retry.')
+    }
     if (!res.ok) {
       throw new ApiError(res.status, 'Backend not reachable in dev mode. Start it with SIGHTLINE_DEV=1 (see README).')
     }
@@ -42,13 +47,17 @@ export async function initApi() {
   }
 }
 
-// Fetch with the bearer token. In dev mode the sidecar rotates its token on
-// every launch, so a 401 means the page outlived a backend restart: refresh
-// the token once from /dev/token and retry. Inside Tauri the token is owned by
-// the shell, so there is nothing to refresh there.
-async function refreshDevToken() {
-  if (isTauri()) return false
+// Fetch with the bearer token. The sidecar rotates its token on every launch,
+// so a 401 means the page outlived a backend restart: refresh the token once
+// (from /dev/token in dev, from the shell's backend_token command in Tauri)
+// and retry the request.
+async function refreshToken() {
   try {
+    if (isTauri()) {
+      const { invoke } = await import('@tauri-apps/api/core')
+      token = await invoke('backend_token')
+      return true
+    }
     const res = await fetch(`${API_URL}/dev/token`)
     if (!res.ok) return false
     token = (await res.json()).token
@@ -59,18 +68,19 @@ async function refreshDevToken() {
 }
 
 async function authedFetch(url, { method = 'GET', body, rawBody, signal } = {}) {
-  const payload = rawBody !== undefined ? rawBody : (body ? JSON.stringify(body) : undefined)
+  // rawBody may be a factory so a 401 retry can rebuild a consumed body
   const make = () => fetch(url, {
     method,
     headers: {
       Authorization: `Bearer ${token}`,
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
-    body: payload,
+    body: rawBody !== undefined ? (typeof rawBody === 'function' ? rawBody() : rawBody)
+      : (body ? JSON.stringify(body) : undefined),
     signal,
   })
   let res = await make()
-  if (res.status === 401 && (await refreshDevToken())) res = await make()
+  if (res.status === 401 && (await refreshToken())) res = await make()
   return res
 }
 
@@ -102,11 +112,13 @@ export const search = (query, { topK = 100, useHybrid = true, folderPaths = null
 export const searchSimilar = (imagePath, { topK = 100, folderPaths = null, signal } = {}) =>
   api('/api/search-similar', { method: 'POST', body: { image_path: imagePath, top_k: topK, folder_paths: folderPaths }, signal })
 export const searchImageFile = (file, { topK = 100, signal } = {}) => {
-  const fd = new FormData()
-  fd.append('file', file)
   const url = new URL(`${API_URL}/api/search-image`)
   url.searchParams.set('top_k', topK)
-  return authedFetch(url, { method: 'POST', signal, rawBody: fd }).then(async (res) => {
+  return authedFetch(url, {
+    method: 'POST',
+    signal,
+    rawBody: () => { const fd = new FormData(); fd.append('file', file); return fd },
+  }).then(async (res) => {
     if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).detail || res.statusText)
     return res.json()
   })
@@ -151,8 +163,9 @@ export const compactIndex = () => api('/api/compact', { method: 'POST' })
 // keyed by endpoint|path so a thumbnail and the full image never collide;
 // re-inserted on every hit so eviction is LRU, not FIFO (a visible thumbnail
 // must never be the one evicted)
-const blobCache = new Map() // key -> object URL
+const blobCache = new Map() // key -> { url, at }
 const BLOB_CACHE_MAX = 600
+const BLOB_EVICT_AFTER_MS = 30_000
 
 // cap concurrent media fetches: a 300-result grid mounting at once must not
 // fire 300 blob requests simultaneously
@@ -177,8 +190,9 @@ async function blobUrl(path, endpoint, signal) {
   if (blobCache.has(key)) {
     const hit = blobCache.get(key)
     blobCache.delete(key)
+    hit.at = Date.now()
     blobCache.set(key, hit)
-    return hit
+    return hit.url
   }
   await acquire()
   try {
@@ -188,11 +202,18 @@ async function blobUrl(path, endpoint, signal) {
     if (!res.ok) throw new ApiError(res.status, 'Media not found')
     const blob = await res.blob()
     const objUrl = URL.createObjectURL(blob)
-    blobCache.set(key, objUrl)
+    blobCache.set(key, { url: objUrl, at: Date.now() })
     if (blobCache.size > BLOB_CACHE_MAX) {
-      const oldest = blobCache.keys().next().value
-      URL.revokeObjectURL(blobCache.get(oldest))
-      blobCache.delete(oldest)
+      // evict the least-recently-used entry that has been idle long enough to
+      // not be feeding a still-loading <img>
+      const now = Date.now()
+      for (const [k, v] of blobCache) {
+        if (now - v.at > BLOB_EVICT_AFTER_MS) {
+          URL.revokeObjectURL(v.url)
+          blobCache.delete(k)
+          break
+        }
+      }
     }
     return objUrl
   } finally {
@@ -204,11 +225,18 @@ export const thumbUrl = (path, signal) => blobUrl(path, '/api/thumb', signal)
 export const imageUrl = (path, signal) => blobUrl(path, '/image', signal)
 
 // Rendered PDF pages (cached server-side); keyed separately from thumbs.
+// Bounded LRU so a long session reading many PDFs doesn't grow without limit.
 const renderCache = new Map()
+const RENDER_CACHE_MAX = 100
 
 export const renderUrl = (path, page = 1, width = 1400, signal) => {
   const key = `${path}|${page}|${width}`
-  if (renderCache.has(key)) return Promise.resolve(renderCache.get(key))
+  if (renderCache.has(key)) {
+    const hit = renderCache.get(key)
+    renderCache.delete(key)
+    renderCache.set(key, hit)
+    return Promise.resolve(hit)
+  }
   const url = new URL(`${API_URL}/api/render`)
   url.searchParams.set('path', path)
   url.searchParams.set('page', page)
@@ -218,6 +246,11 @@ export const renderUrl = (path, page = 1, width = 1400, signal) => {
       if (!res.ok) throw new ApiError(res.status, 'Could not render page')
       const objUrl = URL.createObjectURL(await res.blob())
       renderCache.set(key, objUrl)
+      if (renderCache.size > RENDER_CACHE_MAX) {
+        const oldest = renderCache.keys().next().value
+        URL.revokeObjectURL(renderCache.get(oldest))
+        renderCache.delete(oldest)
+      }
       return objUrl
     })
 }

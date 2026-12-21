@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Search, ImagePlus } from 'lucide-react'
+import { Search, ImagePlus, Loader2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import Sidebar from './components/Sidebar'
 import SearchBar from './components/SearchBar'
@@ -13,7 +13,7 @@ import Locations from './components/Locations'
 import DocumentView from './components/DocumentView'
 import SearchFilters from './components/SearchFilters'
 import Settings from './components/Settings'
-import { OnboardingEmpty, OnboardingFlow, NoResults, SearchIdle, BackendDown, ErrorBanner, EmptyState } from './components/States'
+import { OnboardingEmpty, OnboardingFlow, NoResults, NoSimilarResults, SearchIdle, BackendDown, ErrorBanner, EmptyState } from './components/States'
 import * as api from './api'
 import { getThemePref, setThemePref, resolveTheme } from './theme'
 
@@ -22,17 +22,23 @@ const DEFAULT_FILTERS = { month: '', kind: '', sort: 'relevance', min: 0 }
 
 function parseHash() {
   const h = window.location.hash.replace(/^#\/?/, '')
-  const [v, qs] = h.split('?')
-  const p = new URLSearchParams(qs || '')
+  // split on the FIRST '?' only: a query can legitimately contain more
+  const qi = h.indexOf('?')
+  const v = qi === -1 ? h : h.slice(0, qi)
+  const p = new URLSearchParams(qi === -1 ? '' : h.slice(qi + 1))
+  const sort = p.get('sort')
+  const kind = p.get('kind')
+  const month = p.get('month')
   return {
     view: VIEWS.includes(v) ? v : 'search',
     q: p.get('q') || '',
     folder: p.get('folder') || '',
     filters: {
-      month: p.get('month') || '',
-      kind: p.get('kind') || '',
-      sort: p.get('sort') || 'relevance',
-      min: (() => { const m = Number(p.get('min')); return Number.isFinite(m) && m > 0 ? m : 0 })(),
+      // whitelist values coming from a (possibly hand-edited) URL
+      month: month && /^\d{4}-\d{2}$/.test(month) ? month : '',
+      kind: kind === 'image' || kind === 'doc' ? kind : '',
+      sort: sort === 'date' || sort === 'relevance' ? sort : 'relevance',
+      min: (() => { const m = Number(p.get('min')); return Number.isFinite(m) && m > 0 ? Math.min(m, 100) : 0 })(),
     },
   }
 }
@@ -111,6 +117,9 @@ export default function App() {
   const lastCountRef = useRef(-1)
   const queryRef = useRef('')
   const readyRef = useRef(false)
+  const fatalRef = useRef(false)
+  const rawResultsRef = useRef(null) // unfiltered results, for client-side filters
+  const lastVisualRef = useRef(null) // last by-image search, for error retry
   const runSearchRef = useRef(null)
   const settingsRef = useRef(null)
   const filtersRef = useRef(filters)
@@ -130,6 +139,7 @@ export default function App() {
   }, [])
 
   useEffect(() => { readyRef.current = ready }, [ready])
+  useEffect(() => { fatalRef.current = Boolean(fatal) }, [fatal])
 
   // hash routing; the search query lives in the hash so searches are
   // shareable and back/forward steps through them
@@ -139,17 +149,22 @@ export default function App() {
       setView(v)
       setActiveFolder(folder)
       setFilters(f)
-      if (run && v === 'search' && q && q !== queryRef.current && readyRef.current) {
+      if (v === 'search' && !q && queryRef.current) {
+        // back/forward landed on a query-less search URL: drop the stale results
+        queryRef.current = ''
+        abortRef.current?.abort()
+        setSearch({ query: '', results: null, loading: false, error: null })
+      } else if (run && v === 'search' && q && q !== queryRef.current && readyRef.current) {
         runSearchRef.current?.(q, { folder, filters: f })
       }
     }
     const onHash = () => applyHash(true)
     window.addEventListener('hashchange', onHash)
-    // initial deep link, once the API token is available
+    // initial deep link, once the API token is available (or connect failed)
     const iv = setInterval(() => {
-      if (readyRef.current) {
+      if (readyRef.current || fatalRef.current) {
         clearInterval(iv)
-        applyHash(true)
+        if (readyRef.current) applyHash(true)
       }
     }, 500)
     return () => { window.removeEventListener('hashchange', onHash); clearInterval(iv) }
@@ -250,6 +265,7 @@ export default function App() {
     abortRef.current?.abort()
     const ac = new AbortController()
     abortRef.current = ac
+    rawResultsRef.current = null
     const prevQuery = queryRef.current
     queryRef.current = query
     const hybrid = opts.hybrid ?? useHybrid
@@ -271,6 +287,7 @@ export default function App() {
         folderPaths: folder ? [folder] : null,
         signal: ac.signal,
       })
+      rawResultsRef.current = results
       results = applyFilters(results, f)
       setSearch({ query, results, loading: false, error: null })
       setLiveMsg(`${results.length} result${results.length === 1 ? '' : 's'} for \u201C${query}\u201D`)
@@ -280,9 +297,23 @@ export default function App() {
     }
   }, [useHybrid])
 
-  // re-run the current search when filters or the folder scope change
+  // Re-run the current search when server-side filters change (month, kind,
+  // folder scope). Min score and sort order are applied client-side to the
+  // raw results, so dragging the slider doesn't re-hit the backend per tick.
+  const prevFiltersRef = useRef(filters)
+  const prevFolderRef = useRef(activeFolder)
   useEffect(() => {
-    if (ready && view === 'search' && queryRef.current) runSearchRef.current?.(queryRef.current)
+    const prev = prevFiltersRef.current
+    const serverSideChanged =
+      prev.month !== filters.month || prev.kind !== filters.kind || prevFolderRef.current !== activeFolder
+    prevFiltersRef.current = filters
+    prevFolderRef.current = activeFolder
+    if (!ready || view !== 'search' || !queryRef.current) return
+    if (!serverSideChanged && rawResultsRef.current) {
+      setSearch((s) => ({ ...s, results: applyFilters(rawResultsRef.current, filters) }))
+    } else {
+      runSearchRef.current?.(queryRef.current)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, activeFolder, ready])
 
@@ -294,13 +325,15 @@ export default function App() {
     const ac = new AbortController()
     visualAbortRef.current = ac
     queryRef.current = ''
+    rawResultsRef.current = null
+    lastVisualRef.current = { kind: 'file', file }
     navigate('search')
     setSearch({ query: '', results: null, loading: true, error: null })
     try {
       const results = await api.searchImageFile(file, { topK: 100, signal: ac.signal })
+      rawResultsRef.current = results
       setSearch({ query: '', results, loading: false, error: null })
       setLiveMsg(`${results.length} visually similar images`)
-      toast.success(`Found ${results.length} visually similar image${results.length === 1 ? '' : 's'}`)
     } catch (e) {
       if (e.name === 'AbortError') return
       setSearch({ query: '', results: null, loading: false, error: e })
@@ -310,10 +343,13 @@ export default function App() {
 
   const handleSimilar = useCallback(async (item) => {
     queryRef.current = ''
+    rawResultsRef.current = null
+    lastVisualRef.current = { kind: 'similar', path: item.image_path }
     navigate('search')
     setSearch((s) => ({ ...s, query: '', loading: true, error: null }))
     try {
       const results = await api.searchSimilar(item.image_path, { topK: 100 })
+      rawResultsRef.current = results
       setSearch({ query: '', results, loading: false, error: null })
       setLiveMsg(`Found ${results.length} similar images`)
     } catch (e) {
@@ -393,6 +429,8 @@ export default function App() {
   const clearSearch = useCallback(() => {
     abortRef.current?.abort()
     queryRef.current = ''
+    rawResultsRef.current = null
+    lastVisualRef.current = null
     window.history.pushState(null, '', '#/search')
     setSearch({ query: '', results: null, loading: false, error: null })
   }, [])
@@ -513,7 +551,8 @@ export default function App() {
       const next = { ...f, ...patch }
       // keep active filters in the URL for the current view (shareable/reload-safe)
       const params = filtersToParams(viewRef.current === 'search' ? queryRef.current : '', folderRef.current, next)
-      window.history.pushState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
+      // replaceState: filter tweaks are ephemeral UI state, not history entries
+      window.history.replaceState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
       return next
     })
   }, [])
@@ -526,13 +565,14 @@ export default function App() {
     } catch { /* keep the stale stats; the row stays usable */ }
   }, [])
 
-  const handleSaveSettings = useCallback(async (patch) => {
+  const handleSaveSettings = useCallback(async (patch, opts = {}) => {
     try {
       const merged = await api.updateSettings(patch)
       setSettings(merged)
       if ('ocr_default' in patch) setOcrOnIndex(merged.ocr_default)
       if ('search_hybrid_default' in patch) setUseHybrid(merged.search_hybrid_default)
-      toast.success('Settings saved')
+      // debounced slider saves stay silent so dragging doesn't stack toasts
+      if (!opts.silent) toast.success('Settings saved')
     } catch (e) {
       toast.error(`Could not save settings: ${e.message}`)
     }
@@ -600,6 +640,10 @@ export default function App() {
     dragDepthRef.current = 0
     setIsDragging(false)
     if (internalDragRef.current) return
+    if (!indexed) {
+      toast.info('Index a folder first, then drop an image to find similar ones')
+      return
+    }
     const files = Array.from(e.dataTransfer.files || [])
     const file = files.find((f) => f.type.startsWith('image/'))
     if (!file) {
@@ -611,6 +655,19 @@ export default function App() {
   }
 
   // ------------------------------------------------------------------ render
+
+  if (!ready && !fatal) {
+    return (
+      <main className="main" style={{ display: 'grid', placeItems: 'center' }}>
+        <div className="empty-state">
+          <div className="empty-icon"><Loader2 size={26} className="spin" aria-hidden="true" /></div>
+          <h2>Starting the local indexer</h2>
+          <p>Loading the model on this machine. The first launch can take a minute.</p>
+        </div>
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+      </main>
+    )
+  }
 
   if (fatal && !status) {
     return (
@@ -649,6 +706,14 @@ export default function App() {
   const folderName = (f) => f.split(/[\\/]/).filter(Boolean).pop() || f
 
   const searchBody = () => {
+    if (!status) {
+      return (
+        <div>
+          <div className="gallery-head"><h1 className="gallery-title">Search</h1></div>
+          <Gallery items={[]} loading skeletonCount={24} />
+        </div>
+      )
+    }
     if (!indexed) {
       return settings && !settings.onboarded ? (
         <OnboardingFlow
@@ -661,10 +726,20 @@ export default function App() {
     }
     return (
       <>
-        <ErrorBanner error={search.error} onRetry={() => search.query && runSearch(search.query)} onDismiss={() => setSearch((s) => ({ ...s, error: null }))} />
+        <ErrorBanner
+          error={search.error}
+          onRetry={() => {
+            if (search.query) runSearch(search.query)
+            else if (lastVisualRef.current?.kind === 'file') handleVisualSearch(lastVisualRef.current.file)
+            else if (lastVisualRef.current?.kind === 'similar') handleSimilar({ image_path: lastVisualRef.current.path })
+          }}
+          onDismiss={() => setSearch((s) => ({ ...s, error: null }))}
+        />
         {search.loading && !search.results && <Gallery items={[]} loading skeletonCount={24} />}
         {!search.loading && search.results && search.results.length === 0 && (
-          <NoResults query={search.query} onClear={clearSearch} />
+          search.query
+            ? <NoResults query={search.query} onClear={clearSearch} />
+            : <NoSimilarResults onPickImage={() => fileInputRef.current?.click()} />
         )}
         {search.results && search.results.length > 0 && (
           <Gallery
@@ -683,7 +758,19 @@ export default function App() {
     )
   }
 
-  const libraryBody = () => (
+  const libraryBody = () => {
+    if (!status) {
+      return (
+        <>
+          <div className="gallery-head">
+            <h1 className="gallery-title">Library</h1>
+            <span className="gallery-sub">loading\u2026</span>
+          </div>
+          <Gallery items={[]} loading skeletonCount={24} />
+        </>
+      )
+    }
+    return (
     <>
       <div className="gallery-head">
         <h1 className="gallery-title">Library</h1>
@@ -733,7 +820,8 @@ export default function App() {
         </div>
       )}
     </>
-  )
+    )
+  }
 
   return (
     <div className="app" onDragStart={onDragStart} onDragEnd={onDragEnd} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
@@ -814,7 +902,7 @@ export default function App() {
               <span className="switch-track" aria-hidden="true" />
               Text match
             </label>
-            <div role="status" aria-live="off">
+            <div>
               <button
                 type="button"
                 className={`index-status ${runningJob ? 'active' : ''}`}

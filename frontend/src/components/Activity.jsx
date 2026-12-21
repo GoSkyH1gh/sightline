@@ -81,14 +81,14 @@ function JobRow({ job, onPause, onResume, onCancel, busy }) {
       {running && (
         <div className="progress-meta">
           <span>{pct != null ? `${phaseLabel}: ${processed.toLocaleString()} of ${total.toLocaleString()}` : phaseLabel}</span>
-          <span>job #{job.id}</span>
+          <span>Job {job.id}</span>
         </div>
       )}
 
       {job.status === 'pending' && (
         <div className="progress-meta">
           <span>Waiting for the current job to finish</span>
-          <span>job #{job.id}</span>
+          <span>Job {job.id}</span>
         </div>
       )}
 
@@ -107,7 +107,7 @@ function JobRow({ job, onPause, onResume, onCancel, busy }) {
             </button>
           )}
           <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => onCancel(job.id)}>
-            <Square size={12} /> Stop indexing
+            <Square size={12} /> {job.type === 'index_folder' ? 'Stop indexing' : 'Cancel job'}
           </button>
         </div>
       )}
@@ -149,7 +149,7 @@ export default function Activity({ jobs, onPause, onResume, onCancel, onStopAll 
         </span>
         {active.length > 0 && (
           <button type="button" className="btn btn-danger btn-sm" onClick={stopAll} disabled={stoppingAll} style={{ marginLeft: 'auto' }}>
-            Stop all indexing
+            {active.every((j) => j.type === 'index_folder') ? 'Stop all indexing' : 'Stop all jobs'}
           </button>
         )}
       </div>

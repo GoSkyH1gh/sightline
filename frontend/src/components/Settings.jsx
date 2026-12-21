@@ -32,12 +32,14 @@ function Row({ label, hint, children, danger }) {
 
 function SectionCard({ icon, title, description, children }) {
   const Icon = icon
+  // aria-labelledby tokenizes on whitespace, so the id must be a slug
+  const id = `settings-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
   return (
-    <section className="settings-section" aria-labelledby={`settings-${title}`}>
+    <section className="settings-section" aria-labelledby={id}>
       <header className="settings-section-head">
         <Icon size={15} className="settings-section-icon" aria-hidden="true" />
         <div>
-          <h2 id={`settings-${title}`}>{title}</h2>
+          <h2 id={id}>{title}</h2>
           {description && <p>{description}</p>}
         </div>
       </header>
@@ -111,7 +113,7 @@ export default function Settings({
     )
   }
 
-  const save = (patch) => onSave(patch)
+  const save = (patch, opts) => onSave(patch, opts)
 
   const saveBatch = () => {
     const n = Number(batchInput)
@@ -122,7 +124,7 @@ export default function Settings({
   const saveThresholdSoon = (v) => {
     setThreshold(v)
     clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => save({ near_dup_threshold: Number(v.toFixed(3)) }), 600)
+    saveTimer.current = setTimeout(() => save({ near_dup_threshold: Number(v.toFixed(3)) }, { silent: true }), 600)
   }
 
   const doReset = async () => {
@@ -173,7 +175,7 @@ export default function Settings({
     <div className="settings-view">
       <div className="gallery-head">
         <h1 className="gallery-title">Settings</h1>
-        <span className="gallery-sub">everything is stored locally on this device</span>
+        <span className="gallery-sub">Everything is stored locally on this device</span>
       </div>
 
       <div className="settings-layout">
@@ -273,7 +275,7 @@ export default function Settings({
               </Row>
               <Row
                 label="Files per batch"
-                hint="Smaller batches use less memory and save progress more often; larger batches are faster."
+                hint="Smaller batches use less memory and save progress more often; larger batches are faster (16 to 1000)."
               >
                 <input
                   type="number"
@@ -425,7 +427,7 @@ export default function Settings({
                   <span className="setting-stat mono">{status?.model_name ?? '…'}</span>
                 </Row>
                 <Row label="Backend" hint="Runs locally on this machine only.">
-                  <span className="setting-stat mono">v{pkg.version}, Python</span>
+                  <span className="setting-stat mono">Python {status?.python_version ?? '\u2026'}</span>
                 </Row>
               </SectionCard>
 

@@ -43,7 +43,14 @@ export default function Timeline({ onOpen, onSimilar, onReveal }) {
     return () => { cancelled = true; ac.abort() }
   }, [reload])
 
-  if (error) return <ErrorBanner error={error} onRetry={() => { setError(null); setLoading(true); setBuckets(null); setPreviews({}); setReload((x) => x + 1) }} />
+  if (error) {
+    return (
+      <div>
+        <div className="gallery-head"><h1 className="gallery-title">Timeline</h1></div>
+        <ErrorBanner error={error} onRetry={() => { setError(null); setLoading(true); setBuckets(null); setPreviews({}); setReload((x) => x + 1) }} />
+      </div>
+    )
+  }
 
   if (loading || !buckets) {
     return (
@@ -66,13 +73,13 @@ export default function Timeline({ onOpen, onSimilar, onReveal }) {
     <div>
       <div className="gallery-head">
         <h1 className="gallery-title">Timeline</h1>
-        <span className="gallery-sub">{buckets.reduce((a, b) => a + b.c, 0).toLocaleString()} photos</span>
+        <span className="gallery-sub">{buckets.reduce((a, b) => a + b.c, 0).toLocaleString()} files</span>
       </div>
       {buckets.map((b) => (
         <section className="timeline-group" key={b.ym} aria-label={monthLabel(b.ym)}>
           <div className="timeline-head">
             <h3>{monthLabel(b.ym)}</h3>
-            <span className="count">{b.c.toLocaleString()} {b.c === 1 ? 'photo' : 'photos'}</span>
+            <span className="count">{b.c.toLocaleString()} {b.c === 1 ? 'file' : 'files'}</span>
           </div>
           <Gallery
             items={previews[b.ym] || []}

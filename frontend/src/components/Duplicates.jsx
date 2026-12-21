@@ -53,7 +53,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
       if (res.failed.length > 0) {
         // partial failure: still reload so the trashed files disappear, and
         // surface what could not be moved
-        setError(new Error(`Moved ${res.trashed.length}, but could not trash ${res.failed.length} file(s)`))
+        setError(new Error(`Moved ${res.trashed.length}, but could not trash ${res.failed.length} ${res.failed.length === 1 ? 'file' : 'files'}`))
       } else {
         onTrashDone?.(res.trashed.length)
       }
@@ -67,6 +67,8 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
   }
 
   const groups = data ? [...data.exact, ...data.near] : []
+  // stable key from the group itself (hash or first member), not its position
+  const gkey = (g, gi) => `${g.kind}-${g.hash || g.files[0]?.id || gi}`
 
   return (
     <div>
@@ -80,7 +82,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
       {loading && !data && <div className="loading-inline"><div className="spinner" /> Comparing images\u2026</div>}
       {!loading && data && groups.length === 0 && <NoDuplicates />}
       {groups.map((g, gi) => (
-        <section className="dup-group" key={`${g.kind}-${gi}`} aria-label={`${g.kind} duplicate group of ${g.count}`}>
+        <section className="dup-group" key={`${gkey(g, gi)}`} aria-label={`${g.kind} duplicate group of ${g.count}`}>
           <div className="dup-head">
             <span className={`dup-kind ${g.kind}`}>{g.kind}</span>
             <span className="dup-count">{g.count} files</span>
@@ -88,14 +90,14 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
               type="button"
               className="btn btn-danger btn-sm"
               disabled={busy}
-              aria-label={armed === `${g.kind}-${gi}` ? 'Confirm: trash all but the first file' : `Trash all but the first of ${g.count} files`}
-              onClick={() => askOrTrash(g, `${g.kind}-${gi}`)}
+              aria-label={armed === `${gkey(g, gi)}` ? 'Confirm: trash all but the first file' : `Trash all but the first of ${g.count} files`}
+              onClick={() => askOrTrash(g, `${gkey(g, gi)}`)}
             >
-              <Trash2 size={13} /> {armed === `${g.kind}-${gi}` ? 'Click again to confirm' : 'Trash all but first'}
+              <Trash2 size={13} /> {armed === `${gkey(g, gi)}` ? 'Click again to confirm' : 'Trash all but first'}
             </button>
           </div>
           <div className="dup-thumbs">
-            {g.files.slice(0, expanded.has(`${g.kind}-${gi}`) ? undefined : GROUP_CAP).map((f, fi) => (
+            {g.files.slice(0, expanded.has(`${gkey(g, gi)}`) ? undefined : GROUP_CAP).map((f, fi) => (
               <Thumb
                 key={f.id ?? f.path}
                 item={{ id: f.id, image_path: f.path }}
@@ -109,16 +111,16 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
             <button
               type="button"
               className="btn btn-sm dup-expand"
-              aria-expanded={expanded.has(`${g.kind}-${gi}`)}
+              aria-expanded={expanded.has(`${gkey(g, gi)}`)}
               onClick={() => setExpanded((s) => {
                 const n = new Set(s)
-                const k = `${g.kind}-${gi}`
+                const k = `${gkey(g, gi)}`
                 if (n.has(k)) n.delete(k); else n.add(k)
                 return n
               })}
             >
-              <ChevronDown size={13} className={expanded.has(`${g.kind}-${gi}`) ? 'rot' : ''} />
-              {expanded.has(`${g.kind}-${gi}`) ? 'Show less' : `Show all ${g.count.toLocaleString()} files`}
+              <ChevronDown size={13} className={expanded.has(`${gkey(g, gi)}`) ? 'rot' : ''} />
+              {expanded.has(`${gkey(g, gi)}`) ? 'Show less' : `Show all ${g.count.toLocaleString()} files`}
             </button>
           )}
         </section>

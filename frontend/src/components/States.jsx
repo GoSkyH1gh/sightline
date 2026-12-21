@@ -2,6 +2,8 @@ import { useState } from 'react'
 
 import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus } from 'lucide-react'
 
+import Select from './Select'
+
 /** Centered empty state: icon + heading + explanation + primary action. */
 export function EmptyState({ icon, title, children, action }) {
   return (
@@ -97,17 +99,18 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
         {recommended?.reason && (
           <p className="onboard-reason"><Cpu size={13} aria-hidden="true" /> {recommended.reason}</p>
         )}
+        {!hardware && (
+          <p className="onboard-reason">Couldn't read this machine's hardware details right now; the default model will be used. You can change it in Settings later.</p>
+        )}
 
         <div className="onboard-device">
-          <label htmlFor="onboard-device">Run on</label>
-          <select
-            id="onboard-device"
-            className="setting-select"
+          <span className="onboard-device-label">Run on</span>
+          <Select
+            ariaLabel="Run on"
             value={device}
-            onChange={(e) => setDevice(e.target.value)}
-          >
-            {Object.entries(DEVICE_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
+            onChange={setDevice}
+            options={Object.entries(DEVICE_LABELS).map(([v, l]) => ({ value: v, label: l }))}
+          />
         </div>
 
         <div className="onboard-actions">
@@ -140,6 +143,22 @@ export function NoResults({ query, onClear }) {
       }
     >
       Try fewer or different words, or turn off text matching to search by meaning only.
+    </EmptyState>
+  )
+}
+
+export function NoSimilarResults({ onPickImage }) {
+  return (
+    <EmptyState
+      icon={<SearchX size={26} />}
+      title="No visually similar images"
+      action={onPickImage && (
+        <button type="button" className="btn" onClick={onPickImage}>
+          <ImagePlus size={15} /> Search by image
+        </button>
+      )}
+    >
+      Try a different image, or a clearer photo of the subject.
     </EmptyState>
   )
 }

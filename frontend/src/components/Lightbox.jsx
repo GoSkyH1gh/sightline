@@ -19,13 +19,13 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   const triggerRef = useRef(null)
   useEffect(() => {
     triggerRef.current = document.activeElement
+    closeRef.current?.focus()
     return () => {
       if (triggerRef.current && document.contains(triggerRef.current)) triggerRef.current.focus()
     }
   }, [])
 
   useEffect(() => {
-    closeRef.current?.focus()
     if (!item || loadedFor === item.image_path) return
     let cancelled = false
     imageUrl(item.image_path)

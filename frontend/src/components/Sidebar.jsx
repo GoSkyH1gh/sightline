@@ -33,7 +33,7 @@ export default function Sidebar({
         </span>
       </div>
 
-      <div className="nav" role="navigation" aria-label="Views">
+      <div className="nav" aria-label="Views">
         {NAV.map((entry) => {
           const Icon = entry.icon
           return (
@@ -93,7 +93,7 @@ export default function Sidebar({
                 type="button"
                 className="folder-btn"
                 onClick={() => onFolderClick(f)}
-                title={`${f} — click to browse only this folder`}
+                title={`${f} (click to browse only this folder)`}
                 aria-pressed={activeFolder === f}
               >
                 <Folder size={14} className="nav-icon" />

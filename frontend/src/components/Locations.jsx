@@ -80,7 +80,12 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
   }
 
   if (error && !clusters) {
-    return <ErrorBanner error={error} onRetry={() => { setError(null); setClusters(null); setReload((x) => x + 1) }} />
+    return (
+      <div>
+        <div className="gallery-head"><h1 className="gallery-title">Locations</h1></div>
+        <ErrorBanner error={error} onRetry={() => { setError(null); setClusters(null); setReload((x) => x + 1) }} />
+      </div>
+    )
   }
 
   if (!clusters) {
@@ -113,8 +118,8 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
       </div>
 
       <div className="loc-layout">
-        <div className="loc-map" role="img" aria-label="Scatter map of photo locations">
-          <svg viewBox="0 0 600 380" preserveAspectRatio="xMidYMid meet">
+        <div className="loc-map">
+          <svg viewBox="0 0 600 380" preserveAspectRatio="xMidYMid meet" role="group" aria-label="Scatter map of photo locations">
             {clusters.map((c) => {
               const { x, y } = project(c.mean_lat, c.mean_lon)
               // cap the radius so one huge cluster doesn't swallow the map

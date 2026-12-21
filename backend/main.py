@@ -7,6 +7,7 @@ reach the index. In dev mode (SIGHTLINE_DEV=1) the token is also exposed at
 """
 
 import os
+import platform
 import secrets
 import sys
 from pathlib import Path
@@ -327,6 +328,7 @@ async def get_status():
         "ram_gb": hw.get("ram_gb"),
         "indexed_folders": indexer.indexed_folders if indexer else [],
         "dev_mode": DEV_MODE,
+        "python_version": platform.python_version(),
     }
 
 
