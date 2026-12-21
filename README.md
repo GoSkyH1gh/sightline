@@ -66,7 +66,7 @@ There is no sidecar process: the shell embeds CPython (PyO3) and runs the
 FastAPI app with uvicorn on a thread inside the app itself. On every launch it
 picks a free 127.0.0.1 port and a fresh bearer token (passed to the backend via
 env, handed to the frontend only once `/status` answers with the launch's boot
-id), and captures backend stdout/stderr into `sidecar.log` in the data dir plus
+id), and captures backend stdout/stderr into `backend.log` in the data dir plus
 an in-memory ring the error screen reads.
 
 ## Tests

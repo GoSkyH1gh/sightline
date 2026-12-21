@@ -3,7 +3,7 @@
 // the token comes from the Rust shell (invoke('backend_token')); in browser
 // dev mode it is fetched from /dev/token (only exposed when SIGHTLINE_DEV=1).
 
-// In dev this is the fixed local sidecar; inside Tauri the shell picks a
+// In dev this is the fixed local backend; inside Tauri the shell picks a
 // per-launch port and hands us the base URL via the backend_base_url command.
 let API_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000'
 
@@ -11,13 +11,26 @@ let token = null
 
 export const isTauri = () => Boolean(window.__TAURI_INTERNALS__)
 
-// Last lines of the sidecar log (Tauri shell only; in browser dev the backend
+// Last lines of the backend log (Tauri shell only; in browser dev the backend
 // writes to whatever file you started it with). Used by the backend-down screen.
-export async function sidecarLog(lines = 120) {
+export async function backendLog(lines = 120) {
   if (!isTauri()) return null
   try {
     const { invoke } = await import('@tauri-apps/api/core')
-    return await invoke('sidecar_log_tail', { lines })
+    return await invoke('backend_log_tail', { lines })
+  } catch {
+    return null
+  }
+}
+
+// Startup error of the in-process backend (Python traceback etc.), null while
+// it is still starting or once it is up. Lets the boot screen fail fast with
+// the real error instead of polling until a deadline.
+export async function backendError() {
+  if (!isTauri()) return null
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    return await invoke('backend_error')
   } catch {
     return null
   }
@@ -35,31 +48,38 @@ export class ApiError extends Error {
 export async function initApi() {
   if (isTauri()) {
     const { invoke } = await import('@tauri-apps/api/core')
-    // the shell starts the sidecar on a per-launch port; learn where it lives
+    // the shell starts the in-process backend on a per-launch port; learn it
     try {
       const base = await invoke('backend_base_url')
       if (base) API_URL = base
     } catch { /* keep the default; the token poll below reports the real error */ }
-    // The sidecar loads the CLIP model on boot, which can take a while on
+    // The backend loads the CLIP model on boot, which can take a while on
     // first run (the shell only releases the token once the backend actually
-    // answers); poll until then.
-    const deadline = Date.now() + 300_000
+    // answers); poll until then. If the backend crashed during startup, fail
+    // fast with its error instead of polling until the deadline.
+    const deadline = Date.now() + 600_000
     for (;;) {
       try {
         token = await invoke('backend_token')
         break
       } catch {
+        const berr = await backendError()
+        if (berr) {
+          const err = new ApiError(0, berr)
+          err.fatalBackend = true
+          throw err
+        }
         if (Date.now() > deadline) throw new ApiError(0, 'The indexer did not start in time. Restart the app to try again.')
         await new Promise((r) => setTimeout(r, 1000))
       }
     }
   } else {
-    // Dev sidecar: the port only answers once uvicorn finishes its startup
+    // Dev backend: the port only answers once uvicorn finishes its startup
     // event (which loads the model and can take minutes on first boot, when
     // the model file is still downloading), so poll instead of failing on
     // the first miss. Bail out early only if the port refuses connections
     // outright, which means no backend process was started at all.
-    const deadline = Date.now() + 240_000
+    const deadline = Date.now() + 600_000
     let refusedSince = null
     for (;;) {
       let res = null
@@ -95,20 +115,15 @@ export async function initApi() {
   }
 }
 
-// Fetch with the bearer token. The sidecar rotates its token on every launch,
-// so a 401 means the page outlived a backend restart: refresh the token once
-// (from /dev/token in dev, from the shell's backend_token command in Tauri)
-// and retry the request.
+// Fetch with the bearer token. The token rotates on every launch, so a 401
+// means the page outlived a backend restart: refresh the token once (from
+// /dev/token in dev, from the shell's backend_token command in Tauri) and
+// retry the request. The base URL never changes mid-session (the backend
+// runs in-process on one port per app launch), so only the token is refreshed.
 async function refreshToken() {
   try {
     if (isTauri()) {
       const { invoke } = await import('@tauri-apps/api/core')
-      // the shell may have respawned the sidecar on a new port; re-learn both
-      // the base URL and the token so one crash can't strand the page
-      try {
-        const base = await invoke('backend_base_url')
-        if (base) API_URL = base
-      } catch { /* keep the old base URL */ }
       token = await invoke('backend_token')
       return true
     }
@@ -122,9 +137,7 @@ async function refreshToken() {
 }
 
 async function authedFetch(path, { method = 'GET', body, rawBody, signal } = {}) {
-  // rawBody may be a factory so a 401 retry can rebuild a consumed body.
-  // The URL is built inside make() so a retry after refreshToken() picks up a
-  // respawned sidecar's new port.
+  // rawBody may be a factory so a 401 retry can rebuild a consumed body
   const make = () => fetch(`${API_URL}${path}`, {
     method,
     headers: {
@@ -139,8 +152,8 @@ async function authedFetch(path, { method = 'GET', body, rawBody, signal } = {})
   try {
     res = await make()
   } catch (e) {
-    // network error (sidecar mid-respawn): re-learn the endpoint once and retry
-    if (e.name !== 'AbortError' && isTauri() && (await refreshToken())) {
+    // transient network error: refresh the token once and retry
+    if (e.name !== 'AbortError' && (await refreshToken())) {
       try { res = await make() } catch (e2) { if (e2.name === 'AbortError') throw e2; throw e }
     } else {
       throw e

@@ -270,16 +270,18 @@ export function NoDuplicates() {
   )
 }
 
-export function BackendDown({ onRetry, log }) {
+export function BackendDown({ onRetry, log, message }) {
   const [copied, setCopied] = useState(false)
   return (
     <div className="error-state" role="alert">
       <div className="empty-icon"><AlertTriangle size={26} /></div>
       <h2>Sightline's local server isn't responding</h2>
       <p>
-        It runs on this machine and should start with the app. If it crashed during startup,
-        the log below shows why. Try again, or restart the app.
+        It runs inside the app on this machine, so restart Sightline to start it again
+        (in dev mode, start the backend with SIGHTLINE_DEV=1). If it failed during
+        startup, the details below show why.
       </p>
+      {message && <pre className="backend-error-detail">{message}</pre>}
       <RetryButton onRetry={onRetry} />
       {log && (
         <details className="backend-log">

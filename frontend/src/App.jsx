@@ -191,26 +191,27 @@ export default function App() {
     setFatal(null)
   }, [])
 
-  // when the backend is declared unreachable, pull the sidecar log tail so the
+  // when the backend is declared unreachable, pull the backend log tail so the
   // error screen can show the actual crash (Tauri only; dev returns null)
-  const [sidecarLogText, setSidecarLogText] = useState(null)
+  const [backendLogText, setBackendLogText] = useState(null)
   useEffect(() => {
     if (!fatal) return
     let cancelled = false
-    api.sidecarLog(120)
-      .then((t) => { if (!cancelled && t) setSidecarLogText(t) })
+    api.backendLog(120)
+      .then((t) => { if (!cancelled && t) setBackendLogText(t) })
       .catch(() => {})
     return () => { cancelled = true }
   }, [fatal])
 
-  // initial connect. The sidecar can take a long time on first boot (model
-  // download/load, respawn after a crash), so retry for a while before
-  // declaring the backend unreachable -- the boot screen is showing meanwhile.
-  // connectTick re-runs the whole window when the user hits "Try again".
+  // initial connect. The backend can take a long time on first boot (model
+  // download/load), so retry for a while before declaring it unreachable --
+  // the boot screen is showing meanwhile. A startup crash (fatalBackend)
+  // fails immediately with the backend's own error. connectTick re-runs the
+  // whole window when the user hits "Try again".
   const [connectTick, setConnectTick] = useState(0)
   useEffect(() => {
     let cancelled = false
-    const deadline = Date.now() + 240_000
+    const deadline = Date.now() + 620_000
     const attempt = async () => {
       for (;;) {
         try {
@@ -218,7 +219,7 @@ export default function App() {
           return
         } catch (e) {
           if (cancelled) return
-          if (Date.now() > deadline) { setFatal(e); return }
+          if (e.fatalBackend || Date.now() > deadline) { setFatal(e); return }
           await new Promise((r) => setTimeout(r, 2000))
         }
       }
@@ -235,7 +236,7 @@ export default function App() {
   const storageLoadedRef = useRef(false)
   useEffect(() => {
     // Wait until the backend has answered at least once: the token can exist
-    // while the sidecar is still loading the model, and firing settings or
+    // while the backend is still loading the model, and firing settings or
     // hardware requests at it then just burns the retries and lands on the
     // error screen while the boot screen should still be showing.
     if (!ready || !status) return
@@ -315,9 +316,9 @@ export default function App() {
       } catch (e) {
         if (cancelled) return
         failCountRef.current += 1
-        // while the sidecar is still starting (first launch loads the model),
-        // tolerate a generous window of failed polls before declaring the
-        // backend down -- time-based, since a slow model load is not a count
+        // while the backend is still starting (first launch loads the model),
+        // tolerate a generous window of failed polls before declaring it
+        // unreachable -- time-based, since a slow model load is not a count
         // of failures but of minutes
         if (!statusRef.current) {
           noStatusSinceRef.current = noStatusSinceRef.current ?? Date.now()
@@ -837,7 +838,8 @@ export default function App() {
       <>
         <BackendDown
           onRetry={() => { setFatal(null); setConnectTick((t) => t + 1) }}
-          log={sidecarLogText}
+          log={backendLogText}
+          message={fatal?.message}
         />
         <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
       </>
@@ -847,7 +849,7 @@ export default function App() {
   // Backend is up but settings haven't landed yet: keep the boot screen for a
   // beat so an already-onboarded user doesn't see the setup flow flash by.
   // The error variant only applies once the backend has actually answered
-  // (status != null); before that a failed settings load is just the sidecar
+  // (status != null); before that a failed settings load is just the backend
   // still starting, so keep showing the loading screen.
   if (!settingsLoaded && !(settingsError && status)) {
     return (
@@ -1110,7 +1112,7 @@ export default function App() {
       <main className="main" id="main" tabIndex={-1}>
         {backendDown && (
           <ErrorBanner
-            error={{ message: "The local server isn't responding right now. It may have stopped. Indexing and saving pause until it's back." }}
+            error={{ message: "The local server isn't responding right now. It runs inside this app, so restart Sightline to bring it back (in dev mode, restart the backend). Indexing and saving pause until then." }}
             onRetry={async () => {
               try {
                 const s = await api.getStatus()

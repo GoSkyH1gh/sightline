@@ -5,7 +5,9 @@
 //! The frontend learns the per-launch base URL + bearer token through the
 //! `backend_token` / `backend_base_url` commands; the token slot is only filled
 //! once the backend answers /status with this launch's boot id, so the UI
-//! stays on the boot screen while the model loads. Single instance + tray.
+//! stays on the boot screen while the model loads. `backend_error` surfaces a
+//! startup crash (with traceback, via `backend_log_tail`) instead of letting
+//! the boot screen spin until its deadline. Single instance + tray.
 
 mod embed;
 
@@ -23,13 +25,20 @@ struct AppState {
 
 #[tauri::command]
 fn backend_token(state: tauri::State<'_, AppState>) -> Result<String, String> {
-    state
-        .backend
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .token
-        .clone()
-        .ok_or_else(|| "backend not ready yet".to_string())
+    let st = state.backend.lock().unwrap_or_else(|e| e.into_inner());
+    match &st.token {
+        Some(t) => Ok(t.clone()),
+        // if the backend failed to start, say why instead of "not ready yet"
+        // so the boot screen can show the real error immediately
+        None => Err(st.error.clone().unwrap_or_else(|| "backend not ready yet".to_string())),
+    }
+}
+
+/// Startup error of the embedded backend (Python traceback etc.), if any.
+/// Null while the backend is still starting or once it is up.
+#[tauri::command]
+fn backend_error(state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
+    Ok(state.backend.lock().unwrap_or_else(|e| e.into_inner()).error.clone())
 }
 
 #[tauri::command]
@@ -45,7 +54,7 @@ fn backend_base_url(state: tauri::State<'_, AppState>) -> Result<String, String>
 /// Last `lines` lines of the backend log, so the in-app error screen can show
 /// the actual crash instead of a generic "not responding".
 #[tauri::command]
-fn sidecar_log_tail(state: tauri::State<'_, AppState>, lines: Option<usize>) -> Result<String, String> {
+fn backend_log_tail(state: tauri::State<'_, AppState>, lines: Option<usize>) -> Result<String, String> {
     let n = lines.unwrap_or(80).clamp(1, 400);
     let tail = state.logs.tail(n);
     if !tail.is_empty() {
@@ -53,7 +62,7 @@ fn sidecar_log_tail(state: tauri::State<'_, AppState>, lines: Option<usize>) -> 
     }
     // log capture may not have been installed (interpreter failed to init):
     // fall back to the log file on disk
-    let content = fs::read_to_string(state.data_dir.join("sidecar.log")).map_err(|e| e.to_string())?;
+    let content = fs::read_to_string(state.data_dir.join("backend.log")).map_err(|e| e.to_string())?;
     let mut tail: Vec<&str> = content.lines().rev().take(n).collect();
     tail.reverse();
     Ok(tail.join("\n"))
@@ -81,9 +90,13 @@ fn main() {
             // local (non-roaming) data dir: the index + thumbnails can be many GB
             let data_dir = app.path().app_local_data_dir()?.join("index_data");
             fs::create_dir_all(&data_dir)?;
+            // artifacts of the old sidecar design (pid file, its log) are dead
+            // weight now that the backend runs in-process; remove them once
+            let _ = fs::remove_file(data_dir.join(".sidecar.pid"));
+            let _ = fs::remove_file(data_dir.join("sidecar.log"));
             // backend output goes to a log file (kept across launches, capped at
             // 5 MB) and into the in-memory ring the error screen reads
-            let log_path = data_dir.join("sidecar.log");
+            let log_path = data_dir.join("backend.log");
             if fs::metadata(&log_path)
                 .map(|m| m.len() > 5 * 1024 * 1024)
                 .unwrap_or(false)
@@ -135,7 +148,7 @@ fn main() {
                 embed::stop(&st.backend);
             }
         })
-        .invoke_handler(tauri::generate_handler![backend_token, backend_base_url, sidecar_log_tail])
+        .invoke_handler(tauri::generate_handler![backend_token, backend_base_url, backend_error, backend_log_tail])
         .build(tauri::generate_context!())
         .expect("error while building Sightline");
 

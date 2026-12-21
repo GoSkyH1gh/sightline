@@ -12,7 +12,7 @@
 //! boot id) succeeds, so the UI still waits on the boot screen during model load.
 //!
 //! Python stdout/stderr are captured into a bounded ring buffer (shown by the
-//! in-app error screen via `sidecar_log_tail`) and teed to sidecar.log.
+//! in-app error screen via `backend_log_tail`) and teed to backend.log.
 
 use std::collections::VecDeque;
 use std::ffi::CString;
@@ -446,7 +446,7 @@ pub fn run_headless() -> i32 {
     let log_file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(data_dir.join("sidecar.log"))
+        .open(data_dir.join("backend.log"))
         .ok();
     let ring = Arc::new(LogRing::new(400, log_file));
     let state = match start(&data_dir, &paths, ring) {

@@ -2991,15 +2991,12 @@ version = "0.2.0"
 dependencies = [
  "pyo3",
  "rand",
- "serde",
- "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
- "tokio",
 ]
 
 [[package]]
