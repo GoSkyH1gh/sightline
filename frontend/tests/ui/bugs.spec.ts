@@ -45,9 +45,10 @@ test('duplicates: rows use the backend shape; a duplicate opens in the viewer an
   await expect(viewer).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(viewer).toHaveCount(0)
-  // trash the group (two clicks: arm + confirm)
+  // trash the group (arm, then a deliberate confirm click past the double-click threshold)
   const trash = dups.getByRole('button', { name: /trash all but the first/i }).first()
   await trash.click()
+  await page.waitForTimeout(500)
   await trash.click()
   await expect.poll(() => trashed.length).toBeGreaterThan(0)
   expect(trashed[0].every((p) => p.startsWith('/fixtures/')), `trash posts real paths, got ${JSON.stringify(trashed[0])}`).toBe(true)
@@ -277,4 +278,70 @@ test('folder filter chip truncates instead of overflowing at 640px', async ({ pa
   await expect(chip).toBeVisible()
   const box = await chip.evaluate((el) => el.getBoundingClientRect())
   expect(box.right, `chip right edge ${box.right} within window`).toBeLessThanOrEqual(640)
+})
+
+
+test('double-clicking "Reset everything" only arms the confirm, a later click fires once', async ({ page }) => {
+  let resets = 0
+  await installMock(page, { onboarded: true })
+  await page.route(`${API}/api/factory-reset`, async (route) => {
+    resets += 1
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', settings: {} }) })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Storage & privacy', exact: true }).click()
+  const btn = page.getByRole('button', { name: /Reset everything|Confirm: reset everything/i })
+  await btn.scrollIntoViewIfNeeded()
+  // two clicks ~150ms apart = one double-click gesture: arm only, no request
+  await btn.click()
+  await page.waitForTimeout(150)
+  await btn.click()
+  await page.waitForTimeout(500)
+  expect(resets, 'a double-click must not fire the factory reset').toBe(0)
+  await expect(page.getByRole('button', { name: 'Confirm: reset everything' })).toBeVisible()
+  // a deliberate later click confirms
+  await page.waitForTimeout(400)
+  await btn.click()
+  await page.waitForTimeout(500)
+  expect(resets).toBe(1)
+})
+
+test('double-clicking "Remove from index" in the context menu sends one remove request', async ({ page }) => {
+  let removes = 0
+  await installMock(page, { onboarded: true })
+  await page.route(`${API}/api/remove-file`, async (route) => {
+    removes += 1
+    await new Promise((r) => setTimeout(r, 400)) // keep the first request in flight
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) })
+  })
+  await page.goto('/')
+  const thumb = page.locator('.grid button.thumb').first()
+  await thumb.waitFor()
+  await thumb.click({ button: 'right' })
+  const rm = page.getByRole('menuitem', { name: 'Remove from index' })
+  await rm.click()
+  await page.keyboard.press('Escape') // close the menu so the second click reopens it
+  await thumb.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Remove from index' }).click()
+  await page.waitForTimeout(900)
+  expect(removes, `remove posted ${removes} times`).toBe(1)
+})
+
+test('double-clicking "Find similar" sends one similar-search request', async ({ page }) => {
+  let similars = 0
+  await installMock(page, { onboarded: true })
+  await page.route(`${API}/api/search-similar`, async (route) => {
+    similars += 1
+    await new Promise((r) => setTimeout(r, 400))
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) })
+  })
+  await page.goto('/')
+  await page.locator('.grid button.thumb').first().waitFor()
+  const similar = page.locator('button[aria-label="Find similar images"]').first()
+  await similar.click()
+  await page.waitForTimeout(150)
+  await similar.click()
+  await page.waitForTimeout(900)
+  expect(similars, `similar posted ${similars} times`).toBe(1)
 })

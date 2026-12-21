@@ -194,6 +194,11 @@ export default function App() {
   // every search lane (text / visual / similar) bumps this; only the newest
   // request may write results, so a slow older response can't overwrite newer ones
   const searchSeqRef = useRef(0)
+  const visualBusyRef = useRef(false) // one similar/visual search in flight at a time
+  const removedPathsRef = useRef(new Set<string>()) // remove-from-index: in-flight or already done
+  const settingsSeqRef = useRef(0) // only the newest settings PUT applies its response
+  const modelBusyRef = useRef(new Set<string>()) // model download/delete in flight per model
+  const tickInFlightRef = useRef(false) // never run two status polls at once
   const lastCountRef = useRef(-1)
   const lastTimelineRef = useRef(0)
   const queryRef = useRef('')
@@ -333,36 +338,42 @@ export default function App() {
     let timer: ReturnType<typeof setTimeout> | null = null
     const schedule = (ms: number) => { if (!cancelled) timer = setTimeout(tick, ms) }
     const tick = async () => {
-      if (document.hidden && statusRef.current) { schedule(30000); return }
+      if (tickInFlightRef.current) return
+      tickInFlightRef.current = true
       try {
-        const [s, j] = await Promise.all([api.getStatus(), api.getJobs()])
-        if (cancelled) return
-        failCountRef.current = 0
-        noStatusSinceRef.current = null
-        setBackendDown(false)
-        // skip no-change polls so a big mounted grid is not re-rendered every 2.5 s
-        setStatus((prev) => (JSON.stringify(prev) === JSON.stringify(s) ? prev : s))
-        setJobs((prev) => (JSON.stringify(prev) === JSON.stringify(j) ? prev : j))
-        setFatal(null)
-        if (s.num_images !== lastCountRef.current && Date.now() - lastTimelineRef.current > 10_000) {
-          try {
-            const tl = await api.getTimeline()
-            if (cancelled) return
-            setMonths(tl.map((b) => b.ym))
-            lastCountRef.current = s.num_images
-            lastTimelineRef.current = Date.now()
-          } catch { /* next tick retries */ }
+        if (document.hidden && statusRef.current) { schedule(30000); return }
+        try {
+          const [s, j] = await Promise.all([api.getStatus(), api.getJobs()])
+          if (cancelled) return
+          failCountRef.current = 0
+          noStatusSinceRef.current = null
+          setBackendDown(false)
+          // skip no-change polls so a big mounted grid is not re-rendered every 2.5 s
+          setStatus((prev) => (JSON.stringify(prev) === JSON.stringify(s) ? prev : s))
+          setJobs((prev) => (JSON.stringify(prev) === JSON.stringify(j) ? prev : j))
+          setFatal(null)
+          if (s.num_images !== lastCountRef.current && Date.now() - lastTimelineRef.current > 10_000) {
+            try {
+              const tl = await api.getTimeline()
+              if (cancelled) return
+              setMonths(tl.map((b) => b.ym))
+              lastCountRef.current = s.num_images
+              lastTimelineRef.current = Date.now()
+            } catch { /* next tick retries */ }
+          }
+          const active = (j || []).some((x) => x.status === 'pending' || x.status === 'running')
+          schedule(active ? 2500 : 15000)
+        } catch (e) {
+          if (cancelled) return
+          failCountRef.current += 1
+          if (!statusRef.current) {
+            noStatusSinceRef.current = noStatusSinceRef.current ?? Date.now()
+            if (Date.now() - noStatusSinceRef.current > 90_000) setFatal(e as Error)
+          } else if (failCountRef.current >= 2) setBackendDown(true)
+          schedule(5000)
         }
-        const active = (j || []).some((x) => x.status === 'pending' || x.status === 'running')
-        schedule(active ? 2500 : 15000)
-      } catch (e) {
-        if (cancelled) return
-        failCountRef.current += 1
-        if (!statusRef.current) {
-          noStatusSinceRef.current = noStatusSinceRef.current ?? Date.now()
-          if (Date.now() - noStatusSinceRef.current > 90_000) setFatal(e as Error)
-        } else if (failCountRef.current >= 2) setBackendDown(true)
-        schedule(5000)
+      } finally {
+        tickInFlightRef.current = false
       }
     }
     tick()
@@ -447,50 +458,63 @@ export default function App() {
   useEffect(() => { settingsRef.current = settings }, [settings])
 
   const handleVisualSearch = useCallback(async (file: File) => {
-    visualAbortRef.current?.abort()
-    abortRef.current?.abort()
-    const ac = new AbortController()
-    visualAbortRef.current = ac
-    const seq = ++searchSeqRef.current
-    queryRef.current = ''
-    window.history.replaceState(null, '', '#/')
-    rawResultsRef.current = null
-    lastVisualRef.current = { kind: 'file', file }
-    setSearch({ query: '', results: null, loading: true, error: null })
+    // one visual search at a time: rapid clicks would each embed the image server-side
+    if (visualBusyRef.current) return
+    visualBusyRef.current = true
     try {
-      const results = await api.searchImageFile(file, { topK: 100, signal: ac.signal })
-      if (seq !== searchSeqRef.current) return
-      rawResultsRef.current = results
-      setSearch({ query: '', results, loading: false, error: null })
-      setLiveMsg(`${results.length} visually similar images`)
-    } catch (e) {
-      if ((e as Error).name === 'AbortError') return
-      setSearch({ query: '', results: null, loading: false, error: e as Error })
-      setSearchFailed({ message: (e as Error).message })
+      visualAbortRef.current?.abort()
+      abortRef.current?.abort()
+      const ac = new AbortController()
+      visualAbortRef.current = ac
+      const seq = ++searchSeqRef.current
+      queryRef.current = ''
+      window.history.replaceState(null, '', '#/')
+      rawResultsRef.current = null
+      lastVisualRef.current = { kind: 'file', file }
+      setSearch({ query: '', results: null, loading: true, error: null })
+      try {
+        const results = await api.searchImageFile(file, { topK: 100, signal: ac.signal })
+        if (seq !== searchSeqRef.current) return
+        rawResultsRef.current = results
+        setSearch({ query: '', results, loading: false, error: null })
+        setLiveMsg(`${results.length} visually similar images`)
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') return
+        setSearch({ query: '', results: null, loading: false, error: e as Error })
+        setSearchFailed({ message: (e as Error).message })
+      }
+    } finally {
+      visualBusyRef.current = false
     }
   }, [])
 
   const handleSimilar = useCallback(async (item: Pick<FileRow, 'image_path'>) => {
-    abortRef.current?.abort()
-    visualAbortRef.current?.abort()
-    const ac = new AbortController()
-    visualAbortRef.current = ac
-    const seq = ++searchSeqRef.current
-    queryRef.current = ''
-    window.history.replaceState(null, '', '#/')
-    rawResultsRef.current = null
-    lastVisualRef.current = { kind: 'similar', path: item.image_path }
-    setSearch((s) => ({ ...s, query: '', loading: true, error: null }))
+    if (visualBusyRef.current) return
+    visualBusyRef.current = true
     try {
-      const results = await api.searchSimilar(item.image_path, { topK: 100, signal: ac.signal })
-      if (seq !== searchSeqRef.current) return
-      rawResultsRef.current = results
-      setSearch({ query: '', results, loading: false, error: null })
-      setLiveMsg(`Found ${results.length} similar images`)
-    } catch (e) {
-      if ((e as Error).name === 'AbortError') return
-      setSearch((s) => ({ ...s, loading: false, error: e as Error }))
-      setSearchFailed({ message: (e as Error).message })
+      abortRef.current?.abort()
+      visualAbortRef.current?.abort()
+      const ac = new AbortController()
+      visualAbortRef.current = ac
+      const seq = ++searchSeqRef.current
+      queryRef.current = ''
+      window.history.replaceState(null, '', '#/')
+      rawResultsRef.current = null
+      lastVisualRef.current = { kind: 'similar', path: item.image_path }
+      setSearch((s) => ({ ...s, query: '', loading: true, error: null }))
+      try {
+        const results = await api.searchSimilar(item.image_path, { topK: 100, signal: ac.signal })
+        if (seq !== searchSeqRef.current) return
+        rawResultsRef.current = results
+        setSearch({ query: '', results, loading: false, error: null })
+        setLiveMsg(`Found ${results.length} similar images`)
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') return
+        setSearch((s) => ({ ...s, loading: false, error: e as Error }))
+        setSearchFailed({ message: (e as Error).message })
+      }
+    } finally {
+      visualBusyRef.current = false
     }
   }, [])
 
@@ -748,16 +772,24 @@ export default function App() {
   }, [])
 
   const handleRemoveFromIndex = useCallback(async (item: Pick<FileRow, 'image_path'>) => {
+    if (removedPathsRef.current.has(item.image_path)) return // double-click sends one request
+    removedPathsRef.current.add(item.image_path)
     try {
       await api.removeFile(item.image_path)
-      toast.success('Removed from the index; the file itself was not touched')
-      // drop it from whatever is on screen right now
-      setSearch((s) => s.results ? { ...s, results: s.results.filter((r) => r.image_path !== item.image_path) } : s)
-      setLibrary((l) => ({ ...l, files: l.files.filter((f) => f.image_path !== item.image_path), total: Math.max(0, l.total - 1) }))
-      setLibRefresh((x) => x + 1)
     } catch (e) {
-      toast.error(`Could not remove from index: ${(e as Error).message}`)
+      if ((e as ApiError).status === 404) {
+        // already removed (e.g. the second click of a double-click): same end state
+      } else {
+        removedPathsRef.current.delete(item.image_path)
+        toast.error(`Could not remove from index: ${(e as Error).message}`)
+        return
+      }
     }
+    toast.success('Removed from the index; the file itself was not touched')
+    // drop it from whatever is on screen right now
+    setSearch((s) => s.results ? { ...s, results: s.results.filter((r) => r.image_path !== item.image_path) } : s)
+    setLibrary((l) => ({ ...l, files: l.files.filter((f) => f.image_path !== item.image_path), total: Math.max(0, l.total - 1) }))
+    setLibRefresh((x) => x + 1)
   }, [])
 
   const handleTrashDone = useCallback((res: TrashResult) => {
@@ -805,29 +837,44 @@ export default function App() {
   }, [ready, status, settingsOpen, jobs, refreshModels])
 
   const handleDownloadModel = useCallback(async (modelId: string) => {
+    if (modelBusyRef.current.has(modelId)) return
+    modelBusyRef.current.add(modelId)
     try {
       const r = await api.downloadModel(modelId)
       toast.success(r.status === 'already_installed' ? 'Model is already downloaded' : 'Download queued')
       await refreshModels()
     } catch (e) {
       toast.error(`Could not start the download: ${(e as Error).message}`)
+    } finally {
+      modelBusyRef.current.delete(modelId)
     }
   }, [refreshModels])
 
   const handleDeleteModel = useCallback(async (modelId: string) => {
+    if (modelBusyRef.current.has(modelId)) return
+    modelBusyRef.current.add(modelId)
     try {
       await api.deleteModel(modelId)
       toast.success('Model files deleted')
-      await refreshModels()
-      await refreshStorage()
     } catch (e) {
-      toast.error(`Could not delete the model: ${(e as Error).message}`)
+      if ((e as ApiError).status === 404) {
+        toast.success('Model files already deleted') // double-click: second call 404s
+      } else {
+        toast.error(`Could not delete the model: ${(e as Error).message}`)
+        modelBusyRef.current.delete(modelId)
+        return
+      }
     }
+    modelBusyRef.current.delete(modelId)
+    await refreshModels()
+    await refreshStorage()
   }, [refreshModels, refreshStorage])
 
   const handleSaveSettings = useCallback(async (patch: SettingsPatch, opts: { silent?: boolean } = {}) => {
+    const seq = ++settingsSeqRef.current
     try {
       const merged = await api.updateSettings(patch)
+      if (seq !== settingsSeqRef.current) return // a newer save's response wins
       setSettings(merged)
       if ('ocr_default' in patch) setOcrOnIndex(merged.ocr_default)
       if ('search_hybrid_default' in patch) setUseHybrid(merged.search_hybrid_default)

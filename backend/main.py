@@ -193,9 +193,14 @@ async def startup_event():
     global db, queue, model, indexer, watcher
 
     boot_progress("start", 0, "Starting up")
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    global _data_dir_lock
-    _data_dir_lock = _acquire_data_dir_lock(DATA_DIR)
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        global _data_dir_lock
+        _data_dir_lock = _acquire_data_dir_lock(DATA_DIR)
+    except OSError as e:
+        raise SystemExit(
+            f"Sightline can't write to its data folder ({DATA_DIR}): {e.strerror or e}"
+        )
     try:
         # create with 0600 from the start: write_text+chmod leaves a window
         # where the bearer token is world-readable
@@ -203,8 +208,8 @@ async def startup_event():
         with os.fdopen(fd, "w") as f:
             f.write(TOKEN)
         os.chmod(TOKEN_FILE, 0o600)  # in case the file pre-existed looser
-    except OSError:
-        pass  # e.g. non-Windows without chmod semantics
+    except OSError as e:
+        print(f"[startup] Could not write the token file {TOKEN_FILE}: {e}")
 
     boot_progress("db", -1, "Opening your library")
     db = Database(DATA_DIR / "sightline.db")
@@ -221,36 +226,43 @@ async def startup_event():
         from testing import FakeModel
         model = FakeModel(name=model_name)
     else:
-        MODELS_DIR.mkdir(parents=True, exist_ok=True)
-        # download the model files first (resumable, logged), so the loader below
-        # never has to hit the network itself mid-startup
-        repo = settings_mod.repo_for_id(model_name)
-        if not model_store.is_installed(MODELS_DIR, repo):
-            print(f"[model] Downloading {repo} into {MODELS_DIR} (first run)...")
-            boot_progress("download", 0, f"Downloading the model ({model_name})")
-
-            def _dl_progress(done: int, total) -> None:
-                pct = -1 if not total else min(100, round(done * 100 / total))
-                boot_progress("download", pct, f"Downloading the model: {fmt_bytes(done)} of {fmt_bytes(total) if total else '?'}")
-
-            model_store.ensure_downloaded(repo, MODELS_DIR, progress=_dl_progress)
-        boot_progress("load-model", -1, f"Loading the model into memory ({model_name})")
         try:
-            model = CLIPModel(model_name=model_name, device=resolved_device,
-                              hf_repo=repo, cache_folder=str(MODELS_DIR))
-        except Exception as load_err:
-            # a corrupt or half-downloaded model dir would crash every boot;
-            # quarantine it and re-download once
-            print(f"[model] Could not load {repo} from the local cache ({load_err}); re-downloading")
-            repo_path = model_store.repo_dir(MODELS_DIR, repo)
-            if repo_path.exists():
-                try:
-                    os.rename(repo_path, repo_path.with_name(repo_path.name + f".corrupt-{int(time.time())}"))
-                except OSError:
-                    pass
-            model_store.ensure_downloaded(repo, MODELS_DIR)
-            model = CLIPModel(model_name=model_name, device=resolved_device,
-                              hf_repo=repo, cache_folder=str(MODELS_DIR))
+            MODELS_DIR.mkdir(parents=True, exist_ok=True)
+            # download the model files first (resumable, logged), so the loader
+            # below never has to hit the network itself mid-startup
+            repo = settings_mod.repo_for_id(model_name)
+            label = settings_mod.label_for_id(model_name)
+            if not model_store.is_installed(MODELS_DIR, repo):
+                print(f"[model] Downloading {repo} into {MODELS_DIR} (first run)...")
+                boot_progress("download", 0, f"Downloading the model ({label})")
+
+                def _dl_progress(done: int, total) -> None:
+                    pct = -1 if not total else min(100, round(done * 100 / total))
+                    boot_progress("download", pct, f"Downloading the model: {fmt_bytes(done)} of {fmt_bytes(total) if total else '?'}")
+
+                model_store.ensure_downloaded(repo, MODELS_DIR, progress=_dl_progress)
+            boot_progress("load-model", -1, f"Loading the model into memory ({label})")
+            try:
+                model = CLIPModel(model_name=model_name, device=resolved_device,
+                                  hf_repo=repo, cache_folder=str(MODELS_DIR))
+            except Exception as load_err:
+                # a corrupt or half-downloaded model dir would crash every boot;
+                # quarantine it and re-download once
+                print(f"[model] Could not load {repo} from the local cache ({load_err}); re-downloading")
+                repo_path = model_store.repo_dir(MODELS_DIR, repo)
+                if repo_path.exists():
+                    try:
+                        os.rename(repo_path, repo_path.with_name(repo_path.name + f".corrupt-{int(time.time())}"))
+                    except OSError:
+                        pass
+                model_store.ensure_downloaded(repo, MODELS_DIR)
+                model = CLIPModel(model_name=model_name, device=resolved_device,
+                                  hf_repo=repo, cache_folder=str(MODELS_DIR))
+        except Exception as e:
+            raise SystemExit(
+                "Couldn't get the search model ready (download or load failed). "
+                f"Check your internet connection and restart Sightline. ({e})"
+            )
 
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
     boot_progress("load-index", -1, "Loading your search index")
@@ -390,6 +402,9 @@ async def index_folder(request: IndexRequest):
     if request.ocr is not None:
         payload["ocr"] = request.ocr
     job_id, created = queue.enqueue("index_folder", payload)
+    # re-adding a folder cancels a still-pending removal of it, so the two jobs
+    # can't run back-to-back and leave the folder unindexed
+    db.cancel_pending_jobs("remove_folder", "folder_path", str(folder))
     if not created:
         return {"status": "already_queued", "job_id": job_id}
     if watcher and settings_mod.load_all(db).get("auto_watch", True):
@@ -542,9 +557,9 @@ async def switch_model(request: ModelPatch):
     return {"status": "accepted", "job_id": job_id, "settings": merged}
 
 
-def _active_model_job(model_id: str) -> Optional[dict]:
-    """The pending/running download or switch job for a model, or the most
-    recent failed one (so the UI can show what went wrong and offer Retry)."""
+def _active_model_job(model_id: str, include_failed: bool = True) -> Optional[dict]:
+    """The pending/running download or switch job for a model, or (unless
+    include_failed=False) the most recent failed one so the UI can offer Retry."""
     best_failed: Optional[dict] = None
     for j in db.list_jobs(50):
         if (j["type"] in ("download_model", "switch_model")
@@ -553,7 +568,7 @@ def _active_model_job(model_id: str) -> Optional[dict]:
                 return {"id": j["id"], "type": j["type"], "status": j["status"],
                         "phase": j["phase"], "total": j["total"], "processed": j["processed"],
                         "error": j.get("error")}
-            if j["status"] == "failed" and (best_failed is None or j["id"] > best_failed["id"]):
+            if include_failed and j["status"] == "failed" and (best_failed is None or j["id"] > best_failed["id"]):
                 best_failed = {"id": j["id"], "type": j["type"], "status": "failed",
                                "phase": j["phase"], "total": j["total"], "processed": j["processed"],
                                "error": j.get("error")}
@@ -597,7 +612,7 @@ async def delete_model_api(request: ModelPatch):
     if request.model == active:
         raise HTTPException(status_code=409,
                             detail="The active model cannot be deleted; switch to another model first")
-    if _active_model_job(request.model) is not None:
+    if _active_model_job(request.model, include_failed=False) is not None:
         raise HTTPException(status_code=409,
                             detail="A download or model switch for this model is in progress")
     try:

@@ -212,6 +212,19 @@ pub struct BackendState {
 }
 
 impl BackendState {
+    /// Placeholder while the backend boots on its own thread: no port yet, so
+    /// the frontend stays on the boot screen and polls token/error.
+    pub fn starting() -> Self {
+        Self {
+            port: 0,
+            base_url: String::new(),
+            token: None,
+            error: None,
+            server: None,
+            listener: None,
+        }
+    }
+
     /// State used when the backend never started (e.g. no free port), so the
     /// frontend commands still have something to read.
     pub fn failed(port: u16, error: String) -> Self {
@@ -367,6 +380,19 @@ pub fn start(
     paths: &PythonPaths,
     log_ring: Arc<LogRing>,
 ) -> Result<Arc<Mutex<BackendState>>, String> {
+    let state = Arc::new(Mutex::new(BackendState::starting()));
+    start_with_state(data_dir, paths, log_ring, state.clone())?;
+    Ok(state)
+}
+
+/// Boot the backend on the current thread into an existing shared state
+/// (start_async runs this on a dedicated thread).
+pub fn start_with_state(
+    data_dir: &Path,
+    paths: &PythonPaths,
+    log_ring: Arc<LogRing>,
+    state: Arc<Mutex<BackendState>>,
+) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
     let (listener, port) = bind_listener().ok_or("no free port")?;
     let listen_fd = raw_fd(&listener);
@@ -374,14 +400,11 @@ pub fn start(
     let boot_id = random_string(16);
     set_backend_env(data_dir, port, &token, &boot_id, paths);
 
-    let state = Arc::new(Mutex::new(BackendState {
-        port,
-        base_url: format!("http://127.0.0.1:{port}"),
-        token: None,
-        error: None,
-        server: None,
-        listener: Some(listener),
-    }));
+    with_state(&state, |st| {
+        st.port = port;
+        st.base_url = format!("http://127.0.0.1:{port}");
+        st.listener = Some(listener);
+    });
 
     let (tx, rx) = channel::<Result<(), String>>();
 
@@ -453,7 +476,11 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
         thread::Builder::new()
             .name("backend-readiness".into())
             .spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(600);
+                // generous ceiling for a slow first-run model download; on
+                // timeout the error is shown but the loop keeps polling, so a
+                // backend that comes up late still unlocks the app
+                let deadline = Instant::now() + Duration::from_secs(30 * 60);
+                let mut timed_out = false;
                 loop {
                     match rx.try_recv() {
                         Ok(Err(e)) => {
@@ -476,11 +503,13 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
                             return;
                         }
                     }
-                    if Instant::now() > deadline {
+                    if Instant::now() > deadline && !timed_out {
+                        timed_out = true;
                         with_state(&state, |st| {
-                            st.error = Some("backend did not become ready within 600s; see the log".into())
+                            st.error = Some(
+                                "Startup is taking unusually long; Sightline is still working on it. Keep waiting or restart the app. See the log for details.".into(),
+                            )
                         });
-                        return;
                     }
                     thread::sleep(Duration::from_millis(500));
                 }
@@ -488,7 +517,36 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
             .map_err(|e| format!("spawn readiness thread: {e}"))?;
     }
 
-    Ok(state)
+    Ok(())
+}
+
+/// Start the backend on a dedicated thread so the UI thread stays responsive:
+/// interpreter init + the backend import block for seconds on a cold machine,
+/// and the setup hook runs before the event loop starts pumping. Returns the
+/// shared state immediately; the frontend stays on the boot screen until the
+/// readiness probe fills `token`.
+pub fn start_async(
+    data_dir: PathBuf,
+    paths: PythonPaths,
+    log_ring: Arc<LogRing>,
+) -> Arc<Mutex<BackendState>> {
+    let state = Arc::new(Mutex::new(BackendState::starting()));
+    let state2 = state.clone();
+    let spawned = thread::Builder::new()
+        .name("backend-boot".into())
+        .spawn(move || {
+            if let Err(e) = start_with_state(&data_dir, &paths, log_ring, state2.clone()) {
+                eprintln!("[backend] start failed: {e}");
+                with_state(&state2, |st| st.error = Some(e));
+            }
+        });
+    if spawned.is_err() {
+        return Arc::new(Mutex::new(BackendState::failed(
+            0,
+            "could not start the backend thread".into(),
+        )));
+    }
+    state
 }
 
 /// Graceful stop: ask uvicorn to exit its loop. Never call Py_Finalize — the

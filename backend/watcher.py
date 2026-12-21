@@ -154,15 +154,17 @@ class FolderWatcher:
         if self.queue is None:
             print(f"[watcher] Change in {folder_str} (no queue attached, skipping)")
             return
-        if self.queue.db.has_pending_job("index_folder", "folder_path", folder_str):
-            # a job is already queued/running for this root; its scan may have
-            # happened before this change, so mark the root dirty and re-check
-            # when the job finishes instead of dropping the event
+        # enqueue first: the dedup is atomic under the db lock, so a change
+        # landing exactly as a job is claimed can't be dropped. If a job is
+        # already queued/running for this root, its scan may have happened
+        # before this change, so mark the root dirty and re-check when the job
+        # finishes instead.
+        _, created = self.queue.enqueue("index_folder", {"folder_path": folder_str})
+        if not created:
             with self._debounce_lock:
                 self._dirty.add(folder_str)
             return
         print(f"[watcher] Change detected in {folder_str}, enqueueing re-index")
-        self.queue.enqueue("index_folder", {"folder_path": folder_str})
 
     def flush_dirty(self):
         """Called by the job queue after a job finishes: re-enqueue roots that

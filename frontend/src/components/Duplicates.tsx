@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { AlertTriangle, ChevronDown, Copy, Trash2, X } from 'lucide-react'
 
@@ -27,6 +27,9 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
   const [loadFailed, setLoadFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [armed, setArmed] = useState<string | null>(null) // group key awaiting confirm (two-step destructive action)
+  const armedAtRef = useRef(0)
+  const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (armTimerRef.current) clearTimeout(armTimerRef.current) }, [])
   const [expanded, setExpanded] = useState<Set<string>>(new Set()) // group keys showing all files
   // render groups in batches: hundreds of groups at once would mount thousands
   // of thumbs and make arrow-key navigation query them all per keypress
@@ -38,10 +41,15 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
   const askOrTrash = (group: DupGroup, key: string) => {
     if (armed !== key) {
       setArmed(key)
-      setTimeout(() => setArmed((a) => (a === key ? null : a)), 3000)
+      armedAtRef.current = Date.now()
+      if (armTimerRef.current) clearTimeout(armTimerRef.current)
+      armTimerRef.current = setTimeout(() => setArmed((a) => (a === key ? null : a)), 3000)
       return
     }
+    // a double-click is two clicks ~200ms apart; only a later click confirms
+    if (Date.now() - armedAtRef.current < 400) return
     setArmed(null)
+    if (armTimerRef.current) clearTimeout(armTimerRef.current)
     void trashRest(group)
   }
 

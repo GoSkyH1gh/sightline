@@ -30,7 +30,7 @@ export function EmptyState({ icon, title, children, action }: { icon: ReactNode;
  * is in flight (and for a short minimum, so a fast success still shows the
  * state change) instead of silently doing nothing on click.
  */
-function RetryButton({ onRetry, className = 'btn btn-primary' }: { onRetry?: () => void; className?: string }) {
+export function RetryButton({ onRetry, className = 'btn btn-primary' }: { onRetry?: () => void; className?: string }) {
   const [busy, setBusy] = useState(false)
   return (
     <button
@@ -245,7 +245,6 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
                     {isRec && <span className="recommended-chip">Recommended</span>}
                   </span>
                   <span className="model-option-hint">{o.hint}</span>
-                  <span className="model-option-id mono">{o.id}</span>
                 </span>
               </label>
             )
@@ -397,7 +396,7 @@ export function ErrorBanner({ error, onRetry, onDismiss }: { error: { message: s
     <div className="error-banner" role="alert">
       <AlertTriangle size={16} className="flex-none" />
       <span>{error.message}</span>
-      {onRetry && <button type="button" className="btn btn-sm" onClick={onRetry}>Try again</button>}
+      {onRetry && <RetryButton onRetry={onRetry} className="btn btn-sm" />}
       {onDismiss && (
         <button type="button" className="icon-btn" aria-label="Dismiss error" onClick={onDismiss}>
           &times;

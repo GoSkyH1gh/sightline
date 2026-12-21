@@ -118,14 +118,23 @@ class Database:
             # app: move it aside for inspection and start fresh
             self.conn.close()
             ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+            orig = self.path
+            moved = True
             for suffix in ("", "-wal", "-shm"):
-                src = Path(str(self.path) + suffix)
+                src = Path(str(orig) + suffix)
                 if src.exists():
                     try:
                         os.replace(src, src.with_name(src.name + f".corrupt-{ts}"))
                     except OSError:
-                        pass
-            print(f"[db] Database was corrupt; moved it aside as {self.path.name}.corrupt-{ts}, starting fresh")
+                        if suffix == "":
+                            moved = False
+            if moved:
+                print(f"[db] Database was corrupt; moved it aside as {orig.name}.corrupt-{ts}, starting fresh")
+            else:
+                # the corrupt file couldn't be renamed (AV lock, read-only dir):
+                # start fresh at a suffixed path instead of crashing
+                self.path = Path(str(orig) + f".fresh-{ts}")
+                print(f"[db] Database was corrupt and couldn't be moved aside; starting fresh at {self.path.name}")
             self.conn = self._connect()
             self._init_schema()
 
@@ -459,6 +468,29 @@ class Database:
             except (TypeError, ValueError):
                 return {}
         return any(payload_of(r).get(payload_key) == payload_value for r in rows)
+
+    def cancel_pending_jobs(self, type_: str, payload_key: str, payload_value: str) -> int:
+        """Cancel pending jobs of a type whose payload matches. Used so re-adding
+        a folder cancels a still-pending removal of the same folder."""
+        rows = self.query(
+            "SELECT id, payload FROM jobs WHERE type = ? AND status = 'pending'", (type_,)
+        )
+        ids = []
+        for r in rows:
+            try:
+                p = json.loads(r["payload"])
+            except (TypeError, ValueError):
+                continue
+            if isinstance(p, dict) and p.get(payload_key) == payload_value:
+                ids.append(r["id"])
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            self.execute(
+                f"UPDATE jobs SET status = 'cancelled', phase = 'cancelled', updated_at = ? "
+                f"WHERE id IN ({marks}) AND status = 'pending'",
+                (utcnow(), *ids),
+            )
+        return len(ids)
 
     def claim_next_job(self) -> Optional[sqlite3.Row]:
         # BEGIN IMMEDIATE takes the write lock up front, and the conditional

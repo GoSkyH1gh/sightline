@@ -361,7 +361,10 @@ export async function initApi(): Promise<void> {
       if (refused) {
         refusedSince = refusedSince ?? Date.now()
         if (Date.now() - refusedSince > 45_000) {
-          throw new ApiError(0, 'Sightline could not start its search engine. Restart the app, then try again.')
+          // no backend process at all: retrying won't help, surface it as fatal
+          const err = new ApiError(0, 'Sightline could not start its search engine. Restart the app, then try again.')
+          err.fatalBackend = true
+          throw err
         }
       } else {
         refusedSince = null
@@ -548,6 +551,7 @@ export const deleteModel = (model: string) => api<{ status: string; freed_bytes?
 // re-inserted on every hit so eviction is LRU, not FIFO (a visible thumbnail
 // must never be the one evicted)
 const blobCache = new Map<string, { url: string; at: number }>()
+const blobInflight = new Map<string, Promise<string>>() // concurrent callers share one fetch
 const BLOB_CACHE_MAX = 600
 const BLOB_EVICT_AFTER_MS = 30_000
 // full-size /image blobs are multi-MB each (the lightbox shares the cache with
@@ -576,6 +580,19 @@ function release(): void {
 const MAX_INFLIGHT = 8
 
 async function blobUrl(path: string, endpoint: string, signal?: AbortSignal): Promise<string> {
+  const key = `${endpoint}|${path}`
+  const inf = blobInflight.get(key)
+  if (inf) return inf
+  const p = fetchBlobUrl(path, endpoint, signal)
+  blobInflight.set(key, p)
+  try {
+    return await p
+  } finally {
+    blobInflight.delete(key)
+  }
+}
+
+async function fetchBlobUrl(path: string, endpoint: string, signal?: AbortSignal): Promise<string> {
   const key = `${endpoint}|${path}`
   if (blobCache.has(key)) {
     const hit = blobCache.get(key)!
@@ -633,7 +650,19 @@ export const imageUrl = (path: string, signal?: AbortSignal) => blobUrl(path, '/
 const renderCache = new Map<string, string>()
 const RENDER_CACHE_MAX = 100
 
+const renderInflight = new Map<string, Promise<string>>() // concurrent callers share one render
+
 export const renderUrl = (path: string, page = 1, width = 1400, signal?: AbortSignal): Promise<string> => {
+  const key = `${path}|${page}|${width}`
+  const inf = renderInflight.get(key)
+  if (inf) return inf
+  const p = fetchRenderUrl(path, page, width, signal)
+  renderInflight.set(key, p)
+  void p.then(() => renderInflight.delete(key), () => renderInflight.delete(key))
+  return p
+}
+
+const fetchRenderUrl = (path: string, page = 1, width = 1400, signal?: AbortSignal): Promise<string> => {
   const key = `${path}|${page}|${width}`
   if (renderCache.has(key)) {
     const hit = renderCache.get(key)!

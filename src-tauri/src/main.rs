@@ -96,9 +96,35 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            // local (non-roaming) data dir: the index + thumbnails can be many GB
-            let data_dir = app.path().app_local_data_dir()?.join("index_data");
-            fs::create_dir_all(&data_dir)?;
+            // local (non-roaming) data dir: the index + thumbnails can be many GB.
+            // Failures here (unwritable/redirected LOCALAPPDATA, AV blocking) must
+            // surface on the boot screen, not panic the whole app.
+            let data_dir = match app.path().app_local_data_dir() {
+                Ok(d) => d.join("index_data"),
+                Err(e) => {
+                    let msg = format!("Sightline couldn't find its data folder: {e}");
+                    eprintln!("[setup] {msg}");
+                    app.manage(AppState {
+                        backend: Arc::new(Mutex::new(embed::BackendState::failed(0, msg))),
+                        logs: Arc::new(embed::LogRing::new(400, None)),
+                        data_dir: PathBuf::new(),
+                    });
+                    return Ok(());
+                }
+            };
+            if let Err(e) = fs::create_dir_all(&data_dir) {
+                let msg = format!(
+                    "Sightline can't create its data folder {}: {e}",
+                    data_dir.display()
+                );
+                eprintln!("[setup] {msg}");
+                app.manage(AppState {
+                    backend: Arc::new(Mutex::new(embed::BackendState::failed(0, msg))),
+                    logs: Arc::new(embed::LogRing::new(400, None)),
+                    data_dir: data_dir.clone(),
+                });
+                return Ok(());
+            }
             // artifacts of the old sidecar design (pid file, its log) are dead
             // weight now that the backend runs in-process; remove them once
             let _ = fs::remove_file(data_dir.join(".sidecar.pid"));
@@ -115,40 +141,50 @@ fn main() {
             let log_file = OpenOptions::new().create(true).append(true).open(&log_path).ok();
             let ring = Arc::new(embed::LogRing::new(400, log_file));
             let paths = embed::python_paths();
-            let backend = match embed::start(&data_dir, &paths, ring.clone()) {
-                Ok(b) => b,
-                Err(e) => {
-                    eprintln!("[backend] start failed: {e}");
-                    Arc::new(Mutex::new(embed::BackendState::failed(0, e)))
-                }
-            };
+            let backend = embed::start_async(data_dir.clone(), paths, ring.clone());
             app.manage(AppState { backend: backend.clone(), logs: ring, data_dir });
 
-            let show = tauri::menu::MenuItemBuilder::with_id("show", "Show Sightline").build(app)?;
-            let quit = tauri::menu::MenuItemBuilder::with_id("quit", "Quit").build(app)?;
-            let menu = tauri::menu::MenuBuilder::new(app).items(&[&show, &quit]).build()?;
-            let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))
-                .map_err(|e| format!("tray icon: {e}"))?;
-            let _tray = tauri::tray::TrayIconBuilder::with_id("main")
-                .menu(&menu)
-                .tooltip("Sightline")
-                .on_menu_event(move |app, event| match event.id().as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
+            // the tray is nice-to-have: if the icon/menu can't be built, keep
+            // going without it instead of failing setup
+            let tray = (|| -> Result<(), String> {
+                let show = tauri::menu::MenuItemBuilder::with_id("show", "Show Sightline")
+                    .build(app)
+                    .map_err(|e| e.to_string())?;
+                let quit = tauri::menu::MenuItemBuilder::with_id("quit", "Quit")
+                    .build(app)
+                    .map_err(|e| e.to_string())?;
+                let menu = tauri::menu::MenuBuilder::new(app)
+                    .items(&[&show, &quit])
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))
+                    .map_err(|e| format!("tray icon: {e}"))?;
+                let _tray = tauri::tray::TrayIconBuilder::with_id("main")
+                    .menu(&menu)
+                    .tooltip("Sightline")
+                    .on_menu_event(move |app, event| match event.id().as_ref() {
+                        "show" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.unminimize();
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
                         }
-                    }
-                    "quit" => {
-                        let st = app.state::<AppState>();
-                        embed::stop(&st.backend);
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .icon(tray_icon)
-                .build(app)?;
+                        "quit" => {
+                            let st = app.state::<AppState>();
+                            embed::stop(&st.backend);
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .icon(tray_icon)
+                    .build(app)
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            if let Err(e) = tray {
+                eprintln!("[setup] tray unavailable, continuing without it: {e}");
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

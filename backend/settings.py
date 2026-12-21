@@ -23,6 +23,14 @@ MODEL_OPTIONS: list[dict] = [
 ]
 
 
+def label_for_id(model_id: str) -> str:
+    """Human label for a model id (boot progress copy shows labels, not ids)."""
+    for o in MODEL_OPTIONS:
+        if o["id"] == model_id:
+            return o["label"]
+    return model_id
+
+
 def repo_for_id(model_id: str) -> str:
     for o in MODEL_OPTIONS:
         if o["id"] == model_id:

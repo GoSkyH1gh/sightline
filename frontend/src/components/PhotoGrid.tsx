@@ -101,7 +101,9 @@ const Cell = memo(function Cell({ item, tabIndex, onOpen, onSimilar, onReveal, o
  */
 const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount = 24, groupByMonth = false, onOpen, onSimilar, onReveal, onContextMenu, badgeFor, label = 'Photos' }: PhotoGridProps) {
   const rootRef = useRef<HTMLDivElement>(null)
-  const [range, setRange] = useState<[number, number]>([0, Infinity])
+  // bounded until the first measure: rendering every row for one frame on a
+  // huge list is a jank spike exactly when rapid "load more" clicks pile up
+  const [range, setRange] = useState<[number, number]>([0, 60])
   const [width, setWidth] = useState(1280)
   const [headH, setHeadH] = useState(44)
   // roving tabindex: exactly one cell is in the tab order at a time

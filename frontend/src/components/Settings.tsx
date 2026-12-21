@@ -149,6 +149,9 @@ export default function Settings({
   const [armed, setArmed] = useState(false)
   const [armedAll, setArmedAll] = useState(false)
   const [armedDelete, setArmedDelete] = useState<string | null>(null) // model id armed for deletion
+  const armedAtRef = useRef(0) // when the current arm happened (double-click guard)
+  const armTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (armTimerRef.current) clearTimeout(armTimerRef.current) }, [])
   const [batchInput, setBatchInput] = useState(String(settings?.batch_size ?? 200))
   const [threshold, setThreshold] = useState(settings?.near_dup_threshold ?? 0.97)
   const [pendingModel, setPendingModel] = useState<PendingModel | null>(null) // awaiting confirm
@@ -191,13 +194,23 @@ export default function Settings({
     saveTimer.current = setTimeout(() => save({ near_dup_threshold: Number(v.toFixed(3)) }, { silent: true }), 600)
   }
 
+  const arm = (set: (v: never) => void) => {
+    armedAtRef.current = Date.now()
+    if (armTimerRef.current) clearTimeout(armTimerRef.current)
+    armTimerRef.current = setTimeout(() => set(null as never), 4000)
+  }
+  // a double-click lands two clicks ~200ms apart; only a later click confirms
+  const confirmTooFast = () => Date.now() - armedAtRef.current < 400
+
   const doReset = async () => {
     if (!armed) {
       setArmed(true)
-      setTimeout(() => setArmed(false), 4000)
+      arm(setArmed)
       return
     }
+    if (confirmTooFast()) return
     setArmed(false)
+    if (armTimerRef.current) clearTimeout(armTimerRef.current)
     setBusy('reset')
     try {
       await onReset()
@@ -209,10 +222,12 @@ export default function Settings({
   const doFactoryReset = async () => {
     if (!armedAll) {
       setArmedAll(true)
-      setTimeout(() => setArmedAll(false), 4000)
+      arm(setArmedAll)
       return
     }
+    if (confirmTooFast()) return
     setArmedAll(false)
+    if (armTimerRef.current) clearTimeout(armTimerRef.current)
     setBusy('factory')
     try {
       await onFactoryReset()
@@ -239,6 +254,11 @@ export default function Settings({
         installed: o.id === settings.model, bytes: 0, active: o.id === settings.model, job: null,
       }))
   const pending: PendingModel = pendingModel ?? { model: settings.model, device: settings.device }
+  // user-facing label for the active model (raw ids stay internal)
+  const activeModelLabel =
+    modelRows.find((m) => m.id === status?.model_name)?.label ??
+    hardware?.model_options?.find((o) => o.id === status?.model_name)?.label ??
+    status?.model_name ?? '…'
   const modelDirty = pendingModel && (pending.model !== settings.model || pending.device !== settings.device)
 
   const applyModelSwitch = async () => {
@@ -403,11 +423,15 @@ export default function Settings({
                             aria-label={armedDelete === m.id ? `Confirm: delete ${m.label}` : `Delete ${m.label}`}
                             onClick={() => {
                               if (armedDelete === m.id) {
+                                if (confirmTooFast()) return
                                 setArmedDelete(null)
+                                if (armTimerRef.current) clearTimeout(armTimerRef.current)
                                 onDeleteModel(m.id)
                               } else {
                                 setArmedDelete(m.id)
-                                setTimeout(() => setArmedDelete((a) => (a === m.id ? null : a)), 4000)
+                                armedAtRef.current = Date.now()
+                                if (armTimerRef.current) clearTimeout(armTimerRef.current)
+                                armTimerRef.current = setTimeout(() => setArmedDelete((a) => (a === m.id ? null : a)), 4000)
                               }
                             }}
                           >
@@ -640,7 +664,7 @@ export default function Settings({
                   <span className="setting-stat">v{pkg.version}</span>
                 </Row>
                 <Row label="Embedding model" hint="Model used for visual search and similarity.">
-                  <span className="setting-stat mono">{status?.model_name ?? '…'}</span>
+                  <span className="setting-stat">{activeModelLabel}</span>
                 </Row>
                 <Row label="Privacy" hint="Files and the search index stay on this device. Nothing is uploaded.">
                   <span className="setting-stat">On this device</span>

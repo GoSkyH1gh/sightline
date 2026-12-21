@@ -74,6 +74,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
       }
     }
     document.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow // restore on close, don't clobber a parent overlay's lock
     document.body.style.overflow = 'hidden'
     // same scroll lock as the photo viewer: the page behind never scrolls
     const backdrop = backdropRef.current
@@ -89,7 +90,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
     backdrop?.addEventListener('touchmove', onTouch, { passive: false })
     return () => {
       document.removeEventListener('keydown', onKey)
-      document.body.style.overflow = ''
+      document.body.style.overflow = prevOverflow
       backdrop?.removeEventListener('wheel', onWheel)
       backdrop?.removeEventListener('touchmove', onTouch)
     }
@@ -104,10 +105,11 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
   useEffect(() => {
     if (fullText !== null) return // already have the text
     let cancelled = false
-    getFile(item.image_path)
+    const ac = new AbortController()
+    getFile(item.image_path, ac.signal)
       .then((f) => { if (!cancelled) { setFullText(f.ocr_text || ''); setTextError(false) } })
       .catch(() => { if (!cancelled) setTextError(true) })
-    return () => { cancelled = true }
+    return () => { cancelled = true; ac.abort() }
   }, [item.image_path, fullText, textReq])
   const text = (fullText || '').trim()
 

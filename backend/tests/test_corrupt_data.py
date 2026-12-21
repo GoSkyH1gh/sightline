@@ -2,6 +2,7 @@
 payloads, unique index tmp files, reset/epoch abort, PDF render clamping and
 cancellation, and the 404 mapping for undecodable PDFs."""
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -190,3 +191,57 @@ def test_render_missing_source_returns_404(client, tmp_path):
     pdf.unlink()
     r = c.get("/api/render", params={"path": row["image_path"], "page": 1, "width": 800}, headers=h)
     assert r.status_code == 404
+
+
+def test_cancel_pending_jobs_by_payload_only_cancels_matching(tmp_path):
+    db = Database(tmp_path / "sightline.db")
+    try:
+        for folder in ("/x", "/y"):
+            db.execute(
+                "INSERT INTO jobs (type, payload, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                ("remove_folder", json.dumps({"folder_path": folder}), "pending", utcnow(), utcnow()),
+            )
+        n = db.cancel_pending_jobs("remove_folder", "folder_path", "/x")
+        assert n == 1
+        by_folder = {j["payload"]["folder_path"]: j["status"] for j in db.list_jobs()}
+        assert by_folder == {"/x": "cancelled", "/y": "pending"}
+    finally:
+        db.close()
+
+
+def test_reset_landing_mid_batch_does_not_commit_it(indexer, photo_folder, db, queue):
+    """A reset (or model switch) landing during the slow encode step must abort
+    the batch at commit time: no rows/vectors may survive the wipe."""
+    (photo_folder / "notes.txt").write_text("some document text")
+    orig = indexer._process_document
+    calls = {"n": 0}
+
+    def wrapped(path, content_hash, queue=None, job_id=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            indexer.reset_index()  # simulates /api/reset landing mid-batch
+        return orig(path, content_hash, queue=queue, job_id=job_id)
+
+    indexer._process_document = wrapped
+    with pytest.raises(JobCancelled):
+        indexer.index_folder(photo_folder, queue=queue, job_id=1)
+    assert db.count_files() == 0
+    assert indexer.index.ntotal == 0
+
+
+def test_failed_download_job_does_not_block_model_delete(client, tmp_path):
+    """Only pending/running jobs block deleting a model; a failed one must not
+    (otherwise partial files from a failed download could never be removed)."""
+    c, main = client
+    h = _auth(c)
+    main.db.execute(
+        "INSERT INTO jobs (type, payload, status, phase, error, created_at, updated_at) "
+        "VALUES ('download_model', ?, 'failed', 'failed', 'boom', ?, ?)",
+        (json.dumps({"model": "clip-ViT-B-32"}), utcnow(), utcnow()),
+    )
+    from model_store import repo_dir
+    snap = repo_dir(main.MODELS_DIR, "sentence-transformers/clip-ViT-B-32") / "snapshots" / "fake"
+    snap.mkdir(parents=True, exist_ok=True)
+    (snap / "model.safetensors").write_bytes(b"fake")
+    r = c.post("/api/models/delete", json={"model": "clip-ViT-B-32"}, headers=h)
+    assert r.status_code == 200, r.text

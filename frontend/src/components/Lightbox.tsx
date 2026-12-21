@@ -58,13 +58,14 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   useEffect(() => {
     if (!item || loadedFor === item.image_path) return
     let cancelled = false
+    const ac = new AbortController() // rapid arrow navigation: one detail request per item
     imageUrl(item.image_path)
       .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
       .catch(() => { if (!cancelled) { setLoadErrorFor(item.image_path); setLoadedFor(item.image_path) } })
-    getFile(item.image_path)
+    getFile(item.image_path, ac.signal)
       .then((d) => { if (!cancelled) setDetail({ path: item.image_path, data: d }) })
       .catch(() => { /* details are best-effort; the image itself matters more */ })
-    return () => { cancelled = true }
+    return () => { cancelled = true; ac.abort() }
   }, [item, index, loadedFor])
 
   useEffect(() => {
@@ -89,6 +90,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
       }
     }
     document.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow // restore on close, don't clobber a parent overlay's lock
     document.body.style.overflow = 'hidden'
     // lock the page behind: body overflow alone doesn't stop an inner scroll
     // container (main.main) from scroll-chaining on wheel over the backdrop.
@@ -107,7 +109,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
     backdrop?.addEventListener('touchmove', onTouch, { passive: false })
     return () => {
       document.removeEventListener('keydown', onKey)
-      document.body.style.overflow = ''
+      document.body.style.overflow = prevOverflow
       backdrop?.removeEventListener('wheel', onWheel)
       backdrop?.removeEventListener('touchmove', onTouch)
     }

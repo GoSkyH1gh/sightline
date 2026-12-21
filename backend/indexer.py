@@ -265,6 +265,10 @@ class ImageIndexer:
             # cloning lets the (possibly multi-GB) write happen outside the
             # lock so search stays responsive while the index is saved
             clone = faiss.clone_index(self.index) if hasattr(faiss, "clone_index") else None
+            # versioned so a concurrent saver can't install an older clone over
+            # a newer index file after the write (which happens outside the lock)
+            self._save_ver = getattr(self, "_save_ver", 0) + 1
+            ver = self._save_ver
             if clone is None:
                 # no clone support: write under the lock (correct, just slower)
                 tmp = self._tmp_path()
@@ -276,6 +280,14 @@ class ImageIndexer:
         # writer so two processes sharing a data dir can't clobber each other.
         tmp = self._tmp_path()
         faiss.write_index(clone, str(tmp))
+        with self.lock:
+            if ver != getattr(self, "_save_ver", 0):
+                # a newer save superseded this one; drop the stale tmp file
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                return
         os.replace(tmp, self.index_path)
 
     def _tmp_path(self) -> Path:
@@ -416,6 +428,7 @@ class ImageIndexer:
                 self.db.delete_file_ids([src_id])
 
         # 5. Apply deletions (paths that vanished from disk)
+        self._check_epoch(epoch)
         if deleted_ids:
             self.remove_vector_ids(deleted_ids)
             self.db.delete_file_ids(deleted_ids)
@@ -522,6 +535,9 @@ class ImageIndexer:
             # single failed insert can't shift ids onto the wrong vectors
             ids = []
             with self.lock:
+                # a reset/switch landing during the slow encode must not commit
+                # this batch after the wipe
+                self._check_epoch(epoch)
                 with self.db.transaction():
                     for row in rows:
                         try:
@@ -1008,19 +1024,21 @@ class ImageIndexer:
 
         chunk = 1000
         for start in range(0, len(ids), chunk):
-            batch_ids = []
-            vec_list = []
-            for i in ids[start:start + chunk]:
-                v = self._reconstruct_or_none(i)
-                if v is not None:
-                    batch_ids.append(i)
-                    vec_list.append(v)
-            if not batch_ids:
-                continue
-            vecs = np.stack(vec_list).astype(np.float32)
-            faiss.normalize_L2(vecs)
-            k = min(10, len(ids))
+            # reconstruct + search under the lock: HNSW is not safe for
+            # concurrent read while the worker adds vectors
             with self.lock:
+                batch_ids = []
+                vec_list = []
+                for i in ids[start:start + chunk]:
+                    v = self._reconstruct_or_none(i)
+                    if v is not None:
+                        batch_ids.append(i)
+                        vec_list.append(v)
+                if not batch_ids:
+                    continue
+                vecs = np.stack(vec_list).astype(np.float32)
+                faiss.normalize_L2(vecs)
+                k = min(10, len(ids))
                 scores, nn = self.index.search(vecs, k)
             for row_i, bid in enumerate(batch_ids):
                 for s, nid in zip(scores[row_i], nn[row_i]):
