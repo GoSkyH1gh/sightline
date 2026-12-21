@@ -4,12 +4,12 @@ Sightline is a local desktop app that indexes your photos, screenshots, and scan
 
 ## What it does
 
-- Indexes folders of images (jpg, jpeg, png, webp, bmp, gif) in the background, and keeps watching them for changes.
+- Indexes folders of images (jpg, jpeg, png, webp, bmp, gif) and documents (pdf, txt, md, docx) in the background, and keeps watching them for changes.
 - Natural-language search ("that screenshot with a blue graph") via CLIP embeddings.
-- Text-in-image search: OCR extracts text from screenshots and scans, searchable in combination with semantics.
+- Text-in-image search: OCR extracts text from screenshots, scans and documents, searchable in combination with semantics.
 - Search by image: drop a file into the window, or use "find similar" on any result.
-- Duplicate detection: exact copies (content hash) and near-duplicates (embedding similarity), with one-click cleanup to the recycle bin.
-- Library, timeline (grouped by month), and location clusters from EXIF GPS data.
+- The library grid has Relevance and Date (grouped by month) views, with folder/month/type filters.
+- Duplicate detection (Settings > Library): exact copies (content hash) and near-duplicates (embedding similarity), with one-click cleanup to the recycle bin.
 - Indexing jobs live in a persistent queue, so an interrupted run resumes after a restart.
 
 ## Architecture
@@ -29,7 +29,7 @@ backend/            Python FastAPI app, served by uvicorn in-process on
   main.py           API + auth
 ```
 
-Storage lives in the OS app-data dir (`%APPDATA%\\com.sightline.app\\index_data` in the desktop app, `backend/index_data/` in dev): a SQLite database, a FAISS HNSW vector index addressed by row id, and a thumbnail cache. Indexing writes checkpoints after every batch, so a crash loses at most one batch.
+Storage lives in the OS local app-data dir (`%LOCALAPPDATA%\\com.sightline.app\\index_data` in the desktop app, `backend/index_data/` in dev): a SQLite database, a FAISS HNSW vector index addressed by row id, and a thumbnail cache. Indexing writes checkpoints after every batch, so a crash loses at most one batch.
 
 **Security model:** the backend binds to `127.0.0.1` only and requires a per-launch bearer token (written to `index_data/.token`, mode 0600). The Tauri shell reads the token and hands it to the frontend via an IPC command; in browser dev mode (`SIGHTLINE_DEV=1`) the token is exposed at `/dev/token` for the Vite dev server. Nothing is reachable from the network.
 
@@ -63,19 +63,12 @@ powershell -File scripts/build-release.ps1
 ```
 
 There is no sidecar process: the shell embeds CPython (PyO3) and runs the
-FastAPI app with uvicorn on a thread inside the app itself. On every launch it
-picks a free 127.0.0.1 port and a fresh bearer token (passed to the backend via
-env, handed to the frontend only once `/status` answers with the launch's boot
-id), and captures backend stdout/stderr into `backend.log` in the data dir plus
-an in-memory ring the error screen reads.
-
-## Tests
-
-```bash
-cd backend && uv run pytest tests -q
-```
-
-The tests use a deterministic fake embedding model, so they run without downloading CLIP. They cover indexing (add/modify/move/duplicate), hybrid FTS search, duplicates, the job queue (including resume after a crash and cancellation), and the HTTP API (auth, indexing flow, thumbnails, trash).
+FastAPI app with uvicorn on a thread inside the app itself. On every launch the
+OS assigns a free 127.0.0.1 port (uvicorn binds port 0; the shell learns the port
+from the server's startup log line) and generates a fresh bearer token (passed to
+the backend via env, handed to the frontend only once `/status` answers with
+the launch's boot id), and backend stdout/stderr is captured into `backend.log`
+in the data dir plus an in-memory ring the error screen reads.
 
 ## API sketch
 
@@ -87,14 +80,30 @@ All endpoints except `/` require `Authorization: Bearer <token>`.
 | `GET /progress`, `GET /api/jobs` | live progress and job history |
 | `POST /search`, `/api/search-image`, `/api/search-similar` | text, image, and similar-image search |
 | `GET /api/files` | browse the library (`folder`, `month`, pagination) |
-| `GET /api/timeline`, `/api/locations` | timeline buckets, GPS clusters |
+| `GET /api/timeline` | month buckets for the Date view and month filter |
+| `GET /api/models`, `POST /api/model`, `POST /api/models/download`, `POST /api/models/delete` | list, switch, download, delete models |
+| `GET /api/settings`, `PUT /api/settings`, `GET /api/hardware` | settings and hardware info |
+| `GET /api/storage`, `POST /api/reset`, `POST /api/factory-reset`, `POST /api/compact` | storage stats, wipe index, full reset, index compaction |
+| `GET /api/render` | render one PDF page to JPEG |
+| `GET /api/file` | full row for one file (incl. OCR text) |
 | `GET /api/duplicates` | exact + near-duplicate groups |
 | `GET /api/thumb`, `/image` | thumbnails and full images |
 | `POST /api/trash` | move files to the recycle bin and drop them from the index |
 | `POST /api/remove-folder`, `/api/stop-indexing` | manage folders and cancel |
 
+## Tests
+
+```bash
+cd backend && uv run pytest -q                 # backend (fake embedding model, no downloads)
+cd frontend && pnpm ui:check                      # Playwright UI suite against a mocked backend
+bash scripts/embed_smoke.sh                       # boots the real in-process backend headless, requires EMBED_READY
+cd frontend && pnpm typecheck && pnpm lint && pnpm build
+cd src-tauri && cargo check --no-default-features
+```
+
+The backend tests use a deterministic fake embedding model, so they run without downloading CLIP. They cover indexing (add/modify/move/duplicate), hybrid FTS search, duplicates, corrupt/hostile data handling, the job queue (including resume after a crash and cancellation), and the HTTP API (auth, indexing flow, thumbnails, trash, model management). The UI suite uses generated fixtures only (`scripts/gen_fixtures.py`) — never personal photos.
+
 ## Limitations
 
-- Images only; PDF/document indexing is planned (render pages, OCR, index as documents).
 - The vector index is HNSW with tombstones; removals compact automatically once 10% of vectors are dead.
 - Windows-oriented for packaging and the DirectML provider, but the backend and UI are portable.
