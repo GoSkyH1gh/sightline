@@ -56,6 +56,46 @@ def _ps_json(script: str, timeout: int = 10) -> list | None:
         return None
 
 
+def _dxdiag_vram() -> dict:
+    """True display memory per adapter from dxdiag (runs only when needed).
+
+    Win32_VideoController.AdapterRAM silently caps at 4 GB on bigger cards and
+    some drivers leave the registry qwMemorySize empty, so when the best value
+    we have is <= 4 GB we ask dxdiag, which reports the real amount.
+    """
+    import re
+    import subprocess
+    import tempfile
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as f:
+            tmp = f.name
+        try:
+            subprocess.run(["dxdiag", "/t", tmp], capture_output=True, timeout=45)
+            with open(tmp, encoding="utf-8", errors="ignore") as f:
+                text = f.read()
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    except Exception:
+        return {}
+    out = {}
+    for block in text.split("---------------"):
+        m_name = re.search(r"Card name\s*:\s*(.+)", block)
+        if not m_name:
+            continue
+        name = m_name.group(1).strip()
+        # Dedicated Memory is the VRAM; Display Memory adds shared system
+        # memory on AMD cards and over-reports
+        m_ded = re.search(r"Dedicated Memory\s*:\s*(\d+)\s*MB", block)
+        m_disp = re.search(r"Display Memory\s*:\s*(\d+)\s*MB", block)
+        m_mem = m_ded or m_disp
+        if m_mem:
+            out[name] = round(int(m_mem.group(1)) / 1024, 1)
+    return out
+
+
 def _gpu() -> dict | None:
     """Largest video adapter on Windows; None elsewhere.
 
@@ -86,6 +126,14 @@ def _gpu() -> dict | None:
         by_name[name] = cur
     if not by_name:
         return None
+    # AdapterRAM caps at 4 GB; if nothing better was found, ask dxdiag once
+    if max(g["vram_gb"] for g in by_name.values()) <= 4:
+        for name, vram in _dxdiag_vram().items():
+            cur = by_name.get(name)
+            if cur is None:
+                by_name[name] = {"name": name, "vram_gb": vram}
+            else:
+                cur["vram_gb"] = max(cur["vram_gb"], vram)
     best = max(by_name.values(), key=lambda g: g["vram_gb"])
     return best if best["vram_gb"] > 0 else None
 
@@ -114,10 +162,10 @@ def recommend(hw: dict | None = None) -> dict:
     gpu = hw.get("gpu")
     ram = hw.get("ram_gb") or 0
     vram = (gpu or {}).get("vram_gb") or 0
-    if hw.get("directml") and gpu and vram >= 12 and ram >= 32:
+    if hw.get("directml") and gpu and vram >= 12 and ram >= 24:
         return {
             "model": MODEL_OPTIONS[2]["id"], "device": "directml",
-            "reason": (f"Strong GPU detected ({gpu['name']}, {vram} GB VRAM) with {ram} GB RAM "
+            "reason": (f"Strong GPU detected ({gpu['name']}, {vram} GB VRAM) with {ram} GB RAM."
                        ". The highest-quality model runs fast here."),
         }
     if hw.get("directml") and gpu:

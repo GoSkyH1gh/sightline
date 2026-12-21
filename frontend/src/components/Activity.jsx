@@ -4,7 +4,12 @@ import { Activity as ActivityIcon, Pause, Play, Square, FolderPlus, FolderX } fr
 
 import { EmptyState } from './States'
 
-const JOB_TYPE_LABELS = { index_folder: 'Index folder', remove_folder: 'Remove folder' }
+const JOB_TYPE_LABELS = {
+  index_folder: 'Index folder',
+  remove_folder: 'Remove folder',
+  switch_model: 'Switch model',
+  compact: 'Rebuild search index',
+}
 const JOB_ICONS = { index_folder: FolderPlus, remove_folder: FolderX }
 
 const PHASE_LABELS = {
