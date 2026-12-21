@@ -115,7 +115,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
           {loading
             ? 'Checking\u2026'
             : loadFailed
-              ? "couldn't load"
+              ? "Couldn't load"
             : `${groups.length} group${groups.length === 1 ? '' : 's'}${data?.capped ? ` (first ${data.scanned_files.toLocaleString()} files scanned)` : ''}`}
         </span>
       </div>
@@ -142,10 +142,10 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
               type="button"
               className="btn btn-danger btn-sm"
               disabled={busy}
-              aria-label={armed === key ? 'Confirm: trash all but the first file' : `Trash all but the first of ${g.count} files`}
+              aria-label={armed === key ? 'Confirm: move all but the first file to the recycle bin' : `Move all but the first of ${g.count} files to the recycle bin`}
               onClick={() => askOrTrash(g, key)}
             >
-              <Trash2 size={13} /> {armed === key ? 'Click again to confirm' : 'Trash all but first'}
+              <Trash2 size={13} /> {armed === key ? 'Click again to confirm' : 'Move duplicates to the recycle bin'}
             </button>
           </div>
           <div className="dup-thumbs">

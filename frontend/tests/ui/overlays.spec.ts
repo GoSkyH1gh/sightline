@@ -40,8 +40,8 @@ for (const [w, h] of SIZES) {
       await expectNoPageHScroll(page)
 
       // nested select inside the popover also stays inside the window
-      await page.getByRole('button', { name: 'Folder', exact: true }).evaluate((el) => (el as HTMLElement).click())
-      const listbox = page.getByRole('listbox', { name: 'Folder', exact: true })
+      await page.getByRole('button', { name: /^\s*Folder\b/ }).evaluate((el) => (el as HTMLElement).click())
+      const listbox = page.getByRole('listbox', { name: /^\s*Folder\b/ })
       await expect(listbox).toBeVisible()
       await expectInsideWindow(page, listbox, 'folder listbox')
       await page.keyboard.press('Escape')
@@ -58,14 +58,14 @@ for (const [w, h] of SIZES) {
       await expect(heading).toBeVisible()
       await expect(page.locator('.settings-view')).toBeVisible()
       await page.getByRole('button', { name: 'Search quality', exact: true }).click()
-      const deviceBtn = page.getByRole('button', { name: 'Device', exact: true })
+      const deviceBtn = page.getByRole('button', { name: /^\s*Device\b/ })
       await deviceBtn.scrollIntoViewIfNeeded() // a user scrolls to reach the control first
       await page.waitForTimeout(100)
       const titleBefore = await heading.boundingBox()
       // el.click() so Playwright's own scroll-into-view before a real click
       // can't move the page; we are testing that the overlay itself shifts nothing
       await deviceBtn.evaluate((el) => (el as HTMLElement).click())
-      const listbox = page.getByRole('listbox', { name: 'Device', exact: true })
+      const listbox = page.getByRole('listbox', { name: /^\s*Device\b/ })
       await expect(listbox).toBeVisible()
       await expectInsideWindow(page, listbox, 'device listbox')
       expectSameBox(await heading.boundingBox(), titleBefore, 'settings heading')

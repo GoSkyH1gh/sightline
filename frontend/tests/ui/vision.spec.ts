@@ -47,7 +47,7 @@ test('default view is Date (month headers) without a query and Relevance with on
   await expect(page.getByRole('heading', { name: 'Your photos' })).toBeVisible()
   // browse mode groups under sticky month headers
   await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
-  const viewBtn = page.getByRole('button', { name: 'View', exact: true })
+  const viewBtn = page.getByRole('button', { name: /^\s*View\b/ })
   await expect(viewBtn).toContainText('Date')
 
   await page.getByRole('searchbox', { name: 'Search your files' }).fill('photo')
@@ -61,14 +61,14 @@ test('view choice persists across reload', async ({ page }) => {
   await installMock(page, { onboarded: true })
   await page.goto('/')
   await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
-  const viewBtn = page.getByRole('button', { name: 'View', exact: true })
+  const viewBtn = page.getByRole('button', { name: /^\s*View\b/ })
   await viewBtn.click()
   await page.getByRole('option', { name: 'Relevance' }).click()
   await expect(viewBtn).toContainText('Relevance')
   await await expect.poll(async () => await page.evaluate(() => localStorage.getItem('sightline.view'))).toBe('relevance')
   await page.reload()
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'View', exact: true })).toContainText('Relevance')
+  await expect(page.getByRole('button', { name: /^\s*View\b/ })).toContainText('Relevance')
 })
 
 test('right-click on a photo opens a context menu inside the window; Esc closes it', async ({ page }) => {
@@ -156,7 +156,7 @@ test('folder filter shows a removable chip in the grid header', async ({ page })
   await page.goto('/')
   await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: /Filters/ }).click()
-  await page.getByRole('button', { name: 'Folder', exact: true }).click()
+  await page.getByRole('button', { name: /^\s*Folder\b/ }).click()
   // first option is 'All folders'; pick an actual folder
   await page.getByRole('option').nth(1).click()
   const chip = page.locator('.gallery-head .filter-chip')

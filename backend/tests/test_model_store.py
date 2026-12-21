@@ -24,16 +24,18 @@ def test_repo_dir_layout(tmp_path):
 
 
 def test_is_installed_requires_weights(tmp_path):
-    # a partial download (only config.json) is NOT installed
+    # a partial download (only config.json, or weights without config) is NOT installed
     _make_snapshot(tmp_path, "org/m", {"config.json": b"{}"})
     assert model_store.is_installed(tmp_path, "org/m") is False
+    _make_snapshot(tmp_path, "org/p", {"model.safetensors": b"xx"})
+    assert model_store.is_installed(tmp_path, "org/p") is False
     # weights make it installed
     _make_snapshot(tmp_path, "org/m", {"config.json": b"{}", "model.safetensors": b"xx"})
     assert model_store.is_installed(tmp_path, "org/m") is True
     # sharded pytorch weights or a pre-exported onnx model count too
-    _make_snapshot(tmp_path, "org/n", {"pytorch_model-00001-of-00002.bin": b"xx"})
+    _make_snapshot(tmp_path, "org/n", {"pytorch_model-00001-of-00002.bin": b"xx", "config.json": b"{}"})
     assert model_store.is_installed(tmp_path, "org/n") is True
-    _make_snapshot(tmp_path, "org/o", {"onnx/model.onnx": b"xx"})
+    _make_snapshot(tmp_path, "org/o", {"onnx/model.onnx": b"xx", "config.json": b"{}"})
     assert model_store.is_installed(tmp_path, "org/o") is True
 
 
@@ -42,9 +44,9 @@ def test_list_models_reports_state(tmp_path):
         {"id": "a", "repo": "org/a", "label": "A", "size": "~1 MB", "hint": ""},
         {"id": "b", "repo": "org/b", "label": "B", "size": "~2 MB", "hint": ""},
     ]
-    _make_snapshot(tmp_path, "org/a", {"model.safetensors": b"x" * 2048})
+    _make_snapshot(tmp_path, "org/a", {"model.safetensors": b"x" * 2048, "config.json": b"{}"})
     models = model_store.list_models(tmp_path, options, active_model="a")
-    assert models[0]["installed"] is True and models[0]["bytes"] == 2048 and models[0]["active"] is True
+    assert models[0]["installed"] is True and models[0]["bytes"] == 2050 and models[0]["active"] is True
     assert models[1]["installed"] is False and models[1]["bytes"] == 0 and models[1]["active"] is False
 
 
@@ -58,7 +60,7 @@ def test_delete_model(tmp_path):
 
 
 def test_ensure_downloaded_skips_installed(tmp_path, monkeypatch):
-    _make_snapshot(tmp_path, "org/a", {"model.safetensors": b"x"})
+    _make_snapshot(tmp_path, "org/a", {"model.safetensors": b"x", "config.json": b"{}"})
     called = []
 
     def fake_hf(*a, **k):  # must not be reached
@@ -132,14 +134,14 @@ def test_ensure_downloaded_skips_pytorch_bin_when_safetensors_present(tmp_path, 
 
 
 def test_ensure_downloaded_prunes_stale_pytorch_bin_on_existing_install(tmp_path, monkeypatch):
-    _patch_hf(monkeypatch, {"model.safetensors": b"s" * 100, "pytorch_model.bin": b"p" * 100})
+    _patch_hf(monkeypatch, {"model.safetensors": b"s" * 100, "pytorch_model.bin": b"p" * 100, "config.json": b"{}"})
     model_store.ensure_downloaded("org/m", tmp_path)
-    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 100
+    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 102
     # simulate an older install that still has the .bin next to the safetensors
     snap = model_store.repo_dir(tmp_path, "org/m") / "snapshots" / "abc"
     (snap / "pytorch_model.bin").write_bytes(b"p" * 100)
-    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 200
+    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 202
     model_store.ensure_downloaded("org/m", tmp_path)  # installed path prunes
     assert not (snap / "pytorch_model.bin").exists()
-    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 100
+    assert model_store.dir_size(model_store.repo_dir(tmp_path, "org/m")) == 102
     assert model_store.is_installed(tmp_path, "org/m") is True

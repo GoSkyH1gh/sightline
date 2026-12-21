@@ -21,7 +21,9 @@ export function applyTheme(pref: ThemePref): void {
 }
 
 export function setThemePref(pref: ThemePref): void {
-  localStorage.setItem(KEY, pref)
+  try {
+    localStorage.setItem(KEY, pref)
+  } catch { /* storage disabled/quota: apply for this session only */ }
   applyTheme(pref)
 }
 

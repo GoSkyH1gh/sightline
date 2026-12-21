@@ -61,8 +61,16 @@ class FolderWatcher:
 
     def start(self):
         self.observer.start()
-        for folder in self.indexer.indexed_folders:
-            self.add_watch(folder)
+        # honor the auto_watch setting across restarts: with it off, folders are
+        # only scanned when the user (re-)indexes them manually
+        auto = True
+        try:
+            auto = bool(self.indexer.db.get_setting("auto_watch", True))
+        except Exception:
+            pass
+        if auto:
+            for folder in self.indexer.indexed_folders:
+                self.add_watch(folder)
 
     def stop(self):
         with self._debounce_lock:

@@ -111,6 +111,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
               className="icon-btn"
               aria-label="Find similar images"
               title="Find similar images"
+              tabIndex={tabIndex ?? 0}
               onClick={() => onSimilar(item)}
             >
               <ScanSearch size={14} />
@@ -122,6 +123,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
               className="icon-btn"
               aria-label="Open in folder"
               title="Open in folder"
+              tabIndex={tabIndex ?? 0}
               onClick={() => onReveal(item)}
             >
               <FolderOpen size={14} />

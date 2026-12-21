@@ -55,9 +55,9 @@ export default function LibrarySection({
         <button type="button" className="btn" onClick={onAddClick} title="Pick a folder with the system dialog">
           <FolderPlus size={14} /> Browse folders
         </button>
-        <label className="ocr-toggle" title="Extract text inside images (OCR). Slower on big folders; turn off if you only need visual search.">
+        <label className="ocr-toggle" title="Extract text inside images. Slower on big folders; turn off if you only need visual search.">
           <input type="checkbox" checked={ocrOnIndex} onChange={(e) => setOcrOnIndex(e.target.checked)} />
-          Text (OCR)
+          Text in images
         </label>
       </div>
 

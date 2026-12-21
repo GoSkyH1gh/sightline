@@ -139,6 +139,9 @@ function Overlay({ label, onClose, children }: { label: string; onClose: () => v
   )
 }
 
+const msgsTitle = (coarse: string): string =>
+  ({ running: 'Indexing', paused: 'Paused', queued: 'Indexing queued', failed: 'Indexing failed' } as Record<string, string>)[coarse] ?? coarse
+
 export default function App() {
   const [ready, setReady] = useState(false)
   const [fatal, setFatal] = useState<Error | null>(null)
@@ -254,8 +257,10 @@ export default function App() {
     if (!hashReadyRef.current) return
     const params = filtersToParams(queryRef.current, filters, userView)
     window.history.replaceState(null, '', `#/${params.toString() ? `?${params}` : ''}`)
-    localStorage.setItem(FILTERS_KEY, JSON.stringify(filters))
-    if (userView) localStorage.setItem(VIEW_KEY, userView)
+    try {
+      localStorage.setItem(FILTERS_KEY, JSON.stringify(filters))
+      if (userView) localStorage.setItem(VIEW_KEY, userView)
+    } catch { /* storage disabled/quota: session-only prefs are fine */ }
   }, [filters, userView])
 
   const connect = useCallback(async () => {
@@ -382,6 +387,27 @@ export default function App() {
     return () => { cancelled = true; clearTimeout(timer ?? undefined); document.removeEventListener('visibilitychange', onVis) }
   }, [ready])
 
+  // announce indexing status transitions (not every 2.5 s poll) to screen
+  // readers, and reflect the state in the window title for Alt+Tab
+  const prevCoarseRef = useRef('')
+  useEffect(() => {
+    const active = (jobs || []).filter((j) => j.status === 'pending' || j.status === 'running')
+    const failed = (jobs || []).some((j) => j.status === 'failed')
+    const running = active.find((j) => j.status === 'running')
+    const coarse = running ? (running.phase === 'paused' ? 'paused' : 'running')
+      : active.length > 0 ? 'queued' : failed ? 'failed' : 'idle'
+    const prev = prevCoarseRef.current
+    if (prev && prev !== coarse) {
+      const msgs: Record<string, string> = {
+        running: 'Indexing started', paused: 'Indexing paused', queued: 'Indexing queued',
+        failed: 'Indexing failed', idle: 'Indexing finished',
+      }
+      setLiveMsg(msgs[coarse] ?? coarse)
+    }
+    prevCoarseRef.current = coarse
+    document.title = coarse === 'idle' ? 'Sightline' : `Sightline - ${msgsTitle(coarse)}`
+  }, [jobs])
+
   // ------------------------------------------------------------------ search
 
   interface RunSearchOpts { hybrid?: boolean; folder?: string; filters?: Filters; fromHash?: boolean }
@@ -415,7 +441,7 @@ export default function App() {
       rawResultsRef.current = results
       results = applyFilters(results, f)
       setSearch({ query, results, loading: false, error: null })
-      setLiveMsg(`${results.length} result${results.length === 1 ? '' : 's'} for \u201C${query}\u201D`)
+      setLiveMsg(`${results.length} match${results.length === 1 ? '' : 'es'} for \u201C${query}\u201D`)
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
       setSearch((s) => ({ ...s, loading: false, error: e as Error }))
@@ -477,7 +503,7 @@ export default function App() {
         if (seq !== searchSeqRef.current) return
         rawResultsRef.current = results
         setSearch({ query: '', results, loading: false, error: null })
-        setLiveMsg(`${results.length} visually similar images`)
+        setLiveMsg(`${results.length} similar photos`)
       } catch (e) {
         if ((e as Error).name === 'AbortError') return
         setSearch({ query: '', results: null, loading: false, error: e as Error })
@@ -507,7 +533,7 @@ export default function App() {
         if (seq !== searchSeqRef.current) return
         rawResultsRef.current = results
         setSearch({ query: '', results, loading: false, error: null })
-        setLiveMsg(`Found ${results.length} similar images`)
+        setLiveMsg(`${results.length} similar photos`)
       } catch (e) {
         if ((e as Error).name === 'AbortError') return
         setSearch((s) => ({ ...s, loading: false, error: e as Error }))
@@ -568,7 +594,7 @@ export default function App() {
       toast.success('Indexing started in the background')
       api.updateSettings({ onboarded: true }).then(setSettings).catch(() => {})
     } catch {
-      toast.error(`Couldn't index that folder. Check the path exists and try again.`)
+      toast.error(`Couldn't index that folder. Check the path exists and try again`)
     } finally {
       folderBusyRef.current.delete(path)
     }
@@ -584,7 +610,7 @@ export default function App() {
         setFilters((f) => ({ ...f, folder: '' }))
       }
     } catch {
-      toast.error(`Couldn't remove that folder from the index. Try again.`)
+      toast.error(`Couldn't remove that folder from the index. Try again`)
     } finally {
       folderBusyRef.current.delete(folder)
     }
@@ -597,7 +623,7 @@ export default function App() {
       await api.indexFolder(folder, ocrOnIndex)
       toast.success('Re-indexing queued for this folder')
     } catch {
-      toast.error(`Couldn't re-index that folder. Check it's still there and try again.`)
+      toast.error(`Couldn't re-index that folder. Check it's still there and try again`)
     } finally {
       folderBusyRef.current.delete(folder)
     }
@@ -651,7 +677,7 @@ export default function App() {
       setModels((m) => (m ? { ...m, active: r.settings.model, models: m.models.map((x) => ({ ...x, active: x.id === r.settings.model })) } : m))
       toast.success('Model switch queued. Your folders will be re-indexed with the new model.')
     } catch (e) {
-      toast.error(`Couldn't switch the model. Try again in a moment.`)
+      toast.error(`Couldn't switch the model. Try again in a moment`)
       throw e
     } finally {
       switchBusyRef.current = false
@@ -785,7 +811,7 @@ export default function App() {
         return
       }
     }
-    toast.success('Removed from the index; the file itself was not touched')
+    toast.success('Removed from the index (the file itself was not touched)')
     // drop it from whatever is on screen right now
     setSearch((s) => s.results ? { ...s, results: s.results.filter((r) => r.image_path !== item.image_path) } : s)
     setLibrary((l) => ({ ...l, files: l.files.filter((f) => f.image_path !== item.image_path), total: Math.max(0, l.total - 1) }))
@@ -796,7 +822,7 @@ export default function App() {
     const n = res.trashed.length
     const perm = res.deleted?.length ?? 0
     if (perm > 0) {
-      toast.success(`Moved ${n - perm} file${n - perm === 1 ? '' : 's'} to the recycle bin; permanently deleted ${perm} (recycle bin unavailable)`)
+      toast.success(`Moved ${n - perm} file${n - perm === 1 ? '' : 's'} to the recycle bin (${perm} permanently deleted, recycle bin unavailable)`)
     } else {
       toast.success(`Moved ${n} file${n === 1 ? '' : 's'} to the recycle bin`)
     }
@@ -1325,13 +1351,13 @@ export default function App() {
         {(search.query || hasResults) && (
           <div className="gallery-head">
             <h1 className="gallery-title">
-              {search.query ? `Results for \u201C${search.query}\u201D` : 'Similar images'}
+              {search.query ? `Results for \u201C${search.query}\u201D` : 'Similar photos'}
             </h1>
             <span className="gallery-sub">
               {search.loading
-                ? 'searching\u2026'
+                ? 'Searching\u2026'
                 : searchFailed
-                  ? 'search failed'
+                  ? 'Search failed'
                   : `${(search.results?.length ?? 0).toLocaleString()} ${search.results?.length === 1 ? 'match' : 'matches'}`}
             </span>
             {filters.folder && (

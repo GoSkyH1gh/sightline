@@ -38,6 +38,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
   const listRef = useRef<HTMLUListElement>(null)
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
   const optId = (i: number) => `sel-${uid}-${i}`
+  const listboxId = `sel-${uid}-list`
 
   const current = options.find((o) => o.value === value)
   const currentIndex = Math.max(0, options.findIndex((o) => o.value === value))
@@ -156,9 +157,10 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
       <button
         type="button"
         className="select-btn"
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ? `${ariaLabel}: ${current ? current.label : 'None'}` : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
         aria-activedescendant={open && highlight >= 0 ? optId(highlight) : undefined}
         disabled={disabled}
         onClick={() => { if (open) { setOpen(false); setHighlight(-1) } else openMenu() }}
@@ -169,6 +171,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
       </button>
       {open && (
         <ul
+          id={listboxId}
           className={`select-list${dropUp ? ' drop-up' : ''}`}
           role="listbox"
           aria-label={ariaLabel}

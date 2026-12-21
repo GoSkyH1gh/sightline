@@ -21,21 +21,7 @@ interface IndexStatusProps {
  * "Paused"), amber while active. Clicking opens a small popover with the
  * active jobs and Pause/Resume/Stop controls. Replaces the Activity page.
  */
-const PHASE_LABELS: Record<string, string> = {
-  starting: 'Starting',
-  queued: 'Queued',
-  scanning: 'Finding files',
-  hashing: 'Checking files',
-  embedding: 'Understanding images',
-  processing: 'Processing files',
-  saving: 'Saving the index',
-  ocr: 'Reading text in images',
-  paused: 'Paused',
-  done: 'Done',
-  failed: 'Failed',
-  cancelled: 'Cancelled',
-}
-const phaseLabel = (phase: string): string => PHASE_LABELS[phase] ?? phase
+import { phaseLabel } from '../format'
 
 function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAll, onRetry }: IndexStatusProps) {
   const [open, setOpen] = useState(false)
@@ -64,7 +50,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
         className={`index-status${active ? ' active' : ''}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        title="Indexing status. Click for details."
+        title="Indexing status"
         onClick={() => setOpen((o) => !o)}
       >
         {text}

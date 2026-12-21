@@ -46,7 +46,7 @@ test('duplicates: rows use the backend shape; a duplicate opens in the viewer an
   await page.keyboard.press('Escape')
   await expect(viewer).toHaveCount(0)
   // trash the group (arm, then a deliberate confirm click past the double-click threshold)
-  const trash = dups.getByRole('button', { name: /trash all but the first/i }).first()
+  const trash = dups.getByRole('button', { name: /all but the first/i }).first()
   await trash.click()
   await page.waitForTimeout(500)
   await trash.click()
@@ -60,7 +60,7 @@ test('similar-image results offer a way back to the library and show match badge
   await page.getByRole('searchbox', { name: 'Search your files' }).fill('photo')
   await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
   await page.locator('.grid button.thumb').first().locator('..').getByRole('button', { name: 'Find similar images' }).click()
-  await expect(page.locator('.gallery-head')).toContainText('Similar images', { timeout: 20_000 })
+  await expect(page.locator('.gallery-head')).toContainText('Similar photos', { timeout: 20_000 })
   // match-strength badges on similar results too
   await expect(page.locator('.grid .thumb-badge', { hasText: /match/ }).first()).toBeVisible({ timeout: 20_000 })
   // and a way back to the whole library
@@ -88,7 +88,7 @@ test('re-searching over stale results shows a busy indication', async ({ page })
   await expect(page.locator('.grid button.thumb').first()).toBeVisible()
   // type more: old results stay, but the UI says it's searching
   await search.fill('photos')
-  await expect(page.locator('.gallery-sub')).toContainText(/searching/i)
+  await expect(page.locator('.gallery-sub')).toContainText(/Searching/i)
   await expect(page.locator('.grid')).toHaveAttribute('aria-busy', 'true')
   await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
 })
@@ -101,7 +101,7 @@ test('similar-image search clears a stale ?q= from the URL', async ({ page }) =>
   await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
   expect(page.url()).toContain('q=photo')
   await page.locator('.grid button.thumb').first().locator('..').getByRole('button', { name: 'Find similar images' }).click()
-  await expect(page.locator('.gallery-head')).toContainText('Similar images', { timeout: 20_000 })
+  await expect(page.locator('.gallery-head')).toContainText('Similar photos', { timeout: 20_000 })
   expect(page.url(), `url has no stale query param, got ${page.url()}`).not.toContain('q=')
 })
 

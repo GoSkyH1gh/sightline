@@ -106,6 +106,7 @@ def save(db, patch: dict[str, Any]) -> dict[str, Any]:
     clean = {}
     for key, value in patch.items():
         clean[key] = validate(key, value)
-    for key, value in clean.items():
-        db.set_setting(key, value)
+    with db.transaction():
+        for key, value in clean.items():
+            db.set_setting(key, value, commit=False)
     return load_all(db)

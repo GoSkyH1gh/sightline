@@ -227,7 +227,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
         </p>
 
         <fieldset className="model-options">
-          <legend className="visually-hidden">Embedding model</legend>
+          <legend className="visually-hidden">Search model</legend>
           {options.map((o) => {
             const isRec = recommended?.model === o.id
             return (

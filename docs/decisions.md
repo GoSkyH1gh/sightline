@@ -15,3 +15,4 @@ Non-obvious choices made while working unattended. Two lines max each: what, why
 - Onboarding "Finish without indexing" passes the selected model+device (it used to discard them); a picked model must never be silently dropped. (2026-12-21)
 - Corrupt state on disk is quarantined with a .corrupt-<ts> suffix (db file, faiss index, model dir) and rebuilt fresh, instead of crashing or silently serving garbage. (2026-12-21)
 - Document viewer (PDF/doc text side panel) is kept even though VISION.md focuses on photos — documents are indexed and searchable, so viewing them in-app is the coherent choice. (2026-12-21)
+- is_installed now requires weights + config.json (a weights-only partial download is not loadable and used to wedge model switching until restart); test fixtures updated to match the stricter contract. (2026-12-22)

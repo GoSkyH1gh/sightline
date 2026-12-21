@@ -17,7 +17,7 @@ import type {
 import type { OnboardingHardware } from './States'
 import type { ThemePref } from '../theme'
 
-import { fmtBytes } from '../format'
+import { fmtBytes, phaseLabel } from '../format'
 
 import pkg from '../../package.json'
 import licenses from '../licenses.json'
@@ -326,8 +326,8 @@ export default function Settings({
           {section === 'model' && (
             <SectionCard
               icon={Cpu}
-              title="Model & performance"
-              description="Models download from Hugging Face into the app's data folder on first use and run fully locally. Switching the active model re-indexes your folders."
+              title="Search quality"
+              description="Models are downloaded once on first use and run fully locally. Switching the active model re-indexes your folders."
             >
               <Row label="Running on" hint="Where search runs right now.">
                 <span className="setting-stat">{status?.device_label ?? '…'}</span>
@@ -382,7 +382,7 @@ export default function Settings({
                             <div style={pct === null ? undefined : { width: `${pct}%` }} />
                           </div>
                           <span className="model-card-phase">
-                            {activeJob.phase}{activeJob.total > 0 ? `, ${fmtBytes(activeJob.processed)} of ${fmtBytes(activeJob.total)}` : ''}
+                            {phaseLabel(activeJob.phase)}{activeJob.total > 0 ? `, ${fmtBytes(activeJob.processed)} of ${fmtBytes(activeJob.total)}` : ''}
                           </span>
                         </div>
                       )}
@@ -479,7 +479,7 @@ export default function Settings({
               description="How new folders are processed when you add them."
             >
               <Row
-                label="Read text inside images (OCR)"
+                label="Read text inside images"
                 hint="Lets you search for words visible in screenshots and scans. Slower on big folders; the Match text in images toggle in the search row overrides this per search."
               >
                 <Toggle
@@ -526,7 +526,7 @@ export default function Settings({
             >
               <Row
                 label="Match text in images"
-                hint="Also match words found inside images and documents (OCR / extracted text), not just visual similarity."
+                hint="Also match words found inside images and documents (extracted text), not just visual similarity."
               >
                 <Toggle
                   label="Enable text match by default"
@@ -589,7 +589,7 @@ export default function Settings({
               title="Storage & privacy"
               description="The whole index lives in one folder on this device and can be wiped at any time."
             >
-              <Row label="Data folder" hint="Database, vector index and thumbnails live here.">
+              <Row label="Data folder" hint="Everything Sightline stores lives in this folder on this device.">
                 <div className="setting-path">
                   <code>{storage?.data_dir ?? '…'}</code>
                   <button type="button" className="btn btn-sm" onClick={onOpenDataDir} disabled={!storage}>
@@ -601,7 +601,7 @@ export default function Settings({
                 <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} indexed files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}${storage.num_tombstones ? `, ${storage.num_tombstones.toLocaleString()} pending removal` : ''}`}>
                   <span className="setting-stat">
                     <strong>{fmtBytes(storage.total_bytes)} total</strong> on this device
-                    ({fmtBytes(storage.db_bytes)} library data, {fmtBytes(storage.vector_bytes)} search index, {fmtBytes(storage.thumbs_bytes)} thumbnails, {fmtBytes(storage.models_bytes ?? 0)} models){' '}
+                    ({([['library data', storage.db_bytes], ['search data', storage.vector_bytes], ['thumbnails', storage.thumbs_bytes], ['models', storage.models_bytes ?? 0]] as [string, number][]).filter(([, b]) => b > 0).map(([l, b]) => `${fmtBytes(b)} ${l}`).join(', ')}){' '}
                     <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
                       <RotateCcw size={13} />
                     </button>
@@ -663,7 +663,7 @@ export default function Settings({
                 <Row label="Sightline" hint="Local-first visual search for your photos, screenshots and documents.">
                   <span className="setting-stat">v{pkg.version}</span>
                 </Row>
-                <Row label="Embedding model" hint="Model used for visual search and similarity.">
+                <Row label="Search model" hint="Model used for visual search and similarity.">
                   <span className="setting-stat">{activeModelLabel}</span>
                 </Row>
                 <Row label="Privacy" hint="Files and the search index stay on this device. Nothing is uploaded.">

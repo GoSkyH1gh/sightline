@@ -90,11 +90,12 @@ class ImageIndexer:
                 tmp.unlink()
             except OSError:
                 pass
-        for tmp in self.thumbs_dir.glob(".*.tmp"):
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
+        for pattern in (".*.tmp", ".*.tmp.jpg"):  # thumb writers use .<hash>.<pid>-<ns>.tmp.jpg
+            for tmp in self.thumbs_dir.glob(pattern):
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
     # ------------------------------------------------------------------ utils
 
@@ -288,7 +289,8 @@ class ImageIndexer:
                 except OSError:
                     pass
                 return
-        os.replace(tmp, self.index_path)
+            # rename under the lock so a stale clone can never win the race
+            os.replace(tmp, self.index_path)
 
     def _tmp_path(self) -> Path:
         self._tmp_seq = getattr(self, "_tmp_seq", 0) + 1
@@ -714,7 +716,7 @@ class ImageIndexer:
             return name
         im = img.convert("RGB")
         im.thumbnail((size, size), Image.Resampling.LANCZOS)
-        tmp = self.thumbs_dir / f".{content_hash}.tmp.jpg"
+        tmp = self.thumbs_dir / f".{content_hash}.{os.getpid()}-{time.time_ns()}.tmp.jpg"
         im.save(tmp, format="JPEG", quality=82, progressive=True, optimize=True)
         tmp.replace(out)
         return name
@@ -738,7 +740,7 @@ class ImageIndexer:
                 break
             d.rectangle([58, y, 58 + w, y + 9], fill=(88, 93, 108))
             y += 24
-        tmp = self.thumbs_dir / f".{content_hash}.tmp.jpg"
+        tmp = self.thumbs_dir / f".{content_hash}.{os.getpid()}-{time.time_ns()}.tmp.jpg"
         img.save(tmp, format="JPEG", quality=85)
         tmp.replace(out)
         return name

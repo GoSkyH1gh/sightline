@@ -8,6 +8,7 @@ reach the index. In dev mode (SIGHTLINE_DEV=1) the token is also exposed at
 
 import json
 import os
+import shutil
 import re
 import platform
 import secrets
@@ -188,6 +189,24 @@ def _acquire_data_dir_lock(data_dir: Path):
         return f
 
 
+def _load_clip_model(name: str, resolved: str):
+    """Load a model from the local cache; a corrupt or half-downloaded dir is
+    quarantined and re-downloaded once (same recovery as boot)."""
+    repo = settings_mod.repo_for_id(name)
+    try:
+        return CLIPModel(model_name=name, device=resolved, hf_repo=repo, cache_folder=str(MODELS_DIR))
+    except Exception as load_err:
+        print(f"[model] Could not load {repo} from the local cache ({load_err}); re-downloading")
+        repo_path = model_store.repo_dir(MODELS_DIR, repo)
+        if repo_path.exists():
+            try:
+                os.rename(repo_path, repo_path.with_name(repo_path.name + f".corrupt-{int(time.time())}"))
+            except OSError:
+                pass
+        model_store.ensure_downloaded(repo, MODELS_DIR)
+        return CLIPModel(model_name=name, device=resolved, hf_repo=repo, cache_folder=str(MODELS_DIR))
+
+
 @app.on_event("startup")
 async def startup_event():
     global db, queue, model, indexer, watcher
@@ -204,12 +223,20 @@ async def startup_event():
     try:
         # create with 0600 from the start: write_text+chmod leaves a window
         # where the bearer token is world-readable
-        fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # tmp + rename so a kill mid-write can't leave a zero-byte token file
+        tmp_token = TOKEN_FILE.with_name(TOKEN_FILE.name + ".tmp")
+        fd = os.open(tmp_token, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(TOKEN)
-        os.chmod(TOKEN_FILE, 0o600)  # in case the file pre-existed looser
+        os.chmod(tmp_token, 0o600)
+        os.replace(tmp_token, TOKEN_FILE)
     except OSError as e:
         print(f"[startup] Could not write the token file {TOKEN_FILE}: {e}")
+
+    # remove model-seed temp dirs left by a killed first run
+    if MODELS_DIR.exists():
+        for stale in MODELS_DIR.glob("models--*.seeding-*"):
+            shutil.rmtree(stale, ignore_errors=True)
 
     boot_progress("db", -1, "Opening your library")
     db = Database(DATA_DIR / "sightline.db")
@@ -242,22 +269,7 @@ async def startup_event():
 
                 model_store.ensure_downloaded(repo, MODELS_DIR, progress=_dl_progress)
             boot_progress("load-model", -1, f"Loading the model into memory ({label})")
-            try:
-                model = CLIPModel(model_name=model_name, device=resolved_device,
-                                  hf_repo=repo, cache_folder=str(MODELS_DIR))
-            except Exception as load_err:
-                # a corrupt or half-downloaded model dir would crash every boot;
-                # quarantine it and re-download once
-                print(f"[model] Could not load {repo} from the local cache ({load_err}); re-downloading")
-                repo_path = model_store.repo_dir(MODELS_DIR, repo)
-                if repo_path.exists():
-                    try:
-                        os.rename(repo_path, repo_path.with_name(repo_path.name + f".corrupt-{int(time.time())}"))
-                    except OSError:
-                        pass
-                model_store.ensure_downloaded(repo, MODELS_DIR)
-                model = CLIPModel(model_name=model_name, device=resolved_device,
-                                  hf_repo=repo, cache_folder=str(MODELS_DIR))
+            model = _load_clip_model(model_name, resolved_device)
         except Exception as e:
             raise SystemExit(
                 "Couldn't get the search model ready (download or load failed). "
@@ -326,9 +338,7 @@ async def startup_event():
                 from testing import FakeModel
                 new_model = FakeModel(name=name)
             else:
-                new_model = CLIPModel(model_name=name, device=resolved,
-                                      hf_repo=settings_mod.repo_for_id(name),
-                                      cache_folder=str(MODELS_DIR))
+                new_model = _load_clip_model(name, resolved)
             indexer.set_model(new_model)
             model = new_model
             indexer.reset_index()
@@ -349,15 +359,17 @@ async def startup_event():
     queue.on_finished = watcher.flush_dirty
     queue.start()
 
-    # if folders are registered but nothing is indexed (model wipe, lost index
-    # file), kick off a rebuild instead of showing an empty library forever
-    if indexer is not None and db.count_files() == 0:
+    # catch-up scan of every registered folder at boot: files added/edited/
+    # deleted while the app was closed produce no watcher events, and the
+    # mtime-based incremental scan makes this cheap when nothing changed
+    # (the dedup makes it a no-op if a job is already pending)
+    if indexer is not None:
         folders = indexer.indexed_folders
         if folders and not any(
             j["type"] == "index_folder" and j["status"] in ("pending", "running")
             for j in queue.db.list_jobs(200)
         ):
-            print(f"[jobs] Index empty but {len(folders)} folder(s) registered; enqueuing re-index")
+            print(f"[jobs] {len(folders)} folder(s) registered; enqueuing a catch-up scan")
             for folder in folders:
                 queue.enqueue("index_folder", {"folder_path": folder})
 
@@ -495,8 +507,21 @@ async def get_thumb(path: str):
     if row is None or not row["v"]:
         raise HTTPException(status_code=404, detail="No thumbnail")
     thumb_path = DATA_DIR / "thumbs" / row["v"]
-    if not thumb_path.exists():
-        raise HTTPException(status_code=404, detail="Thumbnail missing")
+    try:
+        healthy = thumb_path.exists() and thumb_path.stat().st_size > 0
+    except OSError:
+        healthy = False
+    if not healthy:
+        # corrupt/zero-byte thumb (external corruption): regenerate from source
+        full = db.query_one("SELECT path, hash FROM files WHERE path = ?", (_norm_path(path),))
+        if full is None:
+            raise HTTPException(status_code=404, detail="Thumbnail missing")
+        try:
+            from thumbnails import ensure_thumb
+            name = await asyncio.to_thread(ensure_thumb, Path(full["path"]), DATA_DIR / "thumbs", full["hash"])
+            thumb_path = DATA_DIR / "thumbs" / name
+        except Exception:
+            raise HTTPException(status_code=404, detail="Thumbnail missing")
     return FileResponse(thumb_path, media_type="image/jpeg",
                         headers={"Cache-Control": "public, max-age=86400, immutable"})
 

@@ -71,6 +71,12 @@ impl LogRing {
     }
     /// The newest `[progress] phase|pct|message` line, if any (backend boot
     /// progress; the stream tags are `[stdout] `/`[stderr] `).
+    /// The newest `n` captured lines (for surfacing startup errors).
+    pub fn last_lines(&self, n: usize) -> Vec<String> {
+        let q = lock(&self.lines);
+        q.iter().rev().take(n).cloned().collect::<Vec<_>>().into_iter().rev().collect()
+    }
+
     pub fn last_progress(&self) -> Option<String> {
         let q = lock(&self.lines);
         q.iter().rev().find_map(|l| l.split_once("[progress] ").map(|(_, rest)| rest.to_string()))
@@ -473,6 +479,7 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
         let state = state.clone();
         let token = token.clone();
         let boot_id = boot_id.clone();
+        let ring = log_ring.clone();
         thread::Builder::new()
             .name("backend-readiness".into())
             .spawn(move || {
@@ -488,8 +495,15 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
                             return;
                         }
                         Ok(Ok(())) => {
+                            // include the captured log tail so the real cause (e.g. the
+                            // data-dir lock message) is visible, not a generic line
+                            let tail = ring.last_lines(15).join("\n");
                             with_state(&state, |st| {
-                                st.error = Some("backend server exited before becoming ready".into())
+                                st.error = Some(if tail.is_empty() {
+                                    "backend server exited before becoming ready".into()
+                                } else {
+                                    format!("backend server exited before becoming ready:\n{tail}")
+                                })
                             });
                             return;
                         }

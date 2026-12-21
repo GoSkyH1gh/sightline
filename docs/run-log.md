@@ -139,3 +139,26 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - Boot: backend now boots on a dedicated thread (embed::start_async + BackendState::starting) so the boot screen paints during import; readiness deadline 30min, timeout shows human copy and keeps polling; setup data-dir/tray failures become a managed failed state instead of a panic; data-dir/model-dir OSErrors -> plain-language startup errors; corrupt DB that can't be renamed starts fresh at suffixed path; model labels instead of raw ids in boot copy/onboarding/About; token write failure logged.
 - Real bug found by new boot tests: "Finish without indexing" discarded the model picked in onboarding (finish(null)) — now passes the selection.
 - New tests: boot.spec.ts (4: boot screen during slow boot via new mock bootDelay knob, settingsFail retry recovery, hardwareFail onboarding fallback + model POST, finish-skips-model-POST), 4 double-click guard specs in bugs.spec.ts, 3 backend race pins (56/56). Gates: ui:check 125/125, backend 56/56, typecheck/lint/cargo clean.
+
+## 2026-12-22 00:10 — round-10 audits (copy/a11y + durability) fixed
+- Copy: removed leftover jargon ("Database, vector index", "(OCR)" x4, "Embedding model",
+  "Hugging Face" in model section, "search index" stat), section title unified to
+  "Search quality", sentence-case microcopy fixed, toast punctuation unified,
+  result-count wording unified ("N matches" / "N similar photos"), duplicates button
+  now names the action ("Move duplicates to the recycle bin")
+- A11y: thumb action buttons join the roving tabindex (one tab stop per cell);
+  Select accessible name includes the current value + aria-controls to the listbox;
+  indexing status transitions announced via aria-live (not per poll) and reflected
+  in document.title; PHASE_LABELS shared via format.ts and used on model cards
+- Durability: boot enqueues a catch-up scan for every registered folder (offline
+  changes were invisible after restart); watcher honors auto_watch across restarts;
+  is_installed requires weights + config.json (weights-only partial downloads no
+  longer wedge model switching; boot and switch share one quarantine+retry loader);
+  readiness error now includes the captured log tail (data-dir-lock message visible);
+  thumb tmp GC covers .*.tmp.jpg; thumb tmp names unique per writer; _save_index
+  rename under the lock; atomic token write; /api/thumb regenerates corrupt thumbs;
+  settings save is one transaction; stale model-seed dirs GC'd at boot;
+  localStorage writes guarded
+- test_model_store fixtures updated to the stricter is_installed contract (weights need
+  config.json) — recorded in docs/decisions.md
+- Gates: backend 56/56, ui:check 125/125, typecheck/lint/cargo clean

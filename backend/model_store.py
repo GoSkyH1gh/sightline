@@ -50,15 +50,24 @@ def is_installed(models_dir: Path, repo: str) -> bool:
     snapshots = repo_dir(models_dir, repo) / "snapshots"
     if not snapshots.is_dir():
         return False
+    # weights alone are not loadable: a kill after the weights blob landed but
+    # before config.json arrived would pass a weights-only check and then fail
+    # every load until restart, so require a minimal loadable set
     for snap in snapshots.iterdir():
         if not snap.is_dir():
             continue
+        has_weights = False
+        has_config = False
         for f in snap.rglob("*"):
             if not f.is_file():
                 continue
             name = f.name
             if name == "model.safetensors" or name.startswith("pytorch_model") or name == "model.onnx":
-                return True
+                has_weights = True
+            elif name == "config.json":
+                has_config = True
+        if has_weights and has_config:
+            return True
     return False
 
 
