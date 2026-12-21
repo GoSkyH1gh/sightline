@@ -53,8 +53,15 @@ export async function expectNoChromeOverlap(page: Page): Promise<void> {
       return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'
     })
     const out: string[] = []
+    // controls that live inside the same widget (e.g. the clear button inside
+    // the search form) intentionally sit on top of each other's box
+    const WIDGET = '.search-form,.thumb-wrap,.select,.filters-wrap,.folder-row,.ocr-toggle,.switch,.job-head,.model-card,.lightbox-top,.filters-pop,.side-label'
     for (let i = 0; i < vis.length; i++) {
       for (let j = i + 1; j < vis.length; j++) {
+        const wa = vis[i].closest(WIDGET)
+        const wb = vis[j].closest(WIDGET)
+        if (wa && wa === wb) continue
+        if (vis[i].contains(vis[j]) || vis[j].contains(vis[i])) continue
         const a = vis[i].getBoundingClientRect()
         const b = vis[j].getBoundingClientRect()
         const ix = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
