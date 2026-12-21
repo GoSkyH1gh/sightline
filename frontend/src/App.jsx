@@ -150,6 +150,7 @@ export default function App() {
     const applyHash = (run) => {
       hashReadyRef.current = true
       const { view: v, q, folder, filters: f } = parseHash()
+      if (v !== viewRef.current) setLightbox(null) // view changed (back/forward): close any open viewer
       setView(v)
       setActiveFolder(folder)
       setFilters(f)
