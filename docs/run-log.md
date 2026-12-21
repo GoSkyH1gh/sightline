@@ -1,6 +1,6 @@
 # Run log — agent/polish-1 (unattended polish run)
 
-Start: Mon Dec 21 18:42:19 GTBST 2026. Hard stop: 04:42 GTBST (10h). Stop condition: >= 6h elapsed AND last 2 consecutive audit rounds (different lenses) found zero new issues.
+Start: Mon Dec 21 18:42:19 GTBST 2026. USER OVERRIDE (~00:15 GTBST): run extended overnight, hard stop 08:42 GTBST 2026-12-22 (14h). The original stop condition (>= 6h elapsed AND last 2 consecutive audit rounds with different lenses found zero new issues) is now a CHECKPOINT only: when it triggers, log an interim entry and CONTINUE with the next queued work item. Never push; keep the tree clean at every commit.
 
 ## Phase log
 
@@ -173,3 +173,6 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
   the readiness thread learns the assigned port from uvicorn's "Uvicorn running on"
   log line via the log ring; BackendState.listener/bind_listener/raw_fd removed.
 - Verified: EMBED_READY http://127.0.0.1:51550, smoke script green.
+
+## 2026-12-22 00:15 — user override: run extended to 08:42 GTBST; 6h/2-clean-rounds rule becomes a checkpoint
+- Round 11 audits spawned; then queue: security/exploit-surface audit of the backend API, packaging/build readiness (tauri.conf, icons, updater decision documented only), Windows embed-boot path audit + embed_smoke hardening, a11y deep-dive, perf at 50k+ scale, docs accuracy, test-coverage gaps, then rotating fresh lenses.
