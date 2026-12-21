@@ -60,6 +60,7 @@ export interface MockOptions {
   huge?: number // synthesize N extra rows (thumbs served from placeholder.jpg)
   docs?: number // synthesize N pdf/doc rows (render + thumb fall back to placeholder.jpg)
   searchDelay?: number // ms to hold /search responses (for observing busy states)
+  failOnce401?: string // path prefix that returns 401 exactly once (exercises token refresh+retry)
 }
 
 interface Row {
@@ -97,6 +98,8 @@ export interface MockBackend {
   setModels(models: Record<string, unknown>): void
   setIndexing(processed: number, total: number, phase?: string): void
   stopIndexing(): void
+  setDown(down: boolean): void // simulate the backend dying mid-session
+  tokenFetches(): number // how many times /dev/token was hit
 }
 
 function hashStr(s: string): number {
@@ -225,7 +228,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     })),
   }
 
-  const state = { settings, status, jobs, models, files, rows }
+  const state = { settings, status, jobs, models, files, rows, down: false, fails: {} as Record<string, number>, tokenFetches: 0 }
 
   const backend: MockBackend = {
     state,
@@ -239,6 +242,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       else state.jobs.push({ id: 1, type: 'index_folder', payload: { folder_path: folders[0] }, status: 'running', phase, total, processed, error: null, created_at: '', updated_at: '' })
     },
     stopIndexing: () => { for (const j of state.jobs) if (j.status === 'running' || j.status === 'pending') j.status = 'cancelled' },
+    setDown: (d) => { state.down = d },
+    tokenFetches: () => state.tokenFetches,
   }
 
   const progress = () => {
@@ -281,8 +286,17 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     }
 
     if (p === '/dev/token') {
+      state.tokenFetches += 1
       if (opts.bootDelay) await new Promise((r) => setTimeout(r, opts.bootDelay))
-      return json(route, { token: 'ui-test-token' })
+      return json(route, { token: `ui-test-token-${state.tokenFetches}` })
+    }
+    if (state.down) return route.abort('connectionrefused')
+    if (opts.failOnce401 && p.startsWith(opts.failOnce401)) {
+      const n = state.fails[opts.failOnce401] ?? 0
+      if (n < 1) {
+        state.fails[opts.failOnce401] = n + 1
+        return json(route, { detail: 'Unauthorized' }, 401)
+      }
     }
     if (p === '/status') return json(route, state.status)
     if (p === '/progress') return json(route, progress())
