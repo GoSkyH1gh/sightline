@@ -399,7 +399,7 @@ async def remove_file_api(request: RemoveFileRequest):
     """Drop one file from the index (tombstone + row + thumbnail) without
     touching the file on disk. Used by the photo context menu."""
     path = Path(_norm_path(request.path))
-    row = db.get_file_by_path(str(path))
+    row = db.id_hash_by_path(str(path))
     if row is None:
         raise HTTPException(status_code=404, detail="File is not in the index")
     def _remove():
@@ -965,17 +965,17 @@ def _trash_files_sync(paths: list) -> dict:
         path = Path(_norm_path(p))
         # only indexed files can be trashed: the token must not become a
         # delete-any-file primitive, so the DB row is checked BEFORE recycling
-        row = db.get_file_by_path(str(path))
+        row = db.id_hash_by_path(str(path))
         if row is None:
             failed.append({"path": str(path), "error": "Not an indexed file"})
             continue
         try:
             # recycle the canonical DB path, not the client-supplied spelling
-            outcome = _recycle_or_delete(Path(row["path"]))
+            outcome = _recycle_or_delete(path)
             rows.append(row)
-            removed.append(row["path"])
+            removed.append(str(path))
             if outcome == "deleted":
-                deleted.append(row["path"])
+                deleted.append(str(path))
         except Exception as e:
             failed.append({"path": str(path), "error": str(e)})
     if rows:

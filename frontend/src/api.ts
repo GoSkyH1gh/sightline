@@ -379,7 +379,12 @@ export async function initApi(): Promise<void> {
 // /dev/token in dev, from the shell's backend_token command in Tauri) and
 // retry the request. The base URL never changes mid-session (the backend
 // runs in-process on one port per app launch), so only the token is refreshed.
+let lastTokenRefreshAt = 0
+
 async function refreshToken(): Promise<boolean> {
+  // cooldown: a 401 storm must not turn into a refresh storm
+  if (Date.now() - lastTokenRefreshAt < 5000) return false
+  lastTokenRefreshAt = Date.now()
   try {
     if (isTauri()) {
       const { invoke } = await import('@tauri-apps/api/core')
@@ -423,12 +428,9 @@ async function authedFetch(path: string, { method = 'GET', body, rawBody, signal
   try {
     res = await make()
   } catch (e) {
-    // transient network error: refresh the token once and retry
-    if ((e as Error).name !== 'AbortError' && (await refreshToken())) {
-      try { res = await make() } catch (e2) { if ((e2 as Error).name === 'AbortError') throw e2; throw asNetworkError(e2) }
-    } else {
-      throw (e as Error).name === 'AbortError' ? e : asNetworkError(e)
-    }
+    // a network error means the backend is down; refreshing the token would
+    // only add another failing request, so fail straight away
+    throw (e as Error).name === 'AbortError' ? e : asNetworkError(e)
   }
   if (res.status === 401 && (await refreshToken())) res = await make()
   return res

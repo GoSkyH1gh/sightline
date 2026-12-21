@@ -114,7 +114,7 @@ function filtersToParams(q: string, filters: Filters, view: ViewMode | null): UR
 function Chip({ label, onClear }: { label: string; onClear: () => void }) {
   return (
     <span className="filter-chip">
-      {label}
+      <span className="filter-chip-label">{label}</span>
       <button type="button" className="icon-btn" aria-label={`Remove filter ${label}`} onClick={onClear}>&times;</button>
     </span>
   )
@@ -195,6 +195,7 @@ export default function App() {
   // request may write results, so a slow older response can't overwrite newer ones
   const searchSeqRef = useRef(0)
   const lastCountRef = useRef(-1)
+  const lastTimelineRef = useRef(0)
   const queryRef = useRef('')
   const hashReadyRef = useRef(false)
   const readyRef = useRef(false)
@@ -343,12 +344,13 @@ export default function App() {
         setStatus((prev) => (JSON.stringify(prev) === JSON.stringify(s) ? prev : s))
         setJobs((prev) => (JSON.stringify(prev) === JSON.stringify(j) ? prev : j))
         setFatal(null)
-        if (s.num_images !== lastCountRef.current) {
+        if (s.num_images !== lastCountRef.current && Date.now() - lastTimelineRef.current > 10_000) {
           try {
             const tl = await api.getTimeline()
             if (cancelled) return
             setMonths(tl.map((b) => b.ym))
             lastCountRef.current = s.num_images
+            lastTimelineRef.current = Date.now()
           } catch { /* next tick retries */ }
         }
         const active = (j || []).some((x) => x.status === 'pending' || x.status === 'running')
@@ -984,7 +986,7 @@ export default function App() {
   const gridItems: FileRow[] = useMemo(
     () => hasResults
       ? (search.results ?? [])
-      : [...library.files].sort((a, b) => (b.date_taken || b.indexed_at || '').localeCompare(a.date_taken || a.indexed_at || '')),
+      : library.files, // /api/files returns date-desc order; pages append in order
     [hasResults, search.results, library.files],
   )
   const onOpenResults = useCallback((item: FileRow) => openItem(search.results ?? [], item), [search.results])

@@ -103,3 +103,25 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - PHASE_LABELS gains ocr: "Reading text in images".
 - ApiError fallback: "Something went wrong (error N)"; Duplicates fallback sentence; ErrorBoundary shows generic copy and console.errors the real error; BackendDown raw traceback moved inside the collapsed startup-log details.
 - Gates: ui:check 115/115, backend 44/44, typecheck/lint clean.
+
+## 2026-12-21 22:50 — layout-audit batch (audit-round8) + perf mediums
+- CSS: danger colors moved to --danger-* tokens (one definition per theme); popover
+  shadows use --shadow-lg; invalid `translate: no` removed; .index-status
+  nowrap (no titlebar layout shift); light-theme accent text uses --accent-text
+  (AA contrast); filter chips truncate with ellipsis; select lists capped at
+  100vw-16px with a measured horizontal clamp; select option labels ellipsize;
+  focus-visible ring kept on both text inputs; viewer loading states have
+  visible text (no bare spinners).
+- Fixed a real bug the new tests caught: .overlay-full > div 860px cap also
+  matched lightbox children (viewer capped at 860px on wide windows) — now
+  scoped to .settings-view only; viewer fills the window at 2560px (tested).
+- PhotoGrid ArrowUp/Down used offsetTop on position:relative cells (always ~0,
+  vertical arrows did nothing) — now compares getBoundingClientRect (tested).
+- Repaired a broken CSS brace from the chip patch (grid had collapsed to one
+  column); brace-balance check added to the loop.
+- Perf mediums: /status COUNT(*) has a 2s TTL cache invalidated on any files
+  write; timeline refetch throttled to 10s; gridItems no longer re-sorts per
+  page (backend order used); token refresh only on 401 with a 5s cooldown;
+  remove/trash use lite id+hash lookups (no 200KB ocr_text); jobs wake paused
+  waiters on cancel/stop.
+- Gates: ui:check 118/118, backend 44/44, typecheck/lint clean.

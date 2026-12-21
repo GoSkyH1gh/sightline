@@ -205,14 +205,21 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount 
     else if (e.key === 'End') next = cellsNow[cellsNow.length - 1] ?? null
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const dir = e.key === 'ArrowDown' ? 1 : -1
-      const curTop = cur.offsetTop
-      const curX = cur.offsetLeft + cur.offsetWidth / 2
-      const candidates = cellsNow.filter((c) => (dir === 1 ? c.offsetTop > curTop + 2 : c.offsetTop < curTop - 2))
+      // cells are position:relative, so offsetTop reads ~0; use visual rects
+      const curRect = cur.getBoundingClientRect()
+      const curTop = curRect.top
+      const curX = curRect.left + curRect.width / 2
+      const candidates = cellsNow.filter((c) => {
+        const r = c.getBoundingClientRect()
+        return dir === 1 ? r.top > curTop + 2 : r.bottom < curTop - 2
+      })
       if (candidates.length > 0) {
         // same visual column: closest horizontal center, then nearest row
         next = candidates.reduce((best, c) => {
-          const dBest = Math.abs(best.offsetLeft + best.offsetWidth / 2 - curX) + Math.abs(best.offsetTop - curTop) * 0.01
-          const dC = Math.abs(c.offsetLeft + c.offsetWidth / 2 - curX) + Math.abs(c.offsetTop - curTop) * 0.01
+          const rb = best.getBoundingClientRect()
+          const rc = c.getBoundingClientRect()
+          const dBest = Math.abs(rb.left + rb.width / 2 - curX) + Math.abs(rb.top - curTop) * 0.01
+          const dC = Math.abs(rc.left + rc.width / 2 - curX) + Math.abs(rc.top - curTop) * 0.01
           return dC < dBest ? c : best
         })
       }

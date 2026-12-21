@@ -49,6 +49,7 @@ class JobQueue:
     def stop(self) -> None:
         self._stop = True
         self._wake.set()
+        self._resume.set()
         # unpause any running job so it doesn't block in wait_if_paused forever
         try:
             self.db.execute(
@@ -89,6 +90,7 @@ class JobQueue:
         with self._lock:
             if job_id is None or job_id == self.current_job_id:
                 self._cancel_requested = True
+        self._resume.set()  # wake any paused waiter so it sees the cancel
         if job_id is None:
             return self.db.cancel_pending_or_running(None)
         return self.db.cancel_pending_or_running(job_id)
@@ -112,6 +114,8 @@ class JobQueue:
             if self.cancel_requested:
                 return
             self._resume.clear()
+            # the resume endpoint sets this event; the timeout is only a
+            # safety net for direct db.resume_job callers
             self._resume.wait(timeout=0.5)
 
     def snapshot(self) -> dict:

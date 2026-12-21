@@ -32,6 +32,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
   const [open, setOpen] = useState(false)
   const [dropUp, setDropUp] = useState(false)
   const [maxH, setMaxH] = useState(264)
+  const [hClamp, setHClamp] = useState<{ left?: number; right?: number }>({})
   const [highlight, setHighlight] = useState(-1)
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -53,6 +54,20 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
     setDropUp(up)
     setMaxH(Math.max(120, Math.min(estH, up ? above : below)))
   }
+
+  // horizontal collision: measure the open list and pull it inside the window
+  useEffect(() => {
+    if (!open) return
+    const list = listRef.current
+    const root = rootRef.current
+    if (!list || !root) return
+    const r = list.getBoundingClientRect()
+    const rootR = root.getBoundingClientRect()
+    const next: { left?: number; right?: number } = {}
+    if (r.left < 8) next.left = 8 - rootR.left
+    if (r.right > window.innerWidth - 8) next.right = window.innerWidth - 8 - rootR.right
+    if (next.left !== undefined || next.right !== undefined) setHClamp(next)
+  }, [open, options])
 
   useEffect(() => {
     if (!open) return
@@ -158,7 +173,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
           role="listbox"
           aria-label={ariaLabel}
           ref={listRef}
-          style={{ maxHeight: maxH }}
+          style={{ maxHeight: maxH, ...(hClamp.left !== undefined ? { left: hClamp.left, right: 'auto' as const } : {}), ...(hClamp.right !== undefined ? { right: hClamp.right } : {}) }}
         >
           {options.map((o, i) => (
             <li

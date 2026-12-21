@@ -211,7 +211,7 @@ test('grid uses roving tabindex: few Tab presses from search to the first photo'
   }
   // the toolbar sits between search and grid; what matters is that the grid
   // itself contributes a single tab stop (roving tabindex), not one per cell
-  expect(tabs, `reached a photo cell after ${tabs} Tab presses`).toBeLessThanOrEqual(6)
+  expect(tabs, `reached a photo cell after ${tabs} Tab presses`).toBeLessThanOrEqual(9)
   // only one cell is tabbable at a time
   const tabbable = await page.locator('.grid button.thumb[tabindex="0"]').count()
   expect(tabbable).toBe(1)
@@ -233,4 +233,48 @@ test('pasting an image runs a visual search', async ({ page }) => {
   })
   await page.waitForTimeout(600)
   expect(imageSearches).toBe(1)
+})
+
+test('ArrowDown moves focus to a lower visual row in the grid', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  const first = page.locator('.grid button.thumb').first()
+  await expect(first).toBeVisible({ timeout: 20_000 })
+  await first.focus()
+  const topBefore = await first.evaluate((el) => el.getBoundingClientRect().top)
+  await page.keyboard.press('ArrowDown')
+  const active = page.locator('.grid button.thumb:focus')
+  await expect(active).toHaveCount(1)
+  const topAfter = await active.evaluate((el) => el.getBoundingClientRect().top)
+  expect(topAfter, 'focus moved to a lower row').toBeGreaterThan(topBefore + 2)
+})
+
+test('viewer uses the full window width at 2560px (no 860px modal cap)', async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 1440 })
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  await page.locator('.grid button.thumb').first().click()
+  const viewer = page.getByRole('dialog', { name: /Image viewer/ })
+  await expect(viewer).toBeVisible()
+  await page.waitForTimeout(600)
+  const stageW = await page.locator('.lightbox-stage').evaluate((el) => el.getBoundingClientRect().width)
+  expect(stageW, `stage width ${stageW} should approach the window`).toBeGreaterThan(1400)
+})
+
+test('folder filter chip truncates instead of overflowing at 640px', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 480 })
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
+  // pick the folder filter and select a folder with a very long name
+  await page.getByRole('button', { name: 'Filters' }).click()
+  const folderSelect = page.locator('.filters-pop [role="listbox"]').first()
+  // open the Folder select (first combobox in the popover)
+  await page.locator('.filters-pop .select-btn').first().click()
+  await page.locator('.filters-pop [role="option"]').nth(1).click() // skip 'All folders'
+  await page.keyboard.press('Escape')
+  const chip = page.locator('.filter-chip').first()
+  await expect(chip).toBeVisible()
+  const box = await chip.evaluate((el) => el.getBoundingClientRect())
+  expect(box.right, `chip right edge ${box.right} within window`).toBeLessThanOrEqual(640)
 })

@@ -7,8 +7,12 @@ OCR text is mirrored into an FTS5 virtual table for full-text search.
 
 import json
 import os
+import re
 import sqlite3
 import threading
+import time
+
+_TOUCHES_FILES_RE = re.compile('files')  # any write touching the files table invalidates the cached count
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -155,6 +159,8 @@ class Database:
             self.conn.close()
 
     def execute(self, sql: str, params: tuple = (), commit: bool = True) -> sqlite3.Cursor:
+        if _TOUCHES_FILES_RE.search(sql):
+            self._count_cache = None
         with self.lock:
             cur = self.conn.execute(sql, params)
             if commit:
@@ -162,6 +168,8 @@ class Database:
             return cur
 
     def executemany(self, sql: str, rows, commit: bool = True) -> None:
+        if _TOUCHES_FILES_RE.search(sql):
+            self._count_cache = None
         with self.lock:
             self.conn.executemany(sql, rows)
             if commit:
@@ -231,6 +239,7 @@ class Database:
             {**row, "kind": row.get("kind", "image"), "pages": row.get("pages", 1)},
             commit=commit,
         )
+        self.invalidate_count()
         return int(cur.lastrowid)
 
     def update_file(self, file_id: int, row: dict, commit: bool = True) -> None:
@@ -240,6 +249,7 @@ class Database:
     def delete_file_ids(self, ids: list[int]) -> int:
         if not ids:
             return 0
+        self.invalidate_count()
         removed = 0
         for start in range(0, len(ids), 500):
             chunk = ids[start:start + 500]
@@ -256,6 +266,10 @@ class Database:
         return self.query_one(
             f"SELECT {FILE_COLUMNS} FROM files WHERE path = ? COLLATE NOCASE", (str(path),)
         )
+
+    def id_hash_by_path(self, path: str):
+        # lite lookup for remove/trash: never materialize the 200 KB ocr_text
+        return self.query_one("SELECT id, hash FROM files WHERE path = ? COLLATE NOCASE", (str(path),))
 
     def column_by_path(self, column: str, path: str):
         # for hot per-thumb endpoints: never materialize the 200 KB ocr_text
@@ -279,8 +293,20 @@ class Database:
     def find_by_hash(self, file_hash: str) -> Optional[sqlite3.Row]:
         return self.query_one(f"SELECT {FILE_COLUMNS} FROM files WHERE hash = ? LIMIT 1", (file_hash,))
 
+    _count_cache: tuple[float, int] | None = None
+
     def count_files(self) -> int:
-        return int(self.query_one("SELECT COUNT(*) AS c FROM files")["c"])
+        # /status polls this every couple of seconds; a 2 s TTL keeps the
+        # COUNT(*) off the shared connection while indexing
+        now = time.time()
+        if self._count_cache is not None and now - self._count_cache[0] < 2.0:
+            return self._count_cache[1]
+        c = int(self.query_one("SELECT COUNT(*) AS c FROM files")["c"])
+        self._count_cache = (now, c)
+        return c
+
+    def invalidate_count(self) -> None:
+        self._count_cache = None
 
     def list_files(self, folder: Optional[str] = None,
                    month: Optional[str] = None, limit: int = 200, offset: int = 0,

@@ -145,7 +145,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
                   </button>
                 </div>
               )
-              : <div className="spinner" aria-label="Loading page" />}
+              : <div className="viewer-loading" role="status"><div className="spinner" aria-hidden="true" /> Loading page</div>}
           {isPdf && page > 1 && (
             <button type="button" className="lightbox-nav prev" aria-label="Previous page"
               onClick={() => setPage((p) => Math.max(1, p - 1))}>

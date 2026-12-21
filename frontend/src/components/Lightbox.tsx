@@ -189,7 +189,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
                 </button>
               </div>
             )
-            : <div className="spinner" aria-label="Loading image" />}
+            : <div className="viewer-loading" role="status"><div className="spinner" aria-hidden="true" /> Loading image</div>}
         {index > 0 && (
           <button type="button" className="lightbox-nav prev" aria-label="Previous image"
             onClick={() => onNavigate(index - 1)}>
