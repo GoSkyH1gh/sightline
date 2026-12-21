@@ -66,6 +66,7 @@ class CLIPModel(EmbeddingModel):
         from sentence_transformers import SentenceTransformer
         self._model_name = model_name
         self.device = device
+        self._dim: int | None = None
 
         providers = _pick_providers(device)
         print(f"Loading {model_name} (ONNX backend, providers={providers})...")
@@ -101,4 +102,16 @@ class CLIPModel(EmbeddingModel):
 
     @property
     def embedding_dim(self) -> int:
-        return int(self.model.get_sentence_embedding_dimension())
+        # the ONNX backend does not always expose get_sentence_embedding_dimension
+        # (it returns None there), which crashed startup with int(None); probe
+        # the real output shape once instead
+        dim = None
+        try:
+            dim = self.model.get_sentence_embedding_dimension()
+        except Exception:
+            dim = None
+        if dim:
+            return int(dim)
+        if self._dim is None:
+            self._dim = int(self.encode_text("dimension probe").shape[-1])
+        return self._dim
