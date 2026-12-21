@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Search, ImagePlus, Loader2 } from 'lucide-react'
+import type { ChangeEvent, DragEvent as ReactDragEvent } from 'react'
+import { Search, ImagePlus } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import Sidebar from './components/Sidebar'
 import SearchBar from './components/SearchBar'
@@ -16,12 +17,29 @@ import { monthLabel } from './format'
 import Settings from './components/Settings'
 import { OnboardingEmpty, OnboardingFlow, NoResults, NoSimilarResults, SearchIdle, BackendDown, BootScreen, ErrorBanner, EmptyState } from './components/States'
 import * as api from './api'
+import type {
+  ApiError, FileRow, Hardware, Job, ModelsResponse, SearchResult, Settings as SettingsData,
+  SettingsPatch, Status, Storage, TrashResult, DeviceId,
+} from './api'
+import type { SearchFilterValues } from './components/SearchFilters'
+import type { LightboxItem } from './components/Lightbox'
+import type { DocumentItem } from './components/DocumentView'
+import type { OnboardingChoice, OnboardingHardware } from './components/States'
+import type { ThemePref } from './theme'
+
 import { getThemePref, setThemePref, resolveTheme } from './theme'
 
-const VIEWS = ['search', 'library', 'timeline', 'duplicates', 'locations', 'activity', 'settings']
-const DEFAULT_FILTERS = { month: '', kind: '', sort: 'relevance', min: 0 }
+export type View = 'search' | 'library' | 'timeline' | 'duplicates' | 'locations' | 'activity' | 'settings'
 
-function parseHash() {
+const VIEWS: View[] = ['search', 'library', 'timeline', 'duplicates', 'locations', 'activity', 'settings']
+
+type Filters = Omit<SearchFilterValues, 'folder'>
+
+const DEFAULT_FILTERS: Filters = { month: '', kind: '', sort: 'relevance', min: 0 }
+
+interface HashState { view: View; q: string; folder: string; filters: Filters }
+
+function parseHash(): HashState {
   const h = window.location.hash.replace(/^#\/?/, '')
   // split on the FIRST '?' only: a query can legitimately contain more
   const qi = h.indexOf('?')
@@ -31,20 +49,20 @@ function parseHash() {
   const kind = p.get('kind')
   const month = p.get('month')
   return {
-    view: VIEWS.includes(v) ? v : 'search',
+    view: (VIEWS.includes(v as View) ? v : 'search') as View,
     q: p.get('q') || '',
     folder: p.get('folder') || '',
     filters: {
       // whitelist values coming from a (possibly hand-edited) URL
       month: month && /^\d{4}-\d{2}$/.test(month) ? month : '',
       kind: kind === 'image' || kind === 'doc' ? kind : '',
-      sort: sort === 'date' || sort === 'relevance' ? sort : 'relevance',
+      sort: (sort === 'date' || sort === 'relevance' ? sort : 'relevance'),
       min: (() => { const m = Number(p.get('min')); return Number.isFinite(m) && m > 0 ? Math.min(m, 100) : 0 })(),
     },
   }
 }
 
-function filtersToParams(q, folder, filters) {
+function filtersToParams(q: string, folder: string, filters: Filters): URLSearchParams {
   const p = new URLSearchParams()
   if (q) p.set('q', q)
   if (folder) p.set('folder', folder)
@@ -55,7 +73,7 @@ function filtersToParams(q, folder, filters) {
   return p
 }
 
-function Chip({ label, onClear }) {
+function Chip({ label, onClear }: { label: string; onClear: () => void }) {
   return (
     <span className="filter-chip">
       {label}
@@ -64,7 +82,7 @@ function Chip({ label, onClear }) {
   )
 }
 
-function applyFilters(results, f) {
+function applyFilters(results: SearchResult[], f: Filters): SearchResult[] {
   let out = results
   if (f.month) out = out.filter((r) => (r.date_taken || r.indexed_at || '').slice(0, 7) === f.month)
   if (f.kind === 'image') out = out.filter((r) => (r.kind || 'image') === 'image')
@@ -79,59 +97,59 @@ function applyFilters(results, f) {
 
 export default function App() {
   const [ready, setReady] = useState(false)
-  const [fatal, setFatal] = useState(null)
-  const [status, setStatus] = useState(null)
-  const statusRef = useRef(null)
+  const [fatal, setFatal] = useState<Error | null>(null)
+  const [status, setStatus] = useState<Status | null>(null)
+  const statusRef = useRef<Status | null>(null)
   useEffect(() => { statusRef.current = status }, [status])
-  const [jobs, setJobs] = useState(null)
-  const [view, setView] = useState(() => parseHash().view)
+  const [jobs, setJobs] = useState<Job[] | null>(null)
+  const [view, setView] = useState<View>(() => parseHash().view)
   const [activeFolder, setActiveFolder] = useState('')
-  const [filters, setFilters] = useState(DEFAULT_FILTERS)
-  const [months, setMonths] = useState([])
-  const [docViewer, setDocViewer] = useState(null)
+  const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS)
+  const [months, setMonths] = useState<string[]>([])
+  const [docViewer, setDocViewer] = useState<DocumentItem | null>(null)
   const [folderInput, setFolderInput] = useState('')
   const [ocrOnIndex, setOcrOnIndex] = useState(true)
-  const [settings, setSettings] = useState(null)
-  const [storage, setStorage] = useState(null)
-  const [storageError, setStorageError] = useState(null)
-  const [hardware, setHardware] = useState(null)
+  const [settings, setSettings] = useState<SettingsData | null>(null)
+  const [storage, setStorage] = useState<Storage | null>(null)
+  const [storageError, setStorageError] = useState<Error | null>(null)
+  const [hardware, setHardware] = useState<Hardware | null>(null)
   const [hwTick, setHwTick] = useState(0)
   // fallback for the onboarding screen when /api/hardware failed: the static
   // model/device options come with /api/settings, so setup still works
-  const onboardHw = hardware ?? (settings?.model_options
+  const onboardHw: OnboardingHardware | null = hardware ?? (settings?.model_options
     ? { model_options: settings.model_options, device_options: settings.device_options }
     : null)
-  const hardwareRef = useRef(null)
-  const [themePref, setThemePrefState] = useState(getThemePref())
+  const hardwareRef = useRef<Hardware | null>(null)
+  const [themePref, setThemePrefState] = useState<ThemePref>(getThemePref())
   const [useHybrid, setUseHybrid] = useState(true)
-  const [search, setSearch] = useState({ query: '', results: null, loading: false, error: null })
-  const [library, setLibrary] = useState({ files: [], total: 0, loading: false, error: null })
+  const [search, setSearch] = useState<{ query: string; results: SearchResult[] | null; loading: boolean; error: Error | null }>({ query: '', results: null, loading: false, error: null })
+  const [library, setLibrary] = useState<{ files: FileRow[]; total: number; loading: boolean; error: Error | null }>({ files: [], total: 0, loading: false, error: null })
   const [libRefresh, setLibRefresh] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const [backendDown, setBackendDown] = useState(false)
   const failCountRef = useRef(0)
-  const noStatusSinceRef = useRef(null)
-  const loadMoreAbortRef = useRef(null)
-  const visualAbortRef = useRef(null)
-  const folderInputRef = useRef(null)
-  const fileInputRef = useRef(null)
+  const noStatusSinceRef = useRef<number | null>(null)
+  const loadMoreAbortRef = useRef<AbortController | null>(null)
+  const visualAbortRef = useRef<AbortController | null>(null)
+  const folderInputRef = useRef<HTMLInputElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const dragDepthRef = useRef(0)
-  const [settingsError, setSettingsError] = useState(null)
+  const [settingsError, setSettingsError] = useState<Error | null>(null)
   const [settingsRetry, setSettingsRetry] = useState(0)
-  const [lightbox, setLightbox] = useState(null) // { items, index }
+  const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number } | null>(null)
   const [dupLive, setDupLive] = useState(0)
   const [isDragging, setIsDragging] = useState(false)
   const [liveMsg, setLiveMsg] = useState('')
-  const abortRef = useRef(null)
+  const abortRef = useRef<AbortController | null>(null)
   const lastCountRef = useRef(-1)
   const queryRef = useRef('')
   const hashReadyRef = useRef(false)
   const readyRef = useRef(false)
   const fatalRef = useRef(false)
-  const rawResultsRef = useRef(null) // unfiltered results, for client-side filters
-  const lastVisualRef = useRef(null) // last by-image search, for error retry
-  const runSearchRef = useRef(null)
-  const settingsRef = useRef(null)
+  const rawResultsRef = useRef<SearchResult[] | null>(null) // unfiltered results, for client-side filters
+  const lastVisualRef = useRef<{ kind: 'file'; file: File } | { kind: 'similar'; path: string } | null>(null) // last by-image search, for error retry
+  const runSearchRef = useRef<((query: string, opts?: RunSearchOpts) => Promise<void>) | null>(null)
+  const settingsRef = useRef<SettingsData | null>(null)
   const filtersRef = useRef(filters)
   const folderRef = useRef(activeFolder)
 
@@ -140,7 +158,7 @@ export default function App() {
   const viewRef = useRef(view)
   useEffect(() => { viewRef.current = view }, [view])
 
-  const navigate = useCallback((v) => {
+  const navigate = useCallback((v: View) => {
     if (!VIEWS.includes(v)) return
     // keep the current query/folder/filters in the URL so switching views
     // doesn't wipe them (the hashchange handler re-applies them)
@@ -154,7 +172,7 @@ export default function App() {
   // hash routing; the search query lives in the hash so searches are
   // shareable and back/forward steps through them
   useEffect(() => {
-    const applyHash = (run) => {
+    const applyHash = (run: boolean) => {
       hashReadyRef.current = true
       const { view: v, q, folder, filters: f } = parseHash()
       if (v !== viewRef.current) setLightbox(null) // view changed (back/forward): close any open viewer
@@ -193,7 +211,7 @@ export default function App() {
 
   // when the backend is declared unreachable, pull the backend log tail so the
   // error screen can show the actual crash (Tauri only; dev returns null)
-  const [backendLogText, setBackendLogText] = useState(null)
+  const [backendLogText, setBackendLogText] = useState<string | null>(null)
   useEffect(() => {
     if (!fatal) return
     let cancelled = false
@@ -219,7 +237,7 @@ export default function App() {
           return
         } catch (e) {
           if (cancelled) return
-          if (e.fatalBackend || Date.now() > deadline) { setFatal(e); return }
+          if ((e as ApiError).fatalBackend || Date.now() > deadline) { setFatal(e as Error); return }
           await new Promise((r) => setTimeout(r, 2000))
         }
       }
@@ -257,7 +275,7 @@ export default function App() {
         })
         .catch((e) => {
           if (cancelled) return
-          setSettingsError(e)
+          setSettingsError(e as Error)
           setSettingsRetry((t) => Math.min(t + 1, 5))
         })
     }
@@ -282,13 +300,12 @@ export default function App() {
   // idle, so an idle app doesn't re-render the whole tree every few seconds.
   // Deps are [ready] only: including `status` re-subscribed every tick and the
   // cleanup flag cancelled the in-flight timeline fetch before it landed.
-  const jobsRef = useRef(null)
   useEffect(() => { jobsRef.current = jobs }, [jobs])
   useEffect(() => {
     if (!ready) return
     let cancelled = false
-    let timer = null
-    const schedule = (ms) => { if (!cancelled) timer = setTimeout(tick, ms) }
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const schedule = (ms: number) => { if (!cancelled) timer = setTimeout(tick, ms) }
     const tick = async () => {
       // hidden window/tab: skip the poll entirely, just check again later.
       // Only after the first successful status load, so a window that starts
@@ -322,7 +339,7 @@ export default function App() {
         // of failures but of minutes
         if (!statusRef.current) {
           noStatusSinceRef.current = noStatusSinceRef.current ?? Date.now()
-          if (Date.now() - noStatusSinceRef.current > 90_000) setFatal(e)
+          if (Date.now() - noStatusSinceRef.current > 90_000) setFatal(e as Error)
         } else if (failCountRef.current >= 2) setBackendDown(true)
         schedule(5000) // retry a bit faster while the backend is down
       }
@@ -332,12 +349,14 @@ export default function App() {
     // waiting out the hidden-mode 30 s
     const onVis = () => { if (!document.hidden) tick() }
     document.addEventListener('visibilitychange', onVis)
-    return () => { cancelled = true; clearTimeout(timer); document.removeEventListener('visibilitychange', onVis) }
+    return () => { cancelled = true; clearTimeout(timer ?? undefined); document.removeEventListener('visibilitychange', onVis) }
   }, [ready])
 
   // ------------------------------------------------------------------ search
 
-  const runSearch = useCallback(async (query, opts = {}) => {
+  interface RunSearchOpts { hybrid?: boolean; folder?: string; filters?: Filters; fromHash?: boolean }
+
+  const runSearch = useCallback(async (query: string, opts: RunSearchOpts = {}) => {
     abortRef.current?.abort()
     const ac = new AbortController()
     abortRef.current = ac
@@ -368,16 +387,16 @@ export default function App() {
       setSearch({ query, results, loading: false, error: null })
       setLiveMsg(`${results.length} result${results.length === 1 ? '' : 's'} for \u201C${query}\u201D`)
     } catch (e) {
-      if (e.name === 'AbortError') return
-      setSearch((s) => ({ ...s, loading: false, error: e }))
+      if ((e as Error).name === 'AbortError') return
+      setSearch((s) => ({ ...s, loading: false, error: e as Error }))
     }
   }, [useHybrid])
 
   // Re-run the current search when server-side filters change (month, kind,
   // folder scope). Min score and sort order are applied client-side to the
   // raw results, so dragging the slider doesn't re-hit the backend per tick.
-  const prevFiltersRef = useRef(filters)
-  const prevFolderRef = useRef(activeFolder)
+  const prevFiltersRef = useRef<Filters>(filters)
+  const prevFolderRef = useRef<string>(activeFolder)
   useEffect(() => {
     const prev = prevFiltersRef.current
     const serverSideChanged =
@@ -385,8 +404,9 @@ export default function App() {
     prevFiltersRef.current = filters
     prevFolderRef.current = activeFolder
     if (!ready || view !== 'search' || !queryRef.current) return
-    if (!serverSideChanged && rawResultsRef.current) {
-      setSearch((s) => ({ ...s, results: applyFilters(rawResultsRef.current, filters) }))
+    const raw = rawResultsRef.current
+    if (!serverSideChanged && raw) {
+      setSearch((s) => ({ ...s, results: applyFilters(raw, filters) }))
     } else {
       runSearchRef.current?.(queryRef.current)
     }
@@ -396,7 +416,7 @@ export default function App() {
   useEffect(() => { runSearchRef.current = runSearch }, [runSearch])
   useEffect(() => { settingsRef.current = settings }, [settings])
 
-  const handleVisualSearch = useCallback(async (file) => {
+  const handleVisualSearch = useCallback(async (file: File) => {
     visualAbortRef.current?.abort()
     const ac = new AbortController()
     visualAbortRef.current = ac
@@ -411,12 +431,12 @@ export default function App() {
       setSearch({ query: '', results, loading: false, error: null })
       setLiveMsg(`${results.length} visually similar images`)
     } catch (e) {
-      if (e.name === 'AbortError') return
-      setSearch({ query: '', results: null, loading: false, error: e })
+      if ((e as Error).name === 'AbortError') return
+      setSearch({ query: '', results: null, loading: false, error: e as Error })
     }
   }, [navigate])
 
-  const handleSimilar = useCallback(async (item) => {
+  const handleSimilar = useCallback(async (item: Pick<FileRow, 'image_path'>) => {
     queryRef.current = ''
     rawResultsRef.current = null
     lastVisualRef.current = { kind: 'similar', path: item.image_path }
@@ -428,7 +448,7 @@ export default function App() {
       setSearch({ query: '', results, loading: false, error: null })
       setLiveMsg(`Found ${results.length} similar images`)
     } catch (e) {
-      setSearch((s) => ({ ...s, loading: false, error: e }))
+      setSearch((s) => ({ ...s, loading: false, error: e as Error }))
     }
   }, [navigate])
 
@@ -444,7 +464,7 @@ export default function App() {
     setLibrary((l) => ({ ...l, loading: true, error: null }))
     api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: 0, signal: ac.signal })
       .then((r) => setLibrary({ files: r.files, total: r.total, loading: false, error: null }))
-      .catch((e) => { if (e.name !== 'AbortError') setLibrary((l) => ({ ...l, loading: false, error: e })) })
+      .catch((e) => { if ((e as Error).name !== 'AbortError') setLibrary((l) => ({ ...l, loading: false, error: e as Error })) })
     return () => ac.abort()
   }, [ready, view, libFolder, libMonth, libKind, libRefresh])
 
@@ -457,12 +477,12 @@ export default function App() {
     try {
       const r = await api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: library.files.length, signal: ac.signal })
       setLibrary((l) => {
-        const seen = new Set(l.files.map((f) => f.id ?? f.path ?? f.image_path))
-        const fresh = r.files.filter((f) => !seen.has(f.id ?? f.path ?? f.image_path))
+        const seen = new Set(l.files.map((f) => f.id))
+        const fresh = r.files.filter((f) => !seen.has(f.id))
         return { ...l, files: [...l.files, ...fresh], total: r.total }
       })
     } catch (e) {
-      if (e.name !== 'AbortError') toast.error(`Could not load more: ${e.message}`)
+      if ((e as Error).name !== 'AbortError') toast.error(`Could not load more: ${(e as Error).message}`)
     } finally {
       if (!ac.signal.aborted) setLoadingMore(false)
     }
@@ -470,7 +490,7 @@ export default function App() {
 
   // ------------------------------------------------------------------ actions
 
-  const handleAddFolder = useCallback(async (path, ocr = true) => {
+  const handleAddFolder = useCallback(async (path: string, ocr = true) => {
     try {
       await api.indexFolder(path, ocr)
       setFolderInput('')
@@ -478,11 +498,11 @@ export default function App() {
       // adding a folder completes the first-run setup
       api.updateSettings({ onboarded: true }).then(setSettings).catch(() => {})
     } catch (e) {
-      toast.error(`Could not index folder: ${e.message}`)
+      toast.error(`Could not index folder: ${(e as Error).message}`)
     }
   }, [])
 
-  const handleRemoveFolder = useCallback(async (folder) => {
+  const handleRemoveFolder = useCallback(async (folder: string) => {
     try {
       await api.removeFolder(folder)
       toast.success('Folder removed from the index')
@@ -493,12 +513,12 @@ export default function App() {
         window.history.replaceState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
       }
     } catch (e) {
-      toast.error(`Could not remove folder: ${e.message}`)
+      toast.error(`Could not remove folder: ${(e as Error).message}`)
     }
   }, [])
 
   // Change the folder scope and mirror it into the URL in one history entry.
-  const setFolderScope = useCallback((next) => {
+  const setFolderScope = useCallback((next: string) => {
     setActiveFolder(next)
     const params = filtersToParams(viewRef.current === 'search' ? queryRef.current : '', next, filtersRef.current)
     window.history.pushState(null, '', `#/${viewRef.current}${params.toString() ? `?${params}` : ''}`)
@@ -513,14 +533,14 @@ export default function App() {
     setSearch({ query: '', results: null, loading: false, error: null })
   }, [])
 
-  const scoreBadge = useCallback((r) => `${Math.round(r.score * 100)}%`, [])
+  const scoreBadge = useCallback((r: FileRow) => `${Math.round(((r as SearchResult).score ?? 0) * 100)}%`, [])
 
   const handlePickFolder = useCallback(async () => {
     try {
       const picked = await api.pickFolder()
       if (picked) await handleAddFolder(picked)
     } catch (e) {
-      toast.error(`Folder picker failed: ${e.message}`)
+      toast.error(`Folder picker failed: ${(e as Error).message}`)
     }
   }, [handleAddFolder])
 
@@ -539,7 +559,7 @@ export default function App() {
 
   // ------------------------------------------------------------------ model & onboarding
 
-  const handleSwitchModel = useCallback(async (patch) => {
+  const handleSwitchModel = useCallback(async (patch: { model: string; device: DeviceId }) => {
     try {
       const r = await api.setModel(patch)
       setSettings(r.settings)
@@ -548,12 +568,12 @@ export default function App() {
       setModels((m) => (m ? { ...m, active: r.settings.model, models: m.models.map((x) => ({ ...x, active: x.id === r.settings.model })) } : m))
       toast.success('Model switch queued; re-indexing all folders.')
     } catch (e) {
-      toast.error(`Could not switch model: ${e.message}`)
+      toast.error(`Could not switch model: ${(e as Error).message}`)
       throw e
     }
   }, [])
 
-  const handleFinishOnboarding = useCallback(async (choice) => {
+  const handleFinishOnboarding = useCallback(async (choice: OnboardingChoice | null) => {
     try {
       if (choice && (choice.model !== settings?.model || choice.device !== settings?.device)) {
         const r = await api.setModel(choice)
@@ -562,49 +582,49 @@ export default function App() {
       setSettings(await api.updateSettings({ onboarded: true }))
       return true
     } catch (e) {
-      toast.error(`Could not save setup: ${e.message}`)
+      toast.error(`Could not save setup: ${(e as Error).message}`)
       return false
     }
   }, [settings])
 
-  const handlePauseJob = useCallback(async (id) => {
+  const handlePauseJob = useCallback(async (id: number) => {
     try {
       await api.pauseJob(id)
       toast.success('Indexing paused')
       await refreshJobs()
     } catch (e) {
-      toast.error(`Could not pause: ${e.message}`)
+      toast.error(`Could not pause: ${(e as Error).message}`)
     }
   }, [refreshJobs])
 
-  const handleResumeJob = useCallback(async (id) => {
+  const handleResumeJob = useCallback(async (id: number) => {
     try {
       await api.resumeJob(id)
       toast.success('Indexing resumed')
       await refreshJobs()
     } catch (e) {
-      toast.error(`Could not resume: ${e.message}`)
+      toast.error(`Could not resume: ${(e as Error).message}`)
     }
   }, [refreshJobs])
 
-  const handleCancelJob = useCallback(async (id) => {
+  const handleCancelJob = useCallback(async (id: number) => {
     try {
       await api.cancelJob(id)
       const job = jobsRef.current?.find((j) => j.id === id)
       toast.info(job?.type === 'index_folder' ? 'Indexing stopped' : 'Job cancelled')
       await refreshJobs()
     } catch (e) {
-      toast.error(`Could not stop: ${e.message}`)
+      toast.error(`Could not stop: ${(e as Error).message}`)
     }
   }, [refreshJobs])
 
-  const handleRetryJob = useCallback(async (id) => {
+  const handleRetryJob = useCallback(async (id: number) => {
     try {
       const r = await api.retryJob(id)
       toast.success(`Job re-queued as #${r.job_id}`)
       await refreshJobs()
     } catch (e) {
-      toast.error(`Could not retry: ${e.message}`)
+      toast.error(`Could not retry: ${(e as Error).message}`)
     }
   }, [refreshJobs])
 
@@ -614,19 +634,19 @@ export default function App() {
       toast.info('Cancellation requested for all jobs')
       await refreshJobs()
     } catch (e) {
-      toast.error(e.message)
+      toast.error((e as Error).message)
     }
   }, [refreshJobs])
 
-  const handleReveal = useCallback(async (item) => {
+  const handleReveal = useCallback(async (item: Pick<FileRow, 'image_path'>) => {
     try {
       await api.revealInFolder(item.image_path)
     } catch (e) {
-      toast.error(`Could not open folder: ${e.message}`)
+      toast.error(`Could not open folder: ${(e as Error).message}`)
     }
   }, [])
 
-  const handleTrashDone = useCallback((res) => {
+  const handleTrashDone = useCallback((res: TrashResult) => {
     const n = res.trashed.length
     const perm = res.deleted?.length ?? 0
     if (perm > 0) {
@@ -637,7 +657,7 @@ export default function App() {
     setDupLive((x) => x + 1)
   }, [])
 
-  const handleFolderClick = useCallback((folder) => {
+  const handleFolderClick = useCallback((folder: string) => {
     const next = folderRef.current === folder ? '' : folder
     // keep the user in context: an active search stays a scoped search,
     // anything else browses the folder in the library
@@ -649,7 +669,7 @@ export default function App() {
     window.location.hash = `#/${v}${params.toString() ? `?${params}` : ''}`
   }, [])
 
-  const handleFiltersChange = useCallback((patch) => {
+  const handleFiltersChange = useCallback((patch: Partial<Filters>) => {
     setFilters((f) => ({ ...f, ...patch }))
   }, [])
 
@@ -669,14 +689,15 @@ export default function App() {
       setStorage(await api.getStorage())
       setStorageError(null)
     } catch (e) {
-      setStorageError(e) // keep the stale stats; the row stays usable
+      setStorageError(e as Error) // keep the stale stats; the row stays usable
     }
   }, [])
 
-  const [models, setModels] = useState(null)
-  const modelsRef = useRef(null)
+  const [models, setModels] = useState<ModelsResponse | null>(null)
+  const modelsRef = useRef<ModelsResponse | null>(null)
   useEffect(() => { modelsRef.current = models }, [models])
   const modelsFetchedAtRef = useRef(0)
+  const jobsRef = useRef<Job[] | null>(null)
   const refreshModels = useCallback(async () => {
     try {
       const m = await api.getModels()
@@ -698,28 +719,28 @@ export default function App() {
     }
   }, [ready, status, view, jobs, refreshModels])
 
-  const handleDownloadModel = useCallback(async (modelId) => {
+  const handleDownloadModel = useCallback(async (modelId: string) => {
     try {
       const r = await api.downloadModel(modelId)
       toast.success(r.status === 'already_installed' ? 'Model is already downloaded' : 'Download queued')
       await refreshModels()
     } catch (e) {
-      toast.error(`Could not start the download: ${e.message}`)
+      toast.error(`Could not start the download: ${(e as Error).message}`)
     }
   }, [refreshModels])
 
-  const handleDeleteModel = useCallback(async (modelId) => {
+  const handleDeleteModel = useCallback(async (modelId: string) => {
     try {
       await api.deleteModel(modelId)
       toast.success('Model files deleted')
       await refreshModels()
       await refreshStorage()
     } catch (e) {
-      toast.error(`Could not delete the model: ${e.message}`)
+      toast.error(`Could not delete the model: ${(e as Error).message}`)
     }
   }, [refreshModels, refreshStorage])
 
-  const handleSaveSettings = useCallback(async (patch, opts = {}) => {
+  const handleSaveSettings = useCallback(async (patch: SettingsPatch, opts: { silent?: boolean } = {}) => {
     try {
       const merged = await api.updateSettings(patch)
       setSettings(merged)
@@ -728,11 +749,11 @@ export default function App() {
       // debounced slider saves stay silent so dragging doesn't stack toasts
       if (!opts.silent) toast.success('Settings saved')
     } catch (e) {
-      toast.error(`Could not save settings: ${e.message}`)
+      toast.error(`Could not save settings: ${(e as Error).message}`)
     }
   }, [])
 
-  const handleThemeChange = useCallback((v) => {
+  const handleThemeChange = useCallback((v: ThemePref) => {
     setThemePref(v)
     setThemePrefState(v)
   }, [])
@@ -742,7 +763,7 @@ export default function App() {
       await api.compactIndex()
       toast.success('Index rebuild queued')
     } catch (e) {
-      toast.error(`Could not queue the rebuild: ${e.message}`)
+      toast.error(`Could not queue the rebuild: ${(e as Error).message}`)
     }
   }, [])
 
@@ -752,7 +773,7 @@ export default function App() {
       toast.success('Index cleared; registered folders are kept')
       await refreshStorage()
     } catch (e) {
-      toast.error(`Could not clear the index: ${e.message}`)
+      toast.error(`Could not clear the index: ${(e as Error).message}`)
     }
   }, [refreshStorage])
 
@@ -764,7 +785,7 @@ export default function App() {
       // and the onboarding flow takes over (settings are back to defaults)
       setTimeout(() => window.location.reload(), 700)
     } catch (e) {
-      toast.error(`Could not reset: ${e.message}`)
+      toast.error(`Could not reset: ${(e as Error).message}`)
     }
   }, [])
 
@@ -773,7 +794,7 @@ export default function App() {
     try {
       await api.revealDataDir()
     } catch (e) {
-      toast.error(`Could not open the data folder: ${e.message}`)
+      toast.error(`Could not open the data folder: ${(e as Error).message}`)
     }
   }, [storage])
 
@@ -789,19 +810,19 @@ export default function App() {
   const onDragEnd = () => { internalDragRef.current = false; dragDepthRef.current = 0; setIsDragging(false) }
   // dragenter/dragleave fire for every child crossed, so track depth instead
   // of toggling on leave — otherwise the overlay flickers while dragging over
-  const onDragEnter = (e) => {
+  const onDragEnter = (e: ReactDragEvent<HTMLDivElement>) => {
     e.preventDefault()
     if (!indexed || internalDragRef.current) return
     dragDepthRef.current += 1
     setIsDragging(true)
   }
-  const onDragOver = (e) => { e.preventDefault() }
-  const onDragLeave = (e) => {
+  const onDragOver = (e: ReactDragEvent<HTMLDivElement>) => { e.preventDefault() }
+  const onDragLeave = (e: ReactDragEvent<HTMLDivElement>) => {
     e.preventDefault()
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
     if (dragDepthRef.current === 0) setIsDragging(false)
   }
-  const onDrop = (e) => {
+  const onDrop = (e: ReactDragEvent<HTMLDivElement>) => {
     e.preventDefault()
     dragDepthRef.current = 0
     setIsDragging(false)
@@ -900,7 +921,7 @@ export default function App() {
     statusText = `${activeJobs.length} queued`
   }
 
-  const openItem = (items, item) => {
+  const openItem = (items: FileRow[], item: FileRow) => {
     const kind = item.kind || 'image'
     if (kind === 'pdf' || kind === 'doc') {
       setDocViewer(item)
@@ -910,7 +931,7 @@ export default function App() {
     setLightbox({ items: imgs, index: Math.max(0, imgs.indexOf(item)) })
   }
 
-  const folderName = (f) => f.split(/[\\/]/).filter(Boolean).pop() || f
+  const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() || f
 
   const searchBody = () => {
     if (!status) {
@@ -947,7 +968,7 @@ export default function App() {
           <Gallery
             items={search.results}
             loading={false}
-            onOpen={(item) => openItem(search.results, item)}
+            onOpen={(item) => openItem(search.results ?? [], item)}
             onSimilar={handleSimilar}
             onReveal={handleReveal}
             badgeFor={scoreBadge}
@@ -1026,7 +1047,7 @@ export default function App() {
         className="visually-hidden"
         tabIndex={-1}
         aria-hidden="true"
-        onChange={(e) => {
+        onChange={(e: ChangeEvent<HTMLInputElement>) => {
           const f = e.target.files?.[0]
           if (f) handleVisualSearch(f)
           e.target.value = ''
@@ -1065,9 +1086,9 @@ export default function App() {
             folders={folders}
             months={months}
             value={{ folder: activeFolder, ...filters }}
-            onChange={(patch) => {
+            onChange={(patch: Partial<SearchFilterValues>) => {
               const { folder, ...rest } = patch
-              if ('folder' in patch) setFolderScope(folder)
+              if ('folder' in patch) setFolderScope(folder ?? '')
               if (Object.keys(rest).length > 0) handleFiltersChange(rest)
             }}
           />
@@ -1169,7 +1190,7 @@ export default function App() {
         {view === 'duplicates' && (
           <Duplicates
             live={dupLive}
-            onOpen={(item) => openItem([item], item)}
+            onOpen={(files, item) => openItem(files, item)}
             onReveal={handleReveal}
             onTrashDone={handleTrashDone}
           />
@@ -1224,7 +1245,7 @@ export default function App() {
           items={lightbox.items}
           index={lightbox.index}
           onClose={() => setLightbox(null)}
-          onNavigate={(i) => setLightbox((l) => ({ ...l, index: i }))}
+          onNavigate={(i) => setLightbox((l) => (l ? { ...l, index: i } : l))}
           onSimilar={(item) => { setLightbox(null); handleSimilar(item) }}
           onReveal={handleReveal}
         />

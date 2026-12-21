@@ -1,27 +1,44 @@
 import { useEffect, useRef, useState } from 'react'
+
 import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch } from 'lucide-react'
+
 import { imageUrl } from '../api'
+import type { FileRow } from '../api'
+import type { ItemHandler } from './Gallery'
+
+/** A lightbox item is a file row; search results additionally carry a score. */
+export type LightboxItem = FileRow & { score?: number }
+
+interface LightboxProps {
+  items: LightboxItem[]
+  index: number
+  onClose: () => void
+  onNavigate: (index: number) => void
+  onSimilar?: ItemHandler
+  onReveal?: ItemHandler
+}
 
 /**
  * Modal image viewer. Focus is moved into the dialog on open and returned to
  * the trigger on close; arrows navigate, Escape closes.
  */
-export default function Lightbox({ items, index, onClose, onNavigate, onSimilar, onReveal }) {
-  const [src, setSrc] = useState(null)
-  const [loadedFor, setLoadedFor] = useState(null)
-  const [loadErrorFor, setLoadErrorFor] = useState(null)
-  const closeRef = useRef(null)
-  const backdropRef = useRef(null)
+export default function Lightbox({ items, index, onClose, onNavigate, onSimilar, onReveal }: LightboxProps) {
+  const [src, setSrc] = useState<string | null>(null)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
+  const [loadErrorFor, setLoadErrorFor] = useState<string | null>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
   const item = items[index]
   const loadError = item && loadErrorFor === item.image_path
 
   // remember the trigger so focus can be returned to it on close
-  const triggerRef = useRef(null)
+  const triggerRef = useRef<Element | null>(null)
   useEffect(() => {
     triggerRef.current = document.activeElement
     closeRef.current?.focus()
     return () => {
-      if (triggerRef.current && document.contains(triggerRef.current)) triggerRef.current.focus()
+      const t = triggerRef.current
+      if (t && document.contains(t)) (t as HTMLElement).focus()
     }
   }, [])
 
@@ -35,7 +52,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   }, [item, index, loadedFor])
 
   useEffect(() => {
-    const onKey = (e) => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
       else if (e.key === 'ArrowRight') onNavigate(Math.min(items.length - 1, index + 1))
       else if (e.key === 'ArrowLeft') onNavigate(Math.max(0, index - 1))
@@ -44,8 +61,8 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
         const backdrop = backdropRef.current
         const focusables = backdrop?.querySelectorAll('button')
         if (!backdrop || !focusables || focusables.length === 0) return
-        const first = focusables[0]
-        const last = focusables[focusables.length - 1]
+        const first = focusables[0] as HTMLElement
+        const last = focusables[focusables.length - 1] as HTMLElement
         // clicking the non-focusable stage drops focus on <body>; pull it back in
         if (!backdrop.contains(document.activeElement)) {
           e.preventDefault()
@@ -63,7 +80,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   }, [index, items.length, onClose, onNavigate])
 
   if (!item) return null
-  const meta = []
+  const meta: string[] = []
   if (item.date_taken) meta.push(new Date(item.date_taken).toLocaleString())
   if (item.width && item.height) meta.push(`${item.width}\u00D7${item.height}`)
   if (item.score != null) meta.push(`${(item.score * 100).toFixed(0)}% match`)

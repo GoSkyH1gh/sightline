@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus } from 'lucide-react'
 
 import Select from './Select'
+import type { DeviceId, Hardware, ModelOption } from '../api'
+
+/** Hardware info as onboarding needs it; a settings-only fallback provides just the options. */
+export interface OnboardingHardware extends Partial<Hardware> {
+  model_options: ModelOption[]
+  device_options: DeviceId[]
+}
 
 /** Centered empty state: icon + heading + explanation + primary action. */
-export function EmptyState({ icon, title, children, action }) {
+export function EmptyState({ icon, title, children, action }: { icon: ReactNode; title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="empty-state">
       <div className="empty-icon">{icon}</div>
@@ -21,7 +29,7 @@ export function EmptyState({ icon, title, children, action }) {
  * is in flight (and for a short minimum, so a fast success still shows the
  * state change) instead of silently doing nothing on click.
  */
-function RetryButton({ onRetry, className = 'btn btn-primary' }) {
+function RetryButton({ onRetry, className = 'btn btn-primary' }: { onRetry?: () => void; className?: string }) {
   const [busy, setBusy] = useState(false)
   return (
     <button
@@ -41,12 +49,18 @@ function RetryButton({ onRetry, className = 'btn btn-primary' }) {
   )
 }
 
+interface BootScreenProps {
+  error?: { message: string } | null
+  onRetry?: () => void
+  phase?: 'boot' | 'settings'
+}
+
 /**
  * Fullscreen first-boot screen shown while the local backend is starting
  * (model load can take a minute on first launch). Rendered instead of the
  * app shell, so no skeletons wait on the backend.
  */
-export function BootScreen({ error, onRetry, phase }) {
+export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
   return (
     <main className="boot-screen">
       <div className="empty-state">
@@ -79,7 +93,7 @@ export function BootScreen({ error, onRetry, phase }) {
   )
 }
 
-export function OnboardingEmpty({ onChooseFolders }) {
+export function OnboardingEmpty({ onChooseFolders }: { onChooseFolders: () => void }) {
   return (
     <EmptyState
       icon={<Images size={26} />}
@@ -96,16 +110,28 @@ export function OnboardingEmpty({ onChooseFolders }) {
   )
 }
 
-const DEVICE_LABELS = { auto: 'Automatic', directml: 'GPU (DirectML)', cpu: 'CPU only' }
+const DEVICE_LABELS: Record<DeviceId, string> = { auto: 'Automatic', directml: 'GPU (DirectML)', cpu: 'CPU only' }
+
+export interface OnboardingChoice {
+  model: string
+  device: DeviceId
+}
+
+interface OnboardingFlowProps {
+  hardware: OnboardingHardware | null
+  current: { model: string; device: DeviceId } | null
+  onChooseFolders: () => void
+  onFinish: (choice: OnboardingChoice | null) => Promise<boolean>
+}
 
 /**
  * First-run setup: pick an embedding model (recommended one preselected from
  * the detected hardware) and where it runs, then choose folders to index.
  */
-export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }) {
+export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }: OnboardingFlowProps) {
   const recommended = hardware?.recommended
-  const [model, setModel] = useState(recommended?.model ?? current?.model)
-  const [device, setDevice] = useState(recommended?.device ?? current?.device ?? 'auto')
+  const [model, setModel] = useState<string | undefined>(recommended?.model ?? current?.model)
+  const [device, setDevice] = useState<DeviceId>(recommended?.device ?? current?.device ?? 'auto')
   const [busy, setBusy] = useState(false)
   // hardware often arrives after first render: adopt its recommendation then,
   // but never override a model the user already picked by hand
@@ -126,10 +152,10 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
     ? `Detected: ${hardware.cpu_cores} CPU cores, ${hardware.ram_gb != null ? Math.round(hardware.ram_gb) : '?'} GB RAM${gpuName ? `, ${gpuName}${hardware.gpu?.vram_gb ? ` with ${Math.round(hardware.gpu.vram_gb)} GB VRAM` : ''}` : ', no GPU detected'}`
     : null
 
-  const finish = async (choice) => {
+  const finish = async (choice: OnboardingChoice | null): Promise<boolean> => {
     setBusy(true)
     try {
-      await onFinish(choice)
+      return await onFinish(choice)
     } finally {
       setBusy(false)
     }
@@ -184,7 +210,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
           <Select
             ariaLabel="Run on"
             value={device}
-            onChange={(v) => { chosenRef.current = true; setDevice(v) }}
+            onChange={(v) => { chosenRef.current = true; setDevice(v as DeviceId) }}
             options={Object.entries(DEVICE_LABELS).map(([v, l]) => ({ value: v, label: l }))}
           />
         </div>
@@ -213,7 +239,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish })
   )
 }
 
-export function NoResults({ query, onClear }) {
+export function NoResults({ query, onClear }: { query: string; onClear: () => void }) {
   return (
     <EmptyState
       icon={<SearchX size={26} />}
@@ -227,7 +253,7 @@ export function NoResults({ query, onClear }) {
   )
 }
 
-export function NoSimilarResults({ onPickImage }) {
+export function NoSimilarResults({ onPickImage }: { onPickImage?: () => void }) {
   return (
     <EmptyState
       icon={<SearchX size={26} />}
@@ -243,7 +269,7 @@ export function NoSimilarResults({ onPickImage }) {
   )
 }
 
-export function SearchIdle({ onPickImage }) {
+export function SearchIdle({ onPickImage }: { onPickImage?: () => void }) {
   return (
     <EmptyState
       icon={<SearchX size={26} />}
@@ -270,7 +296,13 @@ export function NoDuplicates() {
   )
 }
 
-export function BackendDown({ onRetry, log, message }) {
+interface BackendDownProps {
+  onRetry?: () => void
+  log?: string | null
+  message?: string
+}
+
+export function BackendDown({ onRetry, log, message }: BackendDownProps) {
   const [copied, setCopied] = useState(false)
   return (
     <div className="error-state" role="alert">
@@ -307,7 +339,7 @@ export function BackendDown({ onRetry, log, message }) {
 }
 
 /** Inline error banner with a retry action. */
-export function ErrorBanner({ error, onRetry, onDismiss }) {
+export function ErrorBanner({ error, onRetry, onDismiss }: { error: { message: string } | null; onRetry?: () => void; onDismiss?: () => void }) {
   if (!error) return null
   return (
     <div className="error-banner" role="alert">

@@ -1,6 +1,13 @@
-import { Search, Images, CalendarDays, Copy, MapPin, FolderPlus, Folder, X, Activity as ActivityIcon, Settings as SettingsIcon } from 'lucide-react'
+import type { FormEvent, RefObject } from 'react'
 
-const NAV = [
+import { Search, Images, CalendarDays, Copy, MapPin, FolderPlus, Folder, X, Activity as ActivityIcon, Settings as SettingsIcon } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+
+import type { View } from '../App'
+
+interface NavEntry { id: View; label: string; icon: LucideIcon }
+
+const NAV: NavEntry[] = [
   { id: 'search', label: 'Search', icon: Search },
   { id: 'library', label: 'Library', icon: Images },
   { id: 'timeline', label: 'Timeline', icon: CalendarDays },
@@ -9,9 +16,28 @@ const NAV = [
   { id: 'activity', label: 'Activity', icon: ActivityIcon },
 ]
 
-const NAV_FOOT = [
+const NAV_FOOT: NavEntry[] = [
   { id: 'settings', label: 'Settings', icon: SettingsIcon },
 ]
+
+interface SidebarProps {
+  view: View
+  onNavigate: (view: View) => void
+  numImages: number
+  numFolders: number
+  folders: string[]
+  onAddFolder: (path: string, ocr: boolean) => void
+  onAddClick: () => void
+  onRemoveFolder: (path: string) => void
+  folderInput: string
+  setFolderInput: (v: string) => void
+  folderInputRef: RefObject<HTMLInputElement | null>
+  ocrOnIndex: boolean
+  setOcrOnIndex: (v: boolean) => void
+  activeJobs: number
+  activeFolder: string | null
+  onFolderClick: (folder: string) => void
+}
 
 /**
  * App sidebar: brand, navigation, and indexed folders.
@@ -22,7 +48,7 @@ export default function Sidebar({
   folders, onAddFolder, onAddClick, onRemoveFolder, folderInput, setFolderInput, folderInputRef, ocrOnIndex, setOcrOnIndex,
   activeJobs,
   activeFolder, onFolderClick,
-}) {
+}: SidebarProps) {
   return (
     <nav className="sidebar" aria-label="Sidebar">
       <div className="brand">
@@ -113,7 +139,7 @@ export default function Sidebar({
         </div>
         <form
           className="folder-add-row"
-          onSubmit={(e) => {
+          onSubmit={(e: FormEvent) => {
             e.preventDefault()
             if (folderInput.trim()) onAddFolder(folderInput.trim(), ocrOnIndex)
           }}

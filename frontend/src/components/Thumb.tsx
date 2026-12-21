@@ -1,8 +1,18 @@
 import { memo, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import { FolderOpen, ScanSearch } from 'lucide-react'
 
 import { thumbUrl } from '../api'
+import type { FileRow } from '../api'
+
+interface ThumbProps {
+  item: FileRow
+  onOpen?: (item: FileRow) => void
+  onSimilar?: (item: FileRow) => void
+  onReveal?: (item: FileRow) => void
+  badge?: ReactNode
+}
 
 /**
  * A fixed-aspect thumbnail cell. The image loads as a blob (the API requires
@@ -11,13 +21,13 @@ import { thumbUrl } from '../api'
  * are sibling buttons overlaid on top (no nested interactive elements).
  * Fetches start only when the cell scrolls near the viewport (IntersectionObserver).
  */
-const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, badge }) {
+const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, badge }: ThumbProps) {
   // `loadedFor` tracks which path the current src belongs to, so switching
   // images never flashes the previous picture (and no sync setState in effects).
-  const [src, setSrc] = useState(null)
-  const [loadedFor, setLoadedFor] = useState(null)
+  const [src, setSrc] = useState<string | null>(null)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [visible, setVisible] = useState(() => typeof window === 'undefined' || !('IntersectionObserver' in window))
-  const wrapRef = useRef(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const el = wrapRef.current

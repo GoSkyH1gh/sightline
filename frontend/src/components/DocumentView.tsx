@@ -3,28 +3,40 @@ import { useEffect, useRef, useState } from 'react'
 import { X, ChevronLeft, ChevronRight, FolderOpen, FileText } from 'lucide-react'
 
 import { getFile, renderUrl, thumbUrl } from '../api'
+import type { FileRow } from '../api'
+import type { ItemHandler } from './Gallery'
+
+/** A document item may carry OCR text (or not, if it came from a list payload). */
+export type DocumentItem = FileRow & { ocr_text?: string | null }
+
+interface DocumentViewProps {
+  item: DocumentItem
+  onClose: () => void
+  onReveal?: ItemHandler
+}
 
 /**
  * Document viewer modal for PDFs and text documents. PDFs show rendered pages
  * with page navigation; both kinds show the extracted text next to the page.
  * Escape closes, arrows flip pages, focus is trapped inside the dialog.
  */
-export default function DocumentView({ item, onClose, onReveal }) {
+export default function DocumentView({ item, onClose, onReveal }: DocumentViewProps) {
   const isPdf = item.kind === 'pdf'
   const pages = item.pages || 1
   const [page, setPage] = useState(1)
-  const [src, setSrc] = useState(null)
-  const [loadedFor, setLoadedFor] = useState(null)
-  const [loadErrorFor, setLoadErrorFor] = useState(null)
-  const closeRef = useRef(null)
-  const backdropRef = useRef(null)
+  const [src, setSrc] = useState<string | null>(null)
+  const [loadedFor, setLoadedFor] = useState<string | null>(null)
+  const [loadErrorFor, setLoadErrorFor] = useState<string | null>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
 
   // remember the trigger so focus can be returned to it on close
-  const triggerRef = useRef(null)
+  const triggerRef = useRef<Element | null>(null)
   useEffect(() => {
     triggerRef.current = document.activeElement
     return () => {
-      if (triggerRef.current && document.contains(triggerRef.current)) triggerRef.current.focus()
+      const t = triggerRef.current
+      if (t && document.contains(t)) (t as HTMLElement).focus()
     }
   }, [])
 
@@ -43,7 +55,7 @@ export default function DocumentView({ item, onClose, onReveal }) {
   const loadError = loadErrorFor === `${item.image_path}|${page}`
 
   useEffect(() => {
-    const onKey = (e) => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
       else if (e.key === 'ArrowRight' && isPdf) setPage((p) => Math.min(pages, p + 1))
       else if (e.key === 'ArrowLeft' && isPdf) setPage((p) => Math.max(1, p - 1))
@@ -51,8 +63,8 @@ export default function DocumentView({ item, onClose, onReveal }) {
         const backdrop = backdropRef.current
         const focusables = backdrop?.querySelectorAll('button')
         if (!backdrop || !focusables || focusables.length === 0) return
-        const first = focusables[0]
-        const last = focusables[focusables.length - 1]
+        const first = focusables[0] as HTMLElement
+        const last = focusables[focusables.length - 1] as HTMLElement
         // clicking the non-focusable stage drops focus on <body>; pull it back in
         if (!backdrop.contains(document.activeElement)) {
           e.preventDefault()
@@ -72,7 +84,7 @@ export default function DocumentView({ item, onClose, onReveal }) {
   const ext = (item.image_path.split('.').pop() || '').toLowerCase()
   // list/search payloads omit OCR text (they can be huge), so fetch the full
   // row on demand when the item didn't carry it
-  const [fullText, setFullText] = useState(item.ocr_text ?? null)
+  const [fullText, setFullText] = useState<string | null>(item.ocr_text ?? null)
   const [textError, setTextError] = useState(false)
   const [textReq, setTextReq] = useState(0)
   useEffect(() => {

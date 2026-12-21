@@ -1,32 +1,42 @@
 import { useEffect, useRef, useState } from 'react'
 
 import Select from './Select'
+import { monthLabel } from '../format'
 
 import { SlidersHorizontal } from 'lucide-react'
 
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
-  'August', 'September', 'October', 'November', 'December']
+export type SortOrder = 'relevance' | 'date'
 
-function monthLabel(ym) {
-  const [y, m] = ym.split('-').map(Number)
-  return `${MONTHS[m - 1] || m} ${y}`
+export interface SearchFilterValues {
+  folder: string
+  month: string
+  kind: string
+  sort: SortOrder
+  min: number
+}
+
+interface SearchFiltersProps {
+  folders: string[]
+  months: string[]
+  value: SearchFilterValues
+  onChange: (patch: Partial<SearchFilterValues>) => void
 }
 
 /**
  * Search filter popover: folder scope, type, month, sort order, and a
  * minimum match threshold. The button shows how many filters are active.
  */
-export default function SearchFilters({ folders, months, value, onChange }) {
+export default function SearchFilters({ folders, months, value, onChange }: SearchFiltersProps) {
   const [open, setOpen] = useState(false)
-  const wrapRef = useRef(null)
+  const wrapRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!open) return
-    const onDoc = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false) }
-    const onKey = (e) => {
+    const onDoc = (e: MouseEvent) => { if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpen(false)
-        wrapRef.current?.querySelector('.filters-btn')?.focus()
+        wrapRef.current?.querySelector<HTMLButtonElement>('.filters-btn')?.focus()
       }
     }
     document.addEventListener('mousedown', onDoc)
@@ -45,7 +55,7 @@ export default function SearchFilters({ folders, months, value, onChange }) {
     value.min > 0 ? 1 : 0,
   ].filter(Boolean).length
 
-  const set = (patch) => onChange(patch)
+  const set = (patch: Partial<SearchFilterValues>) => onChange(patch)
 
   return (
     <div className="filters-wrap" ref={wrapRef}>
@@ -99,7 +109,7 @@ export default function SearchFilters({ folders, months, value, onChange }) {
               ariaLabel="Sort"
               value={value.sort}
               options={[{ value: 'relevance', label: 'Best match first' }, { value: 'date', label: 'Newest first' }]}
-              onChange={(v) => set({ sort: v })}
+              onChange={(v) => set({ sort: v as SortOrder })}
             />
           </div>
 

@@ -1,29 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
 
 import Gallery from './Gallery'
+import type { ItemHandler, OpenHandler } from './Gallery'
 
 import { ErrorBanner, EmptyState } from './States'
 
 import { CalendarDays } from 'lucide-react'
 
 import { getTimeline, listFiles } from '../api'
+import type { FileRow, TimelineBucket } from '../api'
+import { monthLabel } from '../format'
 
-
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
-  'August', 'September', 'October', 'November', 'December']
-
-
-function monthLabel(ym) {
-  const [y, m] = ym.split('-').map(Number)
-  return `${MONTHS[m - 1] || m} ${y}`
+interface TimelineSectionProps {
+  bucket: TimelineBucket
+  onOpen: OpenHandler
+  onSimilar?: ItemHandler
+  onReveal?: ItemHandler
 }
 
-
 /** One month section; its preview loads when the section scrolls near view. */
-function TimelineSection({ bucket, onOpen, onSimilar, onReveal }) {
-  const [files, setFiles] = useState(null)
-  const [error, setError] = useState(null)
-  const ref = useRef(null)
+function TimelineSection({ bucket, onOpen, onSimilar, onReveal }: TimelineSectionProps) {
+  const [files, setFiles] = useState<FileRow[] | null>(null)
+  const [error, setError] = useState<Error | null>(null)
+  const ref = useRef<HTMLElement>(null)
 
   useEffect(() => {
     const el = ref.current
@@ -36,7 +35,7 @@ function TimelineSection({ bucket, onOpen, onSimilar, onReveal }) {
       const ac = new AbortController()
       listFiles({ month: bucket.ym, limit: 8, signal: ac.signal })
         .then((r) => setFiles(r.files))
-        .catch((e) => { if (e.name !== 'AbortError') setError(e) })
+        .catch((e: Error) => { if (e.name !== 'AbortError') setError(e) })
       return () => ac.abort()
     }, { rootMargin: '600px 0px' })
     io.observe(el)
@@ -65,11 +64,16 @@ function TimelineSection({ bucket, onOpen, onSimilar, onReveal }) {
   )
 }
 
+interface TimelineProps {
+  onOpen: OpenHandler
+  onSimilar?: ItemHandler
+  onReveal?: ItemHandler
+}
 
 /** Timeline view: one section per month with a preview grid of that month. */
-export default function Timeline({ onOpen, onSimilar, onReveal }) {
-  const [buckets, setBuckets] = useState(null)
-  const [error, setError] = useState(null)
+export default function Timeline({ onOpen, onSimilar, onReveal }: TimelineProps) {
+  const [buckets, setBuckets] = useState<TimelineBucket[] | null>(null)
+  const [error, setError] = useState<Error | null>(null)
   const [loading, setLoading] = useState(true)
   const [reload, setReload] = useState(0)
 
@@ -84,7 +88,7 @@ export default function Timeline({ onOpen, onSimilar, onReveal }) {
           setLoading(false)
         }
       } catch (e) {
-        if (!cancelled && e.name !== 'AbortError') { setError(e); setLoading(false) }
+        if (!cancelled && (e as Error).name !== 'AbortError') { setError(e as Error); setLoading(false) }
       }
     })()
     return () => { cancelled = true; ac.abort() }

@@ -1,31 +1,44 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 import { MapPin } from 'lucide-react'
 
 import Gallery from './Gallery'
+import type { ItemHandler, OpenHandler } from './Gallery'
+
 import { EmptyState, ErrorBanner } from './States'
+
 import { getLocations, listFiles, thumbUrl } from '../api'
+import type { FileRow, LocationCluster } from '../api'
+
+interface Bounds { minLat: number; maxLat: number; minLon: number; maxLon: number }
+
+interface LocationsProps {
+  onOpen: OpenHandler
+  onSimilar?: ItemHandler
+  onReveal?: ItemHandler
+}
 
 /**
  * Locations view: GPS clusters as an offline scatter map (no tiles, no
  * network) plus a ranked cluster list. Clicking a cluster loads its photos.
  */
-export default function Locations({ onOpen, onSimilar, onReveal }) {
-  const [clusters, setClusters] = useState(null)
-  const [error, setError] = useState(null)
+export default function Locations({ onOpen, onSimilar, onReveal }: LocationsProps) {
+  const [clusters, setClusters] = useState<LocationCluster[] | null>(null)
+  const [error, setError] = useState<Error | null>(null)
   const [reload, setReload] = useState(0)
-  const [selected, setSelected] = useState(null) // cluster key
-  const [files, setFiles] = useState(null)
+  const [selected, setSelected] = useState<string | null>(null) // cluster key
+  const [files, setFiles] = useState<FileRow[] | null>(null)
   const [filesLoading, setFilesLoading] = useState(false)
-  const [filesError, setFilesError] = useState(null)
-  const [thumbs, setThumbs] = useState({}) // sample path -> object URL
-  const selectAbortRef = useRef(null)
+  const [filesError, setFilesError] = useState<Error | null>(null)
+  const [thumbs, setThumbs] = useState<Record<string, string>>({}) // sample path -> object URL
+  const selectAbortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     const ac = new AbortController()
     getLocations(ac.signal)
       .then((c) => { setClusters(c); setError(null) })
-      .catch((e) => { if (e.name !== 'AbortError') setError(e) })
+      .catch((e: Error) => { if (e.name !== 'AbortError') setError(e) })
     return () => ac.abort()
   }, [reload])
 
@@ -33,15 +46,15 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
   useEffect(() => {
     if (!clusters) return
     let cancelled = false
-    const paths = clusters.map((c) => c.sample_path).filter(Boolean).slice(0, 60)
-    Promise.all(paths.map((p) => thumbUrl(p).then((u) => [p, u]).catch(() => null)))
+    const paths = clusters.map((c) => c.sample_path).filter((p): p is string => Boolean(p)).slice(0, 60)
+    Promise.all(paths.map((p) => thumbUrl(p).then((u) => [p, u] as [string, string]).catch(() => null)))
       .then((entries) => {
-        if (!cancelled) setThumbs(Object.fromEntries(entries.filter(Boolean)))
+        if (!cancelled) setThumbs(Object.fromEntries(entries.filter((e): e is [string, string] => e !== null)))
       })
     return () => { cancelled = true }
   }, [clusters])
 
-  const select = async (cluster) => {
+  const select = async (cluster: LocationCluster) => {
     selectAbortRef.current?.abort()
     const ac = new AbortController()
     selectAbortRef.current = ac
@@ -53,13 +66,13 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
       const r = await listFiles({ cluster: cluster.key, limit: 400, signal: ac.signal })
       setFiles(r.files)
     } catch (e) {
-      if (e.name !== 'AbortError') setFilesError(e)
+      if ((e as Error).name !== 'AbortError') setFilesError(e as Error)
     } finally {
       if (!ac.signal.aborted) setFilesLoading(false)
     }
   }
 
-  const bounds = useMemo(() => {
+  const bounds = useMemo<Bounds | null>(() => {
     if (!clusters || clusters.length === 0) return null
     const lats = clusters.map((c) => c.mean_lat)
     const lons = clusters.map((c) => c.mean_lon)
@@ -69,7 +82,7 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
     }
   }, [clusters])
 
-  const project = (lat, lon) => {
+  const project = (lat: number, lon: number): { x: number; y: number } => {
     if (!bounds) return { x: 0, y: 0 }
     const pad = 24
     const w = 600 - pad * 2
@@ -136,7 +149,7 @@ export default function Locations({ onOpen, onSimilar, onReveal }) {
                   role="button"
                   aria-label={`${c.c} photos near ${Number(c.mean_lat).toFixed(4)}, ${Number(c.mean_lon).toFixed(4)}`}
                   onClick={() => select(c)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(c) } }}
+                  onKeyDown={(e: ReactKeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(c) } }}
                 >
                   <title>{c.c} photos near {Number(c.mean_lat).toFixed(4)}, {Number(c.mean_lon).toFixed(4)}</title>
                 </circle>

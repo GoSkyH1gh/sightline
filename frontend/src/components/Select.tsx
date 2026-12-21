@@ -1,6 +1,22 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 
 import { Check, ChevronDown } from 'lucide-react'
+
+export interface SelectOption {
+  value: string
+  label: string
+  hint?: string
+}
+
+interface SelectProps {
+  value: string
+  onChange: (value: string) => void
+  options: SelectOption[]
+  ariaLabel?: string
+  disabled?: boolean
+  className?: string
+}
 
 /**
  * Custom dropdown that feels like a native desktop menu: a button showing the
@@ -12,21 +28,21 @@ import { Check, ChevronDown } from 'lucide-react'
  * options: [{ value, label, hint? }]
  */
 
-export default function Select({ value, onChange, options, ariaLabel, disabled, className = '' }) {
+export default function Select({ value, onChange, options, ariaLabel, disabled, className = '' }: SelectProps) {
   const [open, setOpen] = useState(false)
   const [highlight, setHighlight] = useState(-1)
-  const rootRef = useRef(null)
-  const listRef = useRef(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const optId = (i) => `sel-${uid}-${i}`
+  const optId = (i: number) => `sel-${uid}-${i}`
 
   const current = options.find((o) => o.value === value)
   const currentIndex = Math.max(0, options.findIndex((o) => o.value === value))
 
   useEffect(() => {
     if (!open) return
-    const onDoc = (e) => { if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false) }
-    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }
+    const onDoc = (e: MouseEvent) => { if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false) }
+    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }
     document.addEventListener('mousedown', onDoc)
     document.addEventListener('keydown', onKey, true)
     return () => {
@@ -41,7 +57,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
     }
   }, [open, highlight])
 
-  const choose = (v) => {
+  const choose = (v: string) => {
     onChange(v)
     setOpen(false)
     setHighlight(-1)
@@ -49,7 +65,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
 
   // All keyboard interaction happens on the button: the listbox is never
   // focused, the highlighted option is exposed through aria-activedescendant.
-  const onButtonKey = (e) => {
+  const onButtonKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return
     switch (e.key) {
       case 'ArrowDown':
@@ -72,7 +88,7 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
       case ' ':
         e.preventDefault()
         if (!open) { setOpen(true); setHighlight(currentIndex) }
-        else if (highlight >= 0 && highlight < options.length) choose(options[highlight].value)
+        else if (highlight >= 0 && highlight < options.length) choose(options[highlight]!.value)
         break
       case 'Escape':
         if (open) { e.preventDefault(); e.stopPropagation(); setOpen(false); setHighlight(-1) }

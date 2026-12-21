@@ -1,18 +1,22 @@
 import { useState } from 'react'
 
 import { Activity as ActivityIcon, Pause, Play, Square, FolderPlus, FolderX, RotateCcw } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 
 import { EmptyState } from './States'
 
-const JOB_TYPE_LABELS = {
+import type { Job, JobStatus } from '../api'
+
+const JOB_TYPE_LABELS: Record<string, string> = {
   index_folder: 'Index folder',
   remove_folder: 'Remove folder',
   switch_model: 'Switch model',
   compact: 'Rebuild search index',
 }
-const JOB_ICONS = { index_folder: FolderPlus, remove_folder: FolderX }
 
-const PHASE_LABELS = {
+const JOB_ICONS: Record<string, LucideIcon> = { index_folder: FolderPlus, remove_folder: FolderX }
+
+const PHASE_LABELS: Record<string, string> = {
   queued: 'Queued',
   starting: 'Starting',
   scanning: 'Scanning files',
@@ -28,10 +32,10 @@ const PHASE_LABELS = {
   cancelled: 'Cancelled',
 }
 
-const STATUS_LABELS = { pending: 'Queued', running: 'Running', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' }
-const STATUS_ORDER = { running: 0, pending: 1, failed: 2, cancelled: 3, done: 4 }
+const STATUS_LABELS: Record<JobStatus, string> = { pending: 'Queued', running: 'Running', paused: 'Paused', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' }
+const STATUS_ORDER: Partial<Record<JobStatus, number>> = { running: 0, pending: 1, paused: 1, failed: 2, cancelled: 3, done: 4 }
 
-function relTime(iso) {
+function relTime(iso: string): string {
   const s = (Date.now() - new Date(iso).getTime()) / 1000
   if (Number.isNaN(s) || s < 0) return ''
   if (s < 10) return 'just now'
@@ -43,7 +47,16 @@ function relTime(iso) {
   return new Date(iso).toLocaleDateString()
 }
 
-function JobRow({ job, onPause, onResume, onCancel, onRetry, busy }) {
+interface JobRowProps {
+  job: Job
+  busy: boolean
+  onPause: (id: number) => Promise<unknown>
+  onResume: (id: number) => Promise<unknown>
+  onCancel: (id: number) => Promise<unknown>
+  onRetry: (id: number) => Promise<unknown>
+}
+
+function JobRow({ job, onPause, onResume, onCancel, onRetry, busy }: JobRowProps) {
   const paused = job.status === 'running' && job.phase === 'paused'
   const badge = paused ? 'paused' : job.status
   const badgeLabel = paused ? 'Paused' : STATUS_LABELS[job.status] || job.status
@@ -134,15 +147,24 @@ function JobRow({ job, onPause, onResume, onCancel, onRetry, busy }) {
   )
 }
 
+interface ActivityProps {
+  jobs: Job[] | null
+  onPause: (id: number) => Promise<unknown>
+  onResume: (id: number) => Promise<unknown>
+  onCancel: (id: number) => Promise<unknown>
+  onRetry: (id: number) => Promise<unknown>
+  onStopAll: () => Promise<unknown>
+}
+
 /**
  * Activity view: index jobs in an Active section and a Recent history,
  * with progress bars and pause/resume/stop controls. Polled from /api/jobs.
  */
-export default function Activity({ jobs, onPause, onResume, onCancel, onRetry, onStopAll }) {
+export default function Activity({ jobs, onPause, onResume, onCancel, onRetry, onStopAll }: ActivityProps) {
   // per-job in-flight guard so double-clicks don't fire duplicate requests
-  const [pending, setPending] = useState(() => new Set())
+  const [pending, setPending] = useState<Set<number>>(new Set())
   const [stoppingAll, setStoppingAll] = useState(false)
-  const wrap = (fn, id) => async () => {
+  const wrap = (fn: (id: number) => Promise<unknown>, id: number) => async () => {
     if (pending.has(id)) return
     setPending((s) => new Set(s).add(id))
     try { await fn(id) } finally { setPending((s) => { const n = new Set(s); n.delete(id); return n }) }

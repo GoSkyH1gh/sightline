@@ -1,6 +1,23 @@
 import { memo, useRef } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import Thumb from './Thumb'
+import type { FileRow } from '../api'
+
+/** Opens the lightbox for `item`; `files` is the full list it navigates within. */
+export type OpenHandler = (files: FileRow[], item: FileRow) => void
+export type ItemHandler = (item: FileRow) => void
+
+interface GalleryProps {
+  items: FileRow[]
+  loading?: boolean
+  skeletonCount?: number
+  onOpen?: (item: FileRow) => void
+  onSimilar?: (item: FileRow) => void
+  onReveal?: (item: FileRow) => void
+  badgeFor?: (item: FileRow) => ReactNode
+  label?: string
+}
 
 /**
  * Responsive thumbnail grid with arrow-key navigation.
@@ -8,8 +25,8 @@ import Thumb from './Thumb'
  * layout never jumps when results arrive. Memoized so the status poll doesn't
  * re-render hundreds of cells every few seconds.
  */
-const Gallery = memo(function Gallery({ items, loading, skeletonCount = 24, onOpen, onSimilar, onReveal, badgeFor, label = 'Files' }) {
-  const gridRef = useRef(null)
+const Gallery = memo(function Gallery({ items, loading, skeletonCount = 24, onOpen, onSimilar, onReveal, badgeFor, label = 'Files' }: GalleryProps) {
+  const gridRef = useRef<HTMLDivElement>(null)
 
   const columns = () => {
     const el = gridRef.current
@@ -17,14 +34,14 @@ const Gallery = memo(function Gallery({ items, loading, skeletonCount = 24, onOp
     return getComputedStyle(el).gridTemplateColumns.split(' ').length
   }
 
-  const onKeyDown = (e) => {
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const grid = gridRef.current
     if (!grid) return
-    const cells = Array.from(grid.querySelectorAll('button.thumb'))
-    const idx = cells.indexOf(document.activeElement)
+    const cells = Array.from(grid.querySelectorAll<HTMLButtonElement>('button.thumb'))
+    const idx = cells.indexOf(document.activeElement as HTMLButtonElement)
     if (idx === -1) return
     const cols = columns()
-    let next = null
+    let next: number | null = null
     if (e.key === 'ArrowRight') next = idx + 1
     else if (e.key === 'ArrowLeft') next = idx - 1
     else if (e.key === 'ArrowDown') next = idx + cols

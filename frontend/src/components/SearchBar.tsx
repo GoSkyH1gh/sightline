@@ -1,16 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ChangeEvent } from 'react'
+
 import { Search, X } from 'lucide-react'
 
+interface SearchBarProps {
+  initialQuery?: string
+  disabled?: boolean
+  onSearch: (query: string) => void
+  onClear?: () => void
+}
+
 /** Search field with 300 ms debounce; '/' focuses it from anywhere. */
-export default function SearchBar({ initialQuery = '', disabled, onSearch, onClear }) {
+export default function SearchBar({ initialQuery = '', disabled, onSearch, onClear }: SearchBarProps) {
   const [value, setValue] = useState(initialQuery)
-  const timerRef = useRef(null)
-  const inputRef = useRef(null)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => { setValue(initialQuery) }, [initialQuery])
 
   useEffect(() => {
-    const onKey = (e) => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) {
         e.preventDefault()
         inputRef.current?.focus()
@@ -20,15 +29,15 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch, onCle
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const submit = (q) => {
+  const submit = (q: string) => {
     const query = q.trim()
     if (query) onSearch(query)
   }
 
-  const onChange = (e) => {
+  const onChange = (e: ChangeEvent<HTMLInputElement>) => {
     const q = e.target.value
     setValue(q)
-    clearTimeout(timerRef.current)
+    if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => submit(q), 300)
   }
 
@@ -37,7 +46,7 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch, onCle
       <form
         className={`search-form ${value ? 'has-clear' : ''}`}
         role="search"
-        onSubmit={(e) => { e.preventDefault(); clearTimeout(timerRef.current); submit(value) }}
+        onSubmit={(e) => { e.preventDefault(); if (timerRef.current) clearTimeout(timerRef.current); submit(value) }}
       >
         <span className="search-icon" aria-hidden="true"><Search size={15} /></span>
         <input
@@ -55,7 +64,7 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch, onCle
             type="button"
             className="search-clear"
             aria-label="Clear search"
-            onClick={() => { setValue(''); clearTimeout(timerRef.current); onClear?.(); inputRef.current?.focus() }}
+            onClick={() => { setValue(''); if (timerRef.current) clearTimeout(timerRef.current); onClear?.(); inputRef.current?.focus() }}
           >
             <X size={14} />
           </button>

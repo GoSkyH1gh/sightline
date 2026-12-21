@@ -1,24 +1,39 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 
 import {
   ChevronDown, Cpu, Database, Download, FolderOpen, HardDrive, Info, Loader2, Palette, RotateCcw, Scale, Search,
   Sparkles, Trash2,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 
 import { ErrorBanner } from './States'
 import Select from './Select'
 
+import type {
+  DeviceId, Job, ModelInfo, Settings as SettingsData, SettingsPatch, Status, Storage,
+} from '../api'
+import type { OnboardingHardware } from './States'
+import type { ThemePref } from '../theme'
+
 import pkg from '../../package.json'
 import licenses from '../licenses.json'
 
-const LICENSE_COUNT = licenses.groups.reduce((n, g) => n + g.items.length, 0)
+interface LicenseItem { name: string; version?: string; license: string; url?: string }
+interface LicenseGroup { id: string; title: string; summary: Record<string, number>; items: LicenseItem[] }
+interface LicensesFile { groups: LicenseGroup[] }
+const licensesData = licenses as unknown as LicensesFile
+
+const LICENSE_COUNT = licensesData.groups.reduce((n, g) => n + g.items.length, 0)
 const PERMISSIVE = new Set(['MIT', 'MIT-CMU', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC',
   'Unlicense', 'MPL-2.0', 'PSF-2.0', 'Unicode-3.0', 'Zlib', '0BSD', 'CC0-1.0'])
-const needsReview = (lic) =>
+const needsReview = (lic: string): boolean =>
   !PERMISSIVE.has(lic) && !lic.includes(' OR ') && !lic.includes('/') && !lic.includes(' AND ') && !lic.startsWith('see ')
 
+interface RowProps { label: string; hint?: string; children?: ReactNode; danger?: boolean }
+
 /** One labeled row inside a settings section. */
-function Row({ label, hint, children, danger }) {
+function Row({ label, hint, children, danger }: RowProps) {
   return (
     <div className={`setting-row ${danger ? 'danger' : ''}`}>
       <div className="setting-text">
@@ -30,7 +45,9 @@ function Row({ label, hint, children, danger }) {
   )
 }
 
-function SectionCard({ icon, title, description, children }) {
+interface SectionCardProps { icon: LucideIcon; title: string; description?: string; children?: ReactNode }
+
+function SectionCard({ icon, title, description, children }: SectionCardProps) {
   const Icon = icon
   // aria-labelledby tokenizes on whitespace, so the id must be a slug
   const id = `settings-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
@@ -48,7 +65,9 @@ function SectionCard({ icon, title, description, children }) {
   )
 }
 
-function Toggle({ checked, onChange, label }) {
+interface ToggleProps { checked: boolean; onChange: (v: boolean) => void; label: string }
+
+function Toggle({ checked, onChange, label }: ToggleProps) {
   return (
     <label className="switch">
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-label={label} />
@@ -57,14 +76,16 @@ function Toggle({ checked, onChange, label }) {
   )
 }
 
-const fmtBytes = (n) => {
+const fmtBytes = (n: number): string => {
   if (!n) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB']
   const i = Math.min(units.length - 1, Math.floor(Math.log2(n) / 10))
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`
 }
 
-const SECTIONS = [
+interface SectionDef { id: string; icon: LucideIcon; label: string }
+
+const SECTIONS: SectionDef[] = [
   { id: 'model', icon: Cpu, label: 'Model & performance' },
   { id: 'indexing', icon: Sparkles, label: 'Indexing' },
   { id: 'search', icon: Search, label: 'Search' },
@@ -78,26 +99,53 @@ const SECTIONS = [
  * right (two-pane like native desktop settings). Backend settings save
  * immediately (PUT /api/settings); appearance is a local pref.
  */
+type BusyAction = 'reset' | 'factory' | 'compact'
+
+interface PendingModel { model: string; device: DeviceId }
+
+interface SettingsProps {
+  settings: SettingsData | null
+  settingsError: { message: string } | null
+  onRetrySettings: () => void
+  hardware: OnboardingHardware | null
+  onSave: (patch: SettingsPatch, opts?: { silent?: boolean }) => void
+  onSwitchModel: (patch: { model: string; device: DeviceId }) => Promise<unknown>
+  storage: Storage | null
+  storageError: { message: string } | null
+  onRefreshStorage: () => void
+  onReset: () => Promise<unknown>
+  onFactoryReset: () => Promise<unknown>
+  onCompact: () => Promise<unknown>
+  onOpenDataDir: () => void
+  theme: ThemePref
+  onThemeChange: (t: ThemePref) => void
+  status: Status | null
+  models: { models: ModelInfo[] } | null
+  jobs: Job[] | null
+  onDownloadModel: (id: string) => void
+  onDeleteModel: (id: string) => void
+}
+
 export default function Settings({
   settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onFactoryReset, onCompact, onOpenDataDir,
   theme, onThemeChange, status, models, jobs, onDownloadModel, onDeleteModel,
-}) {
+}: SettingsProps) {
   const [section, setSection] = useState('model')
-  const [busy, setBusy] = useState(null) // 'reset' | 'factory' | 'compact'
+  const [busy, setBusy] = useState<BusyAction | null>(null)
   const [armed, setArmed] = useState(false)
   const [armedAll, setArmedAll] = useState(false)
-  const [armedDelete, setArmedDelete] = useState(null) // model id armed for deletion
+  const [armedDelete, setArmedDelete] = useState<string | null>(null) // model id armed for deletion
   const [batchInput, setBatchInput] = useState(String(settings?.batch_size ?? 200))
   const [threshold, setThreshold] = useState(settings?.near_dup_threshold ?? 0.97)
-  const [pendingModel, setPendingModel] = useState(null) // { model, device } awaiting confirm
+  const [pendingModel, setPendingModel] = useState<PendingModel | null>(null) // awaiting confirm
   const [switching, setSwitching] = useState(false)
   const [storageDismissed, setStorageDismissed] = useState(false)
-  const saveTimer = useRef(null)
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => { setBatchInput(String(settings?.batch_size ?? 200)) }, [settings?.batch_size])
   useEffect(() => { setThreshold(settings?.near_dup_threshold ?? 0.97) }, [settings?.near_dup_threshold])
 
-  useEffect(() => () => clearTimeout(saveTimer.current), [])
+  useEffect(() => () => clearTimeout(saveTimer.current ?? undefined), [])
 
   if (!settings) {
     return (
@@ -115,7 +163,7 @@ export default function Settings({
     )
   }
 
-  const save = (patch, opts) => onSave(patch, opts)
+  const save = (patch: SettingsPatch, opts?: { silent?: boolean }) => onSave(patch, opts)
 
   const saveBatch = () => {
     const n = Number(batchInput)
@@ -123,9 +171,9 @@ export default function Settings({
     else setBatchInput(String(settings.batch_size))
   }
 
-  const saveThresholdSoon = (v) => {
+  const saveThresholdSoon = (v: number) => {
     setThreshold(v)
-    clearTimeout(saveTimer.current)
+    clearTimeout(saveTimer.current ?? undefined)
     saveTimer.current = setTimeout(() => save({ near_dup_threshold: Number(v.toFixed(3)) }, { silent: true }), 600)
   }
 
@@ -169,13 +217,13 @@ export default function Settings({
   }
 
   // model list: from /api/models when loaded, else fall back to the hardware options
-  const modelRows = models?.models?.length
+  const modelRows: ModelInfo[] = models?.models?.length
     ? models.models
-    : (hardware?.model_options ?? []).map((o) => ({
-        ...o, size_hint: o.size, installed: false, bytes: 0,
-        active: o.id === settings.model, job: null,
+    : (hardware?.model_options ?? []).map((o): ModelInfo => ({
+        id: o.id, repo: o.repo, label: o.label, size_hint: o.size, hint: o.hint,
+        installed: false, bytes: 0, active: o.id === settings.model, job: null,
       }))
-  const pending = pendingModel ?? { model: settings.model, device: settings.device }
+  const pending: PendingModel = pendingModel ?? { model: settings.model, device: settings.device }
   const modelDirty = pendingModel && (pending.model !== settings.model || pending.device !== settings.device)
 
   const applyModelSwitch = async () => {
@@ -315,7 +363,7 @@ export default function Settings({
                     { value: 'directml', label: 'GPU (DirectML)' },
                     { value: 'cpu', label: 'CPU only' },
                   ]}
-                  onChange={(v) => setPendingModel({ ...pending, device: v })}
+                  onChange={(v) => setPendingModel({ ...pending, device: v as DeviceId })}
                 />
               </Row>
               {modelDirty && (
@@ -400,9 +448,9 @@ export default function Settings({
               <Row label="Results per search" hint="How many results to fetch before filters.">
                 <Select
                   ariaLabel="Results per search"
-                  value={settings.search_top_k}
-                  options={[100, 300, 500, 1000].map((n) => ({ value: n, label: String(n) }))}
-                  onChange={(v) => save({ search_top_k: v })}
+                  value={String(settings.search_top_k)}
+                  options={[100, 300, 500, 1000].map((n) => ({ value: String(n), label: String(n) }))}
+                  onChange={(v) => save({ search_top_k: Number(v) })}
                 />
               </Row>
               <Row
@@ -440,7 +488,7 @@ export default function Settings({
                     { value: 'dark', label: 'Dark' },
                     { value: 'light', label: 'Light' },
                   ]}
-                  onChange={onThemeChange}
+                  onChange={(v) => onThemeChange(v as ThemePref)}
                 />
               </Row>
             </SectionCard>
@@ -551,7 +599,7 @@ export default function Settings({
                       Sightline is built on open-source components. This is the complete list of
                       what ships with the app, with each component's license.
                     </p>
-                    {licenses.groups.map((g) => (
+                    {licensesData.groups.map((g) => (
                       <details className="license-group" key={g.id}>
                         <summary>
                           {g.title}: {g.items.length} {g.items.length === 1 ? 'component' : 'components'}{' '}
