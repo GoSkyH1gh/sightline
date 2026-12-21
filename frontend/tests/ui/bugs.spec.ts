@@ -91,3 +91,30 @@ test('re-searching over stale results shows a busy indication', async ({ page })
   await expect(page.locator('.grid')).toHaveAttribute('aria-busy', 'true')
   await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
 })
+
+test('similar-image search clears a stale ?q= from the URL', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  const search = page.getByRole('searchbox', { name: 'Search your files' })
+  await search.fill('photo')
+  await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
+  expect(page.url()).toContain('q=photo')
+  await page.locator('.grid button.thumb').first().locator('..').getByRole('button', { name: 'Find similar images' }).click()
+  await expect(page.locator('.gallery-head')).toContainText('Similar images', { timeout: 20_000 })
+  expect(page.url(), `url has no stale query param, got ${page.url()}`).not.toContain('q=')
+})
+
+test('double-clicking Pause sends only one pause request', async ({ page }) => {
+  let pauses = 0
+  await installMock(page, { onboarded: true, indexing: { processed: 2, total: 23 } })
+  await page.route(`${API}/api/jobs/*/pause`, async (route) => {
+    pauses += 1
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'paused', job_id: 1 }) })
+  })
+  await page.goto('/')
+  await page.locator('.index-status').click()
+  const pause = page.getByRole('button', { name: /Pause/i }).first()
+  await pause.evaluate((b) => { for (let i = 0; i < 5; i++) b.click() })
+  await page.waitForTimeout(800)
+  expect(pauses, `pause posted ${pauses} times`).toBe(1)
+})

@@ -409,12 +409,13 @@ export default function App() {
     const prev = prevFiltersRef.current
     prevFiltersRef.current = filters
     if (!ready) return
-    const changed = prev.folder !== filters.folder || prev.month !== filters.month || prev.kind !== filters.kind
-    if (!changed) return
+    const folderChanged = prev.folder !== filters.folder
+    const monthKindChanged = prev.month !== filters.month || prev.kind !== filters.kind
+    if (!folderChanged && !monthKindChanged) return
     if (queryRef.current) {
-      const serverSideChanged = prev.month !== filters.month || prev.kind !== filters.kind || prev.folder !== filters.folder
       const raw = rawResultsRef.current
-      if (!serverSideChanged && raw) {
+      if (!folderChanged && raw) {
+        // month/kind filter client-side; only a folder change needs the server
         setSearch((s) => ({ ...s, results: applyFilters(raw, filters) }))
       } else {
         runSearchRef.current?.(queryRef.current)
@@ -440,6 +441,7 @@ export default function App() {
     const ac = new AbortController()
     visualAbortRef.current = ac
     queryRef.current = ''
+    window.history.replaceState(null, '', '#/')
     rawResultsRef.current = null
     lastVisualRef.current = { kind: 'file', file }
     setSearch({ query: '', results: null, loading: true, error: null })
@@ -457,6 +459,7 @@ export default function App() {
 
   const handleSimilar = useCallback(async (item: Pick<FileRow, 'image_path'>) => {
     queryRef.current = ''
+    window.history.replaceState(null, '', '#/')
     rawResultsRef.current = null
     lastVisualRef.current = { kind: 'similar', path: item.image_path }
     setSearch((s) => ({ ...s, query: '', loading: true, error: null }))
@@ -606,27 +609,49 @@ export default function App() {
     }
   }, [settings])
 
+  const jobBusyRef = useRef<Set<string>>(new Set())
+  // same job + same action within a second = a double-click, not two commands
+  const jobActionAtRef = useRef<Map<string, number>>(new Map())
+  const stopAllBusyRef = useRef(false)
+
+  const guardJobAction = (id: number, action: string): boolean => {
+    const key = `${id}:${action}`
+    if (jobBusyRef.current.has(key)) return false
+    const last = jobActionAtRef.current.get(key) ?? 0
+    if (Date.now() - last < 1000) return false
+    jobBusyRef.current.add(key)
+    jobActionAtRef.current.set(key, Date.now())
+    return true
+  }
+
   const handlePauseJob = useCallback(async (id: number) => {
+    if (!guardJobAction(id, 'pause')) return
     try {
       await api.pauseJob(id)
       toast.success('Indexing paused')
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not pause: ${(e as Error).message}`)
+    } finally {
+      jobBusyRef.current.delete(`${id}:pause`)
     }
   }, [refreshJobs])
 
   const handleResumeJob = useCallback(async (id: number) => {
+    if (!guardJobAction(id, 'resume')) return
     try {
       await api.resumeJob(id)
       toast.success('Indexing resumed')
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not resume: ${(e as Error).message}`)
+    } finally {
+      jobBusyRef.current.delete(`${id}:resume`)
     }
   }, [refreshJobs])
 
   const handleCancelJob = useCallback(async (id: number) => {
+    if (!guardJobAction(id, 'cancel')) return
     try {
       await api.cancelJob(id)
       const job = jobsRef.current?.find((j) => j.id === id)
@@ -634,26 +659,35 @@ export default function App() {
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not stop: ${(e as Error).message}`)
+    } finally {
+      jobBusyRef.current.delete(`${id}:cancel`)
     }
   }, [refreshJobs])
 
   const handleRetryJob = useCallback(async (id: number) => {
+    if (!guardJobAction(id, 'retry')) return
     try {
       const r = await api.retryJob(id)
       toast.success(`Job re-queued as #${r.job_id}`)
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not retry: ${(e as Error).message}`)
+    } finally {
+      jobBusyRef.current.delete(`${id}:retry`)
     }
   }, [refreshJobs])
 
   const handleStopAll = useCallback(async () => {
+    if (stopAllBusyRef.current) return
+    stopAllBusyRef.current = true
     try {
       await api.stopIndexing()
       toast.info('Cancellation requested for all jobs')
       await refreshJobs()
     } catch (e) {
       toast.error((e as Error).message)
+    } finally {
+      stopAllBusyRef.current = false
     }
   }, [refreshJobs])
 

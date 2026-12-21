@@ -76,10 +76,12 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
         // partial failure: still reload so the trashed files disappear, and
         // surface what could not be moved
         setError(new Error(`Moved ${res.trashed.length}, but could not trash ${res.failed.length} ${res.failed.length === 1 ? 'file' : 'files'}`))
+        await load()
+      } else if (onTrashDone) {
+        onTrashDone(res) // App bumps `live`, which re-runs the load effect
       } else {
-        onTrashDone?.(res)
+        await load()
       }
-      await load()
     } catch (e) {
       setError(e as Error)
       await load()

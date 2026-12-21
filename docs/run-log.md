@@ -47,3 +47,18 @@ DocumentView scroll lock, Select two-sided clamp + resize re-clamp, toasts below
 vision status wording, failed-job visibility, human network-error copy, sticky error states
 for search/library/duplicates/storage, models fallback fix, browser-mode folder CTA,
 filters identity fix. ui:check 101/101, typecheck/lint/build clean.
+
+## 2026-12-21 21:34 — Phase 3 round 2a committed (5a95a2)
+- PhotoGrid windowing (bounded mounted cells for 20k rows), poll memoization, Esc topmost-overlay routing (Lightbox/DocumentView now .overlay-full and rendered last in DOM), ErrorBoundary, sticky error flags, Show-all-photos on similar/visual results, first-run indexing state, busy aria.
+- New specs focus(11)/states(7)/bugs(5)/perf(1); mock gained searchDelay. Gates: ui:check 107/107, backend 44/44, typecheck/lint/build clean.
+- Fixed during bring-up: overlay DOM order (viewer was before modals, so Esc closed the wrong layer); desktop walkthrough now expects stacked settings-under-dups.
+- Next: ux-flow findings (aria-live noise, double-click guards, dups double-reload, stale ?q=, dead code), then copy-voice batch with copy-unslop, then perf/backend follow-ups, fresh audit lenses.
+
+## 2026-12-21 21:45 — ux-flow findings fixed
+- Removed noisy aria-live from the index-status button (App live region covers it).
+- Job actions (pause/resume/cancel/retry/stop-all) now have in-flight + 1s per-job-per-action guards; regression test proves 5 rapid clicks = 1 POST.
+- Duplicates no longer reloads twice after a successful trash (single reload via live bump; failure path still reloads).
+- Similar/visual search clears a stale ?q= from the URL (regression test).
+- Filter effect: month/kind now filter client-side from raw results; only folder changes re-hit the server (dead branch removed).
+- Removed dead getProgress export + Progress interface.
+- ui:check 109/109, typecheck/lint clean. (Note: Playwright route.continue() double-invokes the counting handler; tests that count requests must fulfill directly.)

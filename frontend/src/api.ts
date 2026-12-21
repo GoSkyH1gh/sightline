@@ -109,18 +109,6 @@ export interface Job {
   updated_at: string
 }
 
-export interface Progress {
-  is_running: boolean
-  paused?: boolean
-  status?: string | null
-  phase: string
-  total: number
-  processed: number
-  queued: number
-  job_id: number | null
-  num_images?: number
-}
-
 /** A file row as sent by /api/files and /search (lite columns, path aliased). */
 export interface FileRow {
   id: number
@@ -469,7 +457,6 @@ export async function api<T>(path: string, { method = 'GET', body, params, signa
 
 export const getStatus = (signal?: AbortSignal) => api<Status>('/status', { signal })
 
-export const getProgress = (signal?: AbortSignal) => api<Progress>('/progress', { signal })
 
 export const getJobs = (signal?: AbortSignal) => api<Job[]>('/api/jobs', { signal })
 

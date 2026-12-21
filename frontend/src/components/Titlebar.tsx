@@ -48,7 +48,6 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
         className={`index-status${active ? ' active' : ''}`}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-live="polite"
         title="Indexing status — click for details"
         onClick={() => setOpen((o) => !o)}
       >
