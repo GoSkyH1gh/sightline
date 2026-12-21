@@ -210,6 +210,7 @@ class ImageIndexer:
             with self.db.transaction():
                 self.db.execute("DELETE FROM files", commit=False)
                 self.db.execute("DELETE FROM vector_tombstones", commit=False)
+                self.db.execute("DELETE FROM removed_paths", commit=False)
                 self.db.set_setting("model_name", self.model.model_name, commit=False)
             self.tombstones = set()
             if self.index_path.exists():
@@ -362,6 +363,13 @@ class ImageIndexer:
             if processed % 50 == 0 or processed == len(current_disk):
                 self._progress_throttled(job_id, processed=processed)
             try:
+                # explicitly removed from the index: keep it out while the file
+                # is unchanged on disk; if it changed, allow re-adding
+                removed_mtime = self.db.removed_path_mtime(path_str)
+                if removed_mtime is not None:
+                    if abs(mtime - removed_mtime) < 0.1:
+                        continue
+                    self.db.delete_removed_path(path_str)
                 row = owned_by_path.get(path_str)
                 if row is not None and abs(mtime - row["mtime"]) < 0.1:
                     keep_ids.append(row["id"])
@@ -626,6 +634,7 @@ class ImageIndexer:
             with self.db.transaction():
                 self.db.execute("DELETE FROM files", commit=False)
                 self.db.execute("DELETE FROM vector_tombstones", commit=False)
+                self.db.execute("DELETE FROM removed_paths", commit=False)
                 self.db.set_setting("model_name", self.model.model_name, commit=False)
             self.tombstones.clear()
             self.index = self._new_index(self.model.embedding_dim)
@@ -652,6 +661,7 @@ class ImageIndexer:
                 self.db.delete_file_ids(ids)
                 self._cleanup_thumbs([r["hash"] for r in rows])
             self.db.remove_folder_row(folder_str)
+            self.db.clear_removed_under(folder_str)
             self._save_index()
         print(f"[index] Removed {num} files for {folder_str}")
         return num

@@ -379,7 +379,11 @@ async def startup_event():
         global model
         name = payload["model"]
         resolved = hardware.resolve_device(payload.get("device", "auto"))
-        old = settings_mod.load_all(db)
+        # the API handler persists the new choice before enqueueing, so the
+        # pre-switch values travel in the payload for rollback (reading them
+        # back from settings here would return the already-overwritten value)
+        prev_model = payload.get("prev_model", ACTIVE_MODEL)
+        prev_device = payload.get("prev_device", "auto")
         try:
             _ensure_model_downloaded(name, q)  # downloads first if not cached, with progress
             if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
@@ -395,8 +399,9 @@ async def startup_event():
                 q.enqueue("index_folder", {"folder_path": folder})
             print(f"[model] Switched to {name} on {resolved}; re-indexing {len(indexer.indexed_folders)} folder(s)")
         except Exception:
-            # roll the persisted choice back so a restart doesn't wipe on mismatch
-            settings_mod.save(db, {"model": old.get("model", ACTIVE_MODEL), "device": old.get("device", "auto")})
+            # roll the persisted choice back so a restart doesn't try to boot
+            # the model that just failed
+            settings_mod.save(db, {"model": prev_model, "device": prev_device})
             raise
 
     queue.register("download_model", _download_model)
@@ -494,16 +499,19 @@ async def remove_file_api(request: RemoveFileRequest):
     """Drop one file from the index (tombstone + row + thumbnail) without
     touching the file on disk. Used by the photo context menu."""
     path = Path(_norm_path(request.path))
-    row = db.id_hash_by_path(str(path))
+    row = db.id_hash_mtime_by_path(str(path))
     if row is None:
         raise HTTPException(status_code=404, detail="File is not in the index")
     def _remove():
         with indexer.lock:
             # tombstone + row delete atomically, so a crash between them can't
-            # leave a vector without metadata (or vice versa)
+            # leave a vector without metadata (or vice versa); the removed_paths
+            # marker keeps re-scans from resurrecting the file while it is
+            # unchanged on disk
             with db.transaction():
                 db.execute("INSERT OR IGNORE INTO vector_tombstones(id) VALUES (?)", (row["id"],), commit=False)
                 db.execute("DELETE FROM files WHERE id = ?", (row["id"],), commit=False)
+                db.add_removed_path(str(path), row["mtime"], commit=False)
                 indexer.tombstones.add(row["id"])
             indexer._cleanup_thumbs([row["hash"]])
             indexer._save_index()
@@ -631,11 +639,15 @@ async def switch_model(request: ModelPatch):
     patch: dict = {"model": request.model}
     if request.device is not None:
         patch["device"] = request.device
+    prev = settings_mod.load_all(db)
     try:
         merged = settings_mod.save(db, patch)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    job_id, _created = queue.enqueue("switch_model", {"model": merged["model"], "device": merged["device"]})
+    job_id, _created = queue.enqueue("switch_model", {
+        "model": merged["model"], "device": merged["device"],
+        "prev_model": prev.get("model", ACTIVE_MODEL), "prev_device": prev.get("device", "auto"),
+    })
     return {"status": "accepted", "job_id": job_id, "settings": merged}
 
 

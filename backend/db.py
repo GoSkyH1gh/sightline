@@ -75,6 +75,13 @@ END;
 CREATE TABLE IF NOT EXISTS vector_tombstones (
     id INTEGER PRIMARY KEY
 );
+-- paths the user explicitly removed from the index: re-scans skip them
+-- until the file changes on disk (mtime moves)
+CREATE TABLE IF NOT EXISTS removed_paths (
+    path TEXT PRIMARY KEY,
+    mtime REAL NOT NULL,
+    removed_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -311,6 +318,32 @@ class Database:
     def id_hash_by_path(self, path: str):
         # lite lookup for remove/trash: never materialize the 200 KB ocr_text
         return self.query_one("SELECT id, hash FROM files WHERE path = ? COLLATE NOCASE", (str(path),))
+
+    def id_hash_mtime_by_path(self, path: str):
+        return self.query_one("SELECT id, hash, mtime FROM files WHERE path = ? COLLATE NOCASE", (str(path),))
+
+    def add_removed_path(self, path: str, mtime: float, commit: bool = True) -> None:
+        self.execute("INSERT OR REPLACE INTO removed_paths(path, mtime, removed_at) VALUES (?, ?, ?)",
+                     (str(path), float(mtime), utcnow()), commit=commit)
+
+    def removed_path_mtime(self, path: str) -> Optional[float]:
+        r = self.query_one("SELECT mtime FROM removed_paths WHERE path = ? COLLATE NOCASE", (str(path),))
+        return float(r["mtime"]) if r else None
+
+    def delete_removed_path(self, path: str, commit: bool = True) -> None:
+        self.execute("DELETE FROM removed_paths WHERE path = ? COLLATE NOCASE", (str(path),), commit=commit)
+
+    def clear_removed_under(self, folder: str) -> None:
+        prefix = str(Path(folder).resolve()).lower()
+        doomed = [r["path"] for r in self.query("SELECT path FROM removed_paths")
+                  if r["path"].lower() == prefix
+                  or r["path"].lower().startswith(prefix + "\\")
+                  or r["path"].lower().startswith(prefix + "/")]
+        if not doomed:
+            return
+        with self.transaction():
+            for p in doomed:
+                self.execute("DELETE FROM removed_paths WHERE path = ? COLLATE NOCASE", (p,), commit=False)
 
     def column_by_path(self, column: str, path: str):
         # for hot per-thumb endpoints: never materialize the 200 KB ocr_text
