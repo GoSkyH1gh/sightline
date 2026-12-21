@@ -294,7 +294,7 @@ class Database:
         cols = ", ".join(f"{k} = :{k}" for k in row)
         self.execute(f"UPDATE files SET {cols} WHERE id = :id", {**row, "id": file_id}, commit=commit)
 
-    def delete_file_ids(self, ids: list[int]) -> int:
+    def delete_file_ids(self, ids: list[int], commit: bool = True) -> int:
         if not ids:
             return 0
         self.invalidate_count()
@@ -302,7 +302,7 @@ class Database:
         for start in range(0, len(ids), 500):
             chunk = ids[start:start + 500]
             marks = ",".join("?" for _ in chunk)
-            cur = self.execute(f"DELETE FROM files WHERE id IN ({marks})", tuple(chunk))
+            cur = self.execute(f"DELETE FROM files WHERE id IN ({marks})", tuple(chunk), commit=commit)
             removed += cur.rowcount
         return removed
 

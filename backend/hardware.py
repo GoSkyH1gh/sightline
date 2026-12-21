@@ -186,9 +186,19 @@ def _write_hw_cache(hw: dict) -> None:
         import time
         f = _hw_cache_path()
         f.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f.with_name(f.name + ".tmp")
-        tmp.write_text(json.dumps({**hw, "ts": time.time()}), encoding="utf-8")
-        tmp.replace(f)
+        # dot-prefixed (boot GC removes .*.tmp leftovers) and unique per writer,
+        # so two concurrent refreshes can't install a mixed/corrupt cache file
+        tmp = f.with_name(f".{f.name}.{os.getpid()}-{time.time_ns()}.tmp")
+        try:
+            tmp.write_text(json.dumps({**hw, "ts": time.time()}), encoding="utf-8")
+            tmp.replace(f)
+        except OSError:
+            # replace can fail while another thread has the cache file open for
+            # reading; drop our own tmp so it doesn't linger
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
     except OSError:
         pass
 

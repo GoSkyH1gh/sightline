@@ -252,6 +252,53 @@ def _load_clip_model(name: str, resolved: str):
         return CLIPModel(model_name=name, device=resolved, hf_repo=repo, cache_folder=str(MODELS_DIR))
 
 
+def _load_boot_model(db, model_name: str, resolved_device: str):
+    """Load the configured model, downloading it first if needed. If that
+    fails (e.g. a crash mid-switch left settings pointing at a model whose
+    download never finished), fall back to any other installed model and
+    persist the fallback — an offline restart must still boot. Returns
+    (model, model_name)."""
+    def _try(name: str):
+        # download the model files first (resumable, logged), so the loader
+        # never has to hit the network itself mid-startup
+        repo = settings_mod.repo_for_id(name)
+        label = settings_mod.label_for_id(name)
+        if not model_store.is_installed(MODELS_DIR, repo):
+            print(f"[model] Downloading {repo} into {MODELS_DIR} ...")
+            boot_progress("download", 0, f"Downloading the model ({label})")
+
+            def _dl_progress(done: int, total) -> None:
+                pct = -1 if not total else min(100, round(done * 100 / total))
+                boot_progress("download", pct, f"Downloading the model: {fmt_bytes(done)} of {fmt_bytes(total) if total else '?'}")
+
+            model_store.ensure_downloaded(repo, MODELS_DIR, progress=_dl_progress)
+        boot_progress("load-model", -1, f"Loading the model into memory ({label})")
+        return _load_clip_model(name, resolved_device)
+
+    try:
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        return _try(model_name), model_name
+    except Exception as e:
+        fallback = next(
+            (o["id"] for o in settings_mod.MODEL_OPTIONS
+             if o["id"] != model_name
+             and model_store.is_installed(MODELS_DIR, settings_mod.repo_for_id(o["id"]))),
+            None,
+        )
+        if fallback is None:
+            raise SystemExit(
+                "Couldn't get the search model ready (download or load failed). "
+                f"Check your internet connection and restart Sightline. ({e})"
+            )
+        print(f"[model] Configured model {model_name} unavailable ({e}); falling back to {fallback}")
+        model = _try(fallback)
+        try:
+            settings_mod.save(db, {"model": fallback})
+        except Exception as se:
+            print(f"[model] Could not persist the fallback model choice: {se}")
+        return model, fallback
+
+
 @app.on_event("startup")
 async def startup_event():
     global db, queue, model, indexer, watcher
@@ -301,28 +348,7 @@ async def startup_event():
         from testing import FakeModel
         model = FakeModel(name=model_name)
     else:
-        try:
-            MODELS_DIR.mkdir(parents=True, exist_ok=True)
-            # download the model files first (resumable, logged), so the loader
-            # below never has to hit the network itself mid-startup
-            repo = settings_mod.repo_for_id(model_name)
-            label = settings_mod.label_for_id(model_name)
-            if not model_store.is_installed(MODELS_DIR, repo):
-                print(f"[model] Downloading {repo} into {MODELS_DIR} (first run)...")
-                boot_progress("download", 0, f"Downloading the model ({label})")
-
-                def _dl_progress(done: int, total) -> None:
-                    pct = -1 if not total else min(100, round(done * 100 / total))
-                    boot_progress("download", pct, f"Downloading the model: {fmt_bytes(done)} of {fmt_bytes(total) if total else '?'}")
-
-                model_store.ensure_downloaded(repo, MODELS_DIR, progress=_dl_progress)
-            boot_progress("load-model", -1, f"Loading the model into memory ({label})")
-            model = _load_clip_model(model_name, resolved_device)
-        except Exception as e:
-            raise SystemExit(
-                "Couldn't get the search model ready (download or load failed). "
-                f"Check your internet connection and restart Sightline. ({e})"
-            )
+        model, model_name = _load_boot_model(db, model_name, resolved_device)
 
     use_ocr = os.environ.get("SIGHTLINE_OCR", "1") == "1"
     boot_progress("load-index", -1, "Loading your search index")
@@ -469,6 +495,10 @@ async def index_folder(request: IndexRequest):
         data_resolved = DATA_DIR
     if folder == data_resolved or data_resolved.is_relative_to(folder):
         raise HTTPException(status_code=400, detail="Sightline can't index its own data folder")
+    # register the folder right away: remove-folder 404s on the folders table,
+    # and without this an add-then-instantly-remove would 404 while the index
+    # job is still queued (and the folder would then get indexed anyway)
+    db.add_folder(str(folder))
     payload = {"folder_path": str(folder)}
     if request.ocr is not None:
         payload["ocr"] = request.ocr
@@ -522,11 +552,17 @@ async def remove_file_api(request: RemoveFileRequest):
 @app.post("/api/remove-folder")
 async def remove_folder_api(request: IndexRequest):
     folder = Path(_norm_path(request.folder_path))
-    if str(folder) not in set(indexer.indexed_folders):
+    folder_str = str(folder)
+    if folder_str not in set(indexer.indexed_folders) \
+            and not db.has_pending_job("index_folder", "folder_path", folder_str):
         raise HTTPException(status_code=404, detail="Folder is not indexed")
-    job_id, _created = queue.enqueue("remove_folder", {"folder_path": str(folder)})
+    # drop the watch first so a debounce flush can't enqueue a fresh index job
+    # after we queue the removal; also cancel any still-pending index job for
+    # this folder, or the folder would be re-indexed right after the removal
     if watcher:
         watcher.remove_watch(request.folder_path)
+    db.cancel_pending_jobs("index_folder", "folder_path", folder_str)
+    job_id, _created = queue.enqueue("remove_folder", {"folder_path": folder_str})
     return {"status": "accepted", "job_id": job_id}
 
 
@@ -1127,8 +1163,9 @@ def _trash_files_sync(paths: list) -> dict:
     if rows:
         with indexer.lock:
             ids = [r["id"] for r in rows]
-            indexer.remove_vector_ids(ids)
-            db.delete_file_ids(ids)
+            with db.transaction():
+                indexer.remove_vector_ids(ids, commit=False)
+                db.delete_file_ids(ids, commit=False)
             indexer._cleanup_thumbs([r["hash"] for r in rows])
             indexer._save_index()
     return {"trashed": removed, "deleted": deleted, "failed": failed}

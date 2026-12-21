@@ -156,7 +156,7 @@ class ImageIndexer:
         except Exception:
             return None
 
-    def remove_vector_ids(self, ids: list[int]) -> None:
+    def remove_vector_ids(self, ids: list[int], commit: bool = True) -> None:
         """Tombstone vectors (HNSW can't delete); compacts when they pile up."""
         with self.lock:
             ids = [i for i in ids if i not in self.tombstones]
@@ -165,13 +165,15 @@ class ImageIndexer:
             self.tombstones.update(ids)
             self.db.executemany(
                 "INSERT OR IGNORE INTO vector_tombstones(id) VALUES (?)",
-                [(i,) for i in ids],
+                [(i,) for i in ids], commit=commit,
             )
             if len(self.tombstones) > max(1000, self.index.ntotal // 5):
                 if self.queue is not None:
                     self.queue.enqueue("compact", {})
-                else:
+                elif commit:
                     self.compact()
+                # inside a caller's transaction: leave the pile-up for the compact
+                # job / next boot instead of committing the caller's tx early
 
     def compact(self) -> None:
         """Rebuild the FAISS index without tombstoned vectors."""
@@ -254,7 +256,10 @@ class ImageIndexer:
             index_ids = set(faiss.vector_to_array(self.index.id_map).tolist())
         else:
             index_ids = set()
-        missing = sorted(db_ids - index_ids)
+        # tombstoned ids are still physically in the id map, so they don't show
+        # up in db_ids - index_ids; include them or a crash between tombstone and
+        # row-delete leaves ghost rows (browseable but unsearchable) all session
+        missing = sorted((db_ids - index_ids) | (db_ids & self.tombstones))
         if missing:
             print(f"[!] {len(missing)} file rows missing vectors; removing so they re-index")
             self.remove_vector_ids(missing)
@@ -434,14 +439,19 @@ class ImageIndexer:
             # vanished from disk (a move within the folder). A cross-folder duplicate
             # (same content in another folder) must keep the original row.
             if src["path"] in owned_by_path and src["path"] not in current_disk:
-                self.remove_vector_ids([src_id])
-                self.db.delete_file_ids([src_id])
+                with self.db.transaction():
+                    self.remove_vector_ids([src_id], commit=False)
+                    self.db.delete_file_ids([src_id], commit=False)
 
         # 5. Apply deletions (paths that vanished from disk)
         self._check_epoch(epoch)
         if deleted_ids:
-            self.remove_vector_ids(deleted_ids)
-            self.db.delete_file_ids(deleted_ids)
+            # tombstone + row delete in one transaction: a kill in between must
+            # not leave rows whose vectors are gone (or vectors without rows)
+            with self.lock:
+                with self.db.transaction():
+                    self.remove_vector_ids(deleted_ids, commit=False)
+                    self.db.delete_file_ids(deleted_ids, commit=False)
             deleted_hashes = [owned_by_path[p]["hash"] for p in deleted_paths if p in owned_by_path]
             self._cleanup_thumbs(deleted_hashes)
 
@@ -551,6 +561,12 @@ class ImageIndexer:
                 with self.db.transaction():
                     for row in rows:
                         try:
+                            # a "remove from index" landing between planning and
+                            # this commit must not be resurrected by the insert
+                            rm = self.db.removed_path_mtime(row["path"])
+                            if rm is not None and abs(float(row["mtime"]) - rm) < 0.1:
+                                ids.append(None)
+                                continue
                             ids.append(self.db.insert_file(row, commit=False))
                         except Exception as e:
                             print(f"[!] Insert failed for {row['path']}: {e}")
@@ -657,8 +673,9 @@ class ImageIndexer:
             ids = [r["id"] for r in rows]
             num = len(ids)
             if ids:
-                self.remove_vector_ids(ids)
-                self.db.delete_file_ids(ids)
+                with self.db.transaction():
+                    self.remove_vector_ids(ids, commit=False)
+                    self.db.delete_file_ids(ids, commit=False)
                 self._cleanup_thumbs([r["hash"] for r in rows])
             self.db.remove_folder_row(folder_str)
             self.db.clear_removed_under(folder_str)
@@ -864,13 +881,26 @@ class ImageIndexer:
             fetch_k = max(1, min(k + len(self.tombstones), ntotal))
             # HNSW is not safe for concurrent read+write, so reads take the lock
             # too; efSearch must grow with fetch_k or recall collapses on big k
+            # IndexIDMap2.index is the upcast Index; downcast to reach .hnsw
+            inner = getattr(self.index, "index", self.index)
             try:
-                base = getattr(self.index, "index", self.index)
-                if hasattr(base, "hnsw"):
-                    base.hnsw.efSearch = max(64, min(fetch_k, 2048))
+                base = faiss.downcast_index(inner)
             except Exception:
-                pass
-            scores, ids = self.index.search(q, fetch_k)
+                base = inner
+            hnsw = getattr(base, "hnsw", None)
+            old_ef = getattr(hnsw, "efSearch", None) if hnsw is not None else None
+            try:
+                if hnsw is not None:
+                    hnsw.efSearch = max(64, min(fetch_k, 2048))
+                scores, ids = self.index.search(q, fetch_k)
+            finally:
+                # restore so one big-k search doesn't leave efSearch high for
+                # every later search (permanent slowdown)
+                if hnsw is not None and old_ef is not None:
+                    try:
+                        hnsw.efSearch = old_ef
+                    except Exception:
+                        pass
         keep_s, keep_i = [], []
         for s, i in zip(scores[0], ids[0]):
             if i == -1 or int(i) in self.tombstones:
