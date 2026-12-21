@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { ChevronDown, Copy, Trash2, X } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Copy, Trash2, X } from 'lucide-react'
 
 import Thumb from './Thumb'
 
-import { ErrorBanner, NoDuplicates } from './States'
+import { EmptyState, ErrorBanner, NoDuplicates } from './States'
 
 import { getDuplicates, trashFiles } from '../api'
 import type { DupGroup, FileRow, TrashResult } from '../api'
@@ -23,6 +23,8 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
   const [data, setData] = useState<Awaited<ReturnType<typeof getDuplicates>> | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
+  // stays true after a failure (even once the banner is dismissed) so the header never claims "0 groups" for a load that failed
+  const [loadFailed, setLoadFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [armed, setArmed] = useState<string | null>(null) // group key awaiting confirm (two-step destructive action)
   const [expanded, setExpanded] = useState<Set<string>>(new Set()) // group keys showing all files
@@ -46,11 +48,12 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     setError(null)
+    setLoadFailed(false)
     try {
       const d = await getDuplicates(null, signal) // backend applies the near-duplicate sensitivity setting
       setData(d)
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') setError(e as Error)
+      if ((e as Error).name !== 'AbortError') { setError(e as Error); setLoadFailed(true) }
     } finally {
       // StrictMode aborts the first effect run; its finally must not flip
       // loading off while the second run's fetch is still in flight
@@ -101,11 +104,22 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
         <span className="gallery-sub">
           {loading
             ? 'Checking\u2026'
+            : loadFailed
+              ? "couldn't load"
             : `${groups.length} group${groups.length === 1 ? '' : 's'}${data?.capped ? ` (first ${data.scanned_files.toLocaleString()} files scanned)` : ''}`}
         </span>
       </div>
       <ErrorBanner error={error} onRetry={() => load()} onDismiss={() => setError(null)} />
       {loading && !data && <div className="loading-inline"><div className="spinner" /> {'Comparing images\u2026'}</div>}
+      {!loading && loadFailed && (
+        <EmptyState
+          icon={<AlertTriangle size={26} />}
+          title="Couldn't compare images"
+          action={<button type="button" className="btn" onClick={() => load()}>Try again</button>}
+        >
+          {error?.message ?? 'The request failed.'}
+        </EmptyState>
+      )}
       {!loading && data && groups.length === 0 && <NoDuplicates />}
       {groups.slice(0, visible).map((g, gi) => {
         const key = gkey(g, gi)

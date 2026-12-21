@@ -235,7 +235,8 @@ export default function Settings({
     ? models.models
     : (hardware?.model_options ?? []).map((o): ModelInfo => ({
         id: o.id, repo: o.repo, label: o.label, size_hint: o.size, hint: o.hint,
-        installed: false, bytes: 0, active: o.id === settings.model, job: null,
+        // the active model is by definition downloaded — never show Download on it
+        installed: o.id === settings.model, bytes: 0, active: o.id === settings.model, job: null,
       }))
   const pending: PendingModel = pendingModel ?? { model: settings.model, device: settings.device }
   const modelDirty = pendingModel && (pending.model !== settings.model || pending.device !== settings.device)

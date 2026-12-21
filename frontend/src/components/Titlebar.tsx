@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 
-import { Search, Pause, Play, Square, Settings as SettingsIcon } from 'lucide-react'
+import { Search, Pause, Play, Square, RotateCcw, Settings as SettingsIcon } from 'lucide-react'
 
 import type { Job } from '../api'
 
@@ -13,6 +13,7 @@ interface IndexStatusProps {
   onResume: (id: number) => void
   onCancel: (id: number) => void
   onStopAll: () => void
+  onRetry: (id: number) => void
 }
 
 /**
@@ -20,7 +21,7 @@ interface IndexStatusProps {
  * "Paused"), amber while active. Clicking opens a small popover with the
  * active jobs and Pause/Resume/Stop controls. Replaces the Activity page.
  */
-function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAll }: IndexStatusProps) {
+function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAll, onRetry }: IndexStatusProps) {
   const [open, setOpen] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
 
@@ -34,6 +35,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
   }, [open])
 
   const activeJobs = (jobs || []).filter((j) => j.status === 'pending' || j.status === 'running')
+  const failedJobs = (jobs || []).filter((j) => j.status === 'failed')
 
   return (
     <div
@@ -59,7 +61,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
           aria-label="Indexing status"
           onMouseDown={(e) => e.preventDefault()}
         >
-          {activeJobs.length === 0 ? (
+          {activeJobs.length === 0 && failedJobs.length === 0 ? (
             <p className="index-pop-empty">Nothing indexing right now. Add a folder in Settings to start.</p>
           ) : (
             <>
@@ -100,6 +102,20 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                   )
                 })}
               </ul>
+              {failedJobs.map((j) => (
+                <li key={`f-${j.id}`} className="index-pop-job failed">
+                  <div className="index-pop-job-head">
+                    <span className="index-pop-folder">{typeof j.payload?.folder_path === 'string' ? (j.payload.folder_path as string).split(/[\/]/).filter(Boolean).pop() : 'Job'}</span>
+                    <span className="index-pop-phase">Failed</span>
+                  </div>
+                  <p className="index-pop-error">{j.error || 'The job failed.'}</p>
+                  <div className="index-pop-actions">
+                    <button type="button" className="btn btn-sm" onClick={() => onRetry(j.id)}>
+                      <RotateCcw size={12} /> Retry
+                    </button>
+                  </div>
+                </li>
+              ))}
               {activeJobs.length > 0 && (
                 <button type="button" className="btn btn-danger btn-sm index-pop-stopall" onClick={onStopAll}>
                   Stop all indexing
@@ -121,12 +137,13 @@ interface TitlebarProps {
   onResume: (id: number) => void
   onCancel: (id: number) => void
   onStopAll: () => void
+  onRetry: (id: number) => void
   onOpenSettings: () => void
   onKeyDown?: (e: ReactKeyboardEvent) => void
 }
 
 /** App titlebar: brand on the left, indexing status + settings on the right. */
-export default function Titlebar({ statusText, statusActive, jobs, onPause, onResume, onCancel, onStopAll, onOpenSettings }: TitlebarProps) {
+export default function Titlebar({ statusText, statusActive, jobs, onPause, onResume, onCancel, onStopAll, onRetry, onOpenSettings }: TitlebarProps) {
   return (
     <header className="titlebar">
       <div className="brand">
@@ -142,6 +159,7 @@ export default function Titlebar({ statusText, statusActive, jobs, onPause, onRe
           onResume={onResume}
           onCancel={onCancel}
           onStopAll={onStopAll}
+          onRetry={onRetry}
         />
         <button type="button" className="icon-btn" aria-label="Settings" title="Settings" onClick={onOpenSettings}>
           <SettingsIcon size={16} />

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { ChangeEvent, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
-import { ImagePlus } from 'lucide-react'
+import { AlertTriangle, ImagePlus } from 'lucide-react'
 
 import { Toaster, toast } from 'sonner'
 
@@ -162,7 +162,10 @@ export default function App() {
   const [themePref, setThemePrefState] = useState<ThemePref>(getThemePref())
   const [useHybrid, setUseHybrid] = useState(true)
   const [search, setSearch] = useState<{ query: string; results: SearchResult[] | null; loading: boolean; error: Error | null }>({ query: '', results: null, loading: false, error: null })
+  // remembers the last failure even after the banner is dismissed, so the grid can keep a retryable error state
+  const [searchFailed, setSearchFailed] = useState<{ message: string } | null>(null)
   const [library, setLibrary] = useState<{ files: FileRow[]; total: number; loading: boolean; error: Error | null }>({ files: [], total: 0, loading: false, error: null })
+  const [libFailed, setLibFailed] = useState<{ message: string } | null>(null)
   const [libRefresh, setLibRefresh] = useState(0)
   const [loadingMore, setLoadingMore] = useState(false)
   const [backendDown, setBackendDown] = useState(false)
@@ -304,8 +307,8 @@ export default function App() {
     }
     if (settingsOpen && !storageLoadedRef.current) {
       api.getStorage()
-        .then((s) => { if (!cancelled) { storageLoadedRef.current = true; setStorage(s) } })
-        .catch(() => {})
+        .then((s) => { if (!cancelled) { storageLoadedRef.current = true; setStorage(s); setStorageError(null) } })
+        .catch((e) => { if (!cancelled) setStorageError(e as Error) })
     }
     if (!hardwareRef.current && hwTick < 6) {
       api.getHardware()
@@ -377,6 +380,7 @@ export default function App() {
     if (query === prevQuery || opts.fromHash) window.history.replaceState(null, '', url)
     else window.history.pushState(null, '', url)
     setSearch((s) => ({ ...s, query, loading: true, error: null }))
+    setSearchFailed(null)
     try {
       let results = await api.search(query, {
         topK: settingsRef.current?.search_top_k ?? 300,
@@ -391,6 +395,7 @@ export default function App() {
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
       setSearch((s) => ({ ...s, loading: false, error: e as Error }))
+      setSearchFailed({ message: (e as Error).message })
     }
   }, [useHybrid])
 
@@ -401,6 +406,8 @@ export default function App() {
     const prev = prevFiltersRef.current
     prevFiltersRef.current = filters
     if (!ready) return
+    const changed = prev.folder !== filters.folder || prev.month !== filters.month || prev.kind !== filters.kind
+    if (!changed) return
     if (queryRef.current) {
       const serverSideChanged = prev.month !== filters.month || prev.kind !== filters.kind || prev.folder !== filters.folder
       const raw = rawResultsRef.current
@@ -441,6 +448,7 @@ export default function App() {
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
       setSearch({ query: '', results: null, loading: false, error: e as Error })
+      setSearchFailed({ message: (e as Error).message })
     }
   }, [])
 
@@ -457,6 +465,7 @@ export default function App() {
     } catch (e) {
       if ((e as Error).name === 'AbortError') return
       setSearch((s) => ({ ...s, loading: false, error: e as Error }))
+      setSearchFailed({ message: (e as Error).message })
     }
   }, [])
 
@@ -470,9 +479,10 @@ export default function App() {
     if (!ready) return
     const ac = new AbortController()
     setLibrary((l) => ({ ...l, loading: true, error: null }))
+    setLibFailed(null)
     api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: 0, signal: ac.signal })
       .then((r) => setLibrary({ files: r.files, total: r.total, loading: false, error: null }))
-      .catch((e) => { if ((e as Error).name !== 'AbortError') setLibrary((l) => ({ ...l, loading: false, error: e as Error })) })
+      .catch((e) => { if ((e as Error).name !== 'AbortError') { setLibrary((l) => ({ ...l, loading: false, error: e as Error })); setLibFailed({ message: (e as Error).message }) } })
     return () => ac.abort()
   }, [ready, libFolder, libMonth, libKind, libRefresh])
 
@@ -552,7 +562,11 @@ export default function App() {
 
   const handleAddClick = useCallback(() => {
     if (api.isTauri()) void handlePickFolder()
-    else folderInputRef.current?.focus()
+    else {
+      // no native picker in the browser: land on the Library section instead
+      setSettingsOpen(true)
+      setTimeout(() => folderInputRef.current?.focus(), 60)
+    }
   }, [handlePickFolder])
 
   const refreshJobs = useCallback(async () => {
@@ -912,6 +926,7 @@ export default function App() {
   const folders = status?.indexed_folders || []
 
   const activeJobs = (jobs || []).filter((j) => j.status === 'pending' || j.status === 'running')
+  const failedJobs = (jobs || []).filter((j) => j.status === 'failed')
   const runningJob = activeJobs.find((j) => j.status === 'running')
   let statusText = 'Idle'
   if (runningJob) {
@@ -922,6 +937,8 @@ export default function App() {
         : 'Indexing'
   } else if (activeJobs.length > 0) {
     statusText = `${activeJobs.length} queued`
+  } else if (failedJobs.length > 0) {
+    statusText = `${failedJobs.length} job${failedJobs.length === 1 ? '' : 's'} failed`
   }
 
   const openItem = (items: FileRow[], item: FileRow) => {
@@ -970,6 +987,15 @@ export default function App() {
         {search.loading && !search.results && (
           <PhotoGrid items={[]} loading skeletonCount={24} />
         )}
+        {!search.loading && !hasResults && search.query && searchFailed && (
+          <EmptyState
+            icon={<AlertTriangle size={26} />}
+            title="Couldn't search right now"
+            action={<button type="button" className="btn" onClick={() => runSearch(search.query)}>Try again</button>}
+          >
+            {searchFailed.message}
+          </EmptyState>
+        )}
         {!search.loading && hasResults && (search.results ?? []).length === 0 && (
           search.query
             ? <NoResults query={search.query} onClear={clearSearch} />
@@ -990,6 +1016,15 @@ export default function App() {
         {!hasResults && !search.query && (
           <>
             {library.loading && library.files.length === 0 && <PhotoGrid items={[]} loading skeletonCount={24} />}
+            {!library.loading && library.files.length === 0 && libFailed && (
+              <EmptyState
+                icon={<AlertTriangle size={26} />}
+                title="Couldn't load your library"
+                action={<button type="button" className="btn" onClick={() => setLibRefresh((x) => x + 1)}>Try again</button>}
+              >
+                {libFailed.message}
+              </EmptyState>
+            )}
             {!library.loading && library.files.length === 0 && !library.error && (libFolder || libMonth || libKind) && (
               <EmptyState icon={<ImagePlus size={26} />} title="No files match these filters">
                 Try removing a filter or choosing another folder.
@@ -1016,7 +1051,7 @@ export default function App() {
             )}
           </>
         )}
-        {!hasResults && !search.loading && !library.loading && library.files.length === 0 && !library.error && !libFolder && !libMonth && !libKind && indexed && (
+        {!hasResults && !search.loading && !library.loading && library.files.length === 0 && !library.error && !libFailed && !libFolder && !libMonth && !libKind && indexed && (
           <SearchIdle onPickImage={() => fileInputRef.current?.click()} />
         )}
       </>
@@ -1041,12 +1076,13 @@ export default function App() {
 
       <Titlebar
         statusText={statusText}
-        statusActive={activeJobs.length > 0}
+        statusActive={activeJobs.length > 0 || failedJobs.length > 0}
         jobs={jobs}
         onPause={handlePauseJob}
         onResume={handleResumeJob}
         onCancel={handleCancelJob}
         onStopAll={handleStopAll}
+        onRetry={handleRetryJob}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -1127,7 +1163,9 @@ export default function App() {
             <span className="gallery-sub">
               {search.loading && !search.results
                 ? 'searching\u2026'
-                : `${(search.results?.length ?? 0).toLocaleString()} ${search.results?.length === 1 ? 'match' : 'matches'}`}
+                : searchFailed
+                  ? 'search failed'
+                  : `${(search.results?.length ?? 0).toLocaleString()} ${search.results?.length === 1 ? 'match' : 'matches'}`}
             </span>
             {filters.folder && (
               <Chip label={`Folder: ${folderName(filters.folder)}`} onClear={() => setFilters((f) => ({ ...f, folder: '' }))} />

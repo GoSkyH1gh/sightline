@@ -437,15 +437,20 @@ async function authedFetch(path: string, { method = 'GET', body, rawBody, signal
       : (body ? JSON.stringify(body) : undefined),
     signal,
   })
+  // a TypeError from fetch means the local server is unreachable — say so in
+  // human words instead of surfacing "Failed to fetch"
+  const asNetworkError = (e: unknown): unknown => (e instanceof TypeError
+    ? new ApiError(0, "The local server isn't responding right now. It runs inside this app, so restart Sightline to bring it back.")
+    : e)
   let res: Response
   try {
     res = await make()
   } catch (e) {
     // transient network error: refresh the token once and retry
     if ((e as Error).name !== 'AbortError' && (await refreshToken())) {
-      try { res = await make() } catch (e2) { if ((e2 as Error).name === 'AbortError') throw e2; throw e }
+      try { res = await make() } catch (e2) { if ((e2 as Error).name === 'AbortError') throw e2; throw asNetworkError(e2) }
     } else {
-      throw e
+      throw (e as Error).name === 'AbortError' ? e : asNetworkError(e)
     }
   }
   if (res.status === 401 && (await refreshToken())) res = await make()
