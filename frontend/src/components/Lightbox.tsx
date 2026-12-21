@@ -73,9 +73,18 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
     }
     document.addEventListener('keydown', onKey)
     document.body.style.overflow = 'hidden'
+    // lock the page behind: body overflow alone doesn't stop an inner scroll
+    // container (main.main) from scroll-chaining on wheel over the backdrop
+    const backdrop = backdropRef.current
+    const onWheel = (e: WheelEvent) => { e.preventDefault(); e.stopPropagation() }
+    const onTouch = (e: TouchEvent) => { e.preventDefault() }
+    backdrop?.addEventListener('wheel', onWheel, { passive: false })
+    backdrop?.addEventListener('touchmove', onTouch, { passive: false })
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.style.overflow = ''
+      backdrop?.removeEventListener('wheel', onWheel)
+      backdrop?.removeEventListener('touchmove', onTouch)
     }
   }, [index, items.length, onClose, onNavigate])
 

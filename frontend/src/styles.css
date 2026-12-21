@@ -685,8 +685,16 @@ input, select { font: inherit; color: inherit; }
   position: relative;
 }
 .lightbox-stage img {
+  /* absolute + inset + margin auto is the reliable "fit any aspect ratio in
+     any box" pattern: percentage max-* alone doesn't resolve against the
+     grid stage, so very tall images overflowed the window */
+  position: absolute;
+  inset: 0;
+  margin: auto;
   max-width: 100%;
   max-height: 100%;
+  width: auto;
+  height: auto;
   border-radius: var(--radius);
   box-shadow: var(--shadow-lg);
   object-fit: contain;
