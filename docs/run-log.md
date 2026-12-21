@@ -201,3 +201,6 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 
 ## 2026-12-22 01:20 — coverage round-12 HIGH gaps done (backend)
 - tests/test_flows.py (8 tests) closed the 5 backend HIGH gaps and caught 2 real bugs: removed_paths table (remove-from-index persisted, re-add only when mtime changes; cleared on remove-folder/reset/model-wipe) and switch-model rollback via payload prev_model/prev_device. Upload guards pinned: not-indexed 400, empty 400, >25MB 413, bomb 400 (not 500), top_k 422. Backend suite 81 passed + 1 skip.
+
+## 2026-12-22 01:30 — coverage round-12 UI HIGH gaps done
+- document.spec.ts (3 tests) + mockApi docs knob (synthetic pdf/txt rows; /api/render already fell back to placeholder.jpg). Onboarding primary path pinned in boot.spec.ts (choose-folders posts {model,device} once, PUT onboarded, Settings>Library opens with folder input focused) + finish-failure toast/stays/retry. ui:check 144/144. Round-13 chaos/durability audit spawned.
