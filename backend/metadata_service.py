@@ -20,8 +20,11 @@ def _gps_to_float(value, ref) -> Optional[float]:
 
 class MetadataService:
     @staticmethod
-    def extract_metadata(image_path: Path) -> dict:
-        """Extract file + EXIF metadata: dimensions, date taken, camera, GPS."""
+    def extract_metadata(image_path: Path, img=None) -> dict:
+        """Extract file + EXIF metadata: dimensions, date taken, camera, GPS.
+
+        Pass the already-decoded PIL image as `img` to avoid decoding the file
+        a second time during indexing."""
 
         metadata = {
             "size_bytes": os.path.getsize(image_path),
@@ -33,40 +36,48 @@ class MetadataService:
             "gps_lon": None,
         }
 
+        opened = img is None
         try:
-            with Image.open(image_path) as img:
-                metadata["width"] = img.width
-                metadata["height"] = img.height
+            if opened:
+                img = Image.open(image_path)
+            metadata["width"] = img.width
+            metadata["height"] = img.height
 
-                exif = img.getexif()
-                for tag_id, value in exif.items():
-                    tag = TAGS.get(tag_id, tag_id)
-                    if tag == "DateTimeOriginal":
-                        try:
-                            dt = datetime.strptime(str(value), "%Y:%m:%d %H:%M:%S")
-                            metadata["date_taken"] = dt.isoformat()
-                        except ValueError:
-                            metadata["date_taken"] = str(value)
-                    elif tag == "Model":
-                        metadata["camera_model"] = str(value)
+            exif = img.getexif()
+            for tag_id, value in exif.items():
+                tag = TAGS.get(tag_id, tag_id)
+                if tag == "DateTimeOriginal":
+                    try:
+                        dt = datetime.strptime(str(value), "%Y:%m:%d %H:%M:%S")
+                        metadata["date_taken"] = dt.isoformat()
+                    except ValueError:
+                        metadata["date_taken"] = str(value)
+                elif tag == "Model":
+                    metadata["camera_model"] = str(value)
 
-                try:
-                    gps = exif.get_ifd(IFD.GPSInfo)
-                    if gps:
-                        lat = _gps_to_float(gps.get(2), gps.get(1))
-                        lon = _gps_to_float(gps.get(4), gps.get(3))
-                        if lat is not None:
-                            metadata["gps_lat"] = lat
-                        if lon is not None:
-                            metadata["gps_lon"] = lon
-                except Exception:
-                    pass
+            try:
+                gps = exif.get_ifd(IFD.GPSInfo)
+                if gps:
+                    lat = _gps_to_float(gps.get(2), gps.get(1))
+                    lon = _gps_to_float(gps.get(4), gps.get(3))
+                    if lat is not None:
+                        metadata["gps_lat"] = lat
+                    if lon is not None:
+                        metadata["gps_lon"] = lon
+            except Exception:
+                pass
 
-                if not metadata["date_taken"]:
-                    mtime = os.path.getmtime(image_path)
-                    metadata["date_taken"] = datetime.fromtimestamp(mtime).isoformat()
+            if not metadata["date_taken"]:
+                mtime = os.path.getmtime(image_path)
+                metadata["date_taken"] = datetime.fromtimestamp(mtime).isoformat()
 
         except Exception as e:
             print(f"Metadata extraction failed for {image_path}: {e}")
+        finally:
+            if opened and img is not None:
+                try:
+                    img.close()
+                except Exception:
+                    pass
 
         return metadata

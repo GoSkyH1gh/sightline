@@ -118,29 +118,29 @@ def recommend(hw: dict | None = None) -> dict:
         return {
             "model": MODEL_OPTIONS[2]["id"], "device": "directml",
             "reason": (f"Strong GPU detected ({gpu['name']}, {vram} GB VRAM) with {ram} GB RAM "
-                       "— the highest-quality model runs fast here."),
+                       ". The highest-quality model runs fast here."),
         }
     if hw.get("directml") and gpu:
         return {
             "model": MODEL_OPTIONS[1]["id"], "device": "directml",
-            "reason": f"GPU detected ({gpu['name']}) — the balanced model runs on it via DirectML.",
+            "reason": f"GPU detected ({gpu['name']}). The balanced model runs on it via DirectML.",
         }
     if gpu:
         return {
             "model": MODEL_OPTIONS[1]["id"] if ram >= 16 else MODEL_OPTIONS[0]["id"],
             "device": "cpu",
             "reason": (f"GPU detected ({gpu['name']}), but the DirectML runtime is not available, "
-                       "so indexing runs on the CPU" + (f" — with {ram} GB RAM the balanced model is fine" if ram >= 16 else " — the fast model keeps it snappy") + "."),
+                       "so indexing runs on the CPU" + (f", and with {ram} GB RAM the balanced model is fine" if ram >= 16 else ". The fast model keeps it snappy") + "."),
         }
     if ram >= 16:
         return {
             "model": MODEL_OPTIONS[1]["id"], "device": "cpu",
-            "reason": (f"No GPU detected, but there is {ram} GB RAM — the balanced model works "
+            "reason": (f"No GPU detected, but there is {ram} GB RAM. The balanced model works "
                        "on CPU, just slower on large folders."),
         }
     return {
         "model": MODEL_OPTIONS[0]["id"], "device": "cpu",
-        "reason": "No GPU and limited RAM — the fast model keeps indexing snappy on CPU.",
+        "reason": "No GPU and limited RAM. The fast model keeps indexing snappy on CPU.",
     }
 
 

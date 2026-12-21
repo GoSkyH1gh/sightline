@@ -144,6 +144,14 @@ class Database:
             self.conn.execute("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")
         if "pages" not in cols:
             self.conn.execute("ALTER TABLE files ADD COLUMN pages INTEGER NOT NULL DEFAULT 1")
+        if "sort_date" not in cols:
+            # stored generated column so library pagination can use a real index
+            # instead of sorting COALESCE(date_taken, indexed_at) per page
+            self.conn.execute(
+                "ALTER TABLE files ADD COLUMN sort_date TEXT GENERATED ALWAYS AS "
+                "(COALESCE(date_taken, indexed_at)) VIRTUAL"
+            )
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_sort ON files(sort_date DESC)")
         self.conn.commit()
 
     def close(self):
@@ -286,7 +294,7 @@ class Database:
             where += " AND id IN (SELECT file_id FROM file_tags ft JOIN tags t ON t.id = ft.tag_id WHERE t.name = ?)"
             params.append(tag)
         if month:
-            where += " AND substr(COALESCE(date_taken, indexed_at), 1, 7) = ?"
+            where += " AND substr(sort_date, 1, 7) = ?"
             params.append(month)
         if cluster:
             lat_s, lon_s = cluster.split(",")
@@ -300,7 +308,7 @@ class Database:
         total = int(self.query_one(f"SELECT COUNT(*) AS c FROM files WHERE {where}", tuple(params))["c"])
         rows = self.query(
             f"SELECT {cols} FROM files WHERE {where} "
-            "ORDER BY COALESCE(date_taken, indexed_at) DESC LIMIT ? OFFSET ?",
+            "ORDER BY sort_date DESC, id DESC LIMIT ? OFFSET ?",
             tuple(params) + (limit, offset),
         )
         return rows, total
@@ -383,7 +391,7 @@ class Database:
 
     def timeline_buckets(self) -> list[dict]:
         rows = self.query(
-            "SELECT substr(COALESCE(date_taken, indexed_at), 1, 7) AS ym, COUNT(*) AS c, "
+            "SELECT substr(sort_date, 1, 7) AS ym, COUNT(*) AS c, "
             "MIN(id) AS sample_id FROM files "
             "GROUP BY ym ORDER BY ym DESC"
         )

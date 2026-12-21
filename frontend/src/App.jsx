@@ -831,7 +831,7 @@ export default function App() {
       <main className="main" id="main" tabIndex={-1}>
         {backendDown && (
           <ErrorBanner
-            error={{ message: "The local server isn't responding right now. It may have stopped — indexing and saving pause until it's back." }}
+            error={{ message: "The local server isn't responding right now. It may have stopped. Indexing and saving pause until it's back." }}
             onRetry={async () => {
               try {
                 const s = await api.getStatus()
@@ -856,7 +856,12 @@ export default function App() {
                   {search.query ? `Results for \u201C${search.query}\u201D` : 'Similar images'}
                 </h1>
                 <span className="gallery-sub">
-                  {search.loading ? 'searching\u2026' : `${search.results?.length ?? 0} results`}
+                  {search.loading
+                    ? 'searching\u2026'
+                    : (() => {
+                        const n = search.results?.length ?? 0
+                        return `${n} ${n === 1 ? 'match' : 'matches'}`
+                      })()}
                 </span>
                 {activeFolder && (
                   <Chip label={`Folder: ${folderName(activeFolder)}`} onClear={() => setFolderScope('')} />

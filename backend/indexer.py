@@ -72,6 +72,8 @@ class ImageIndexer:
         self.classifier = classifier
 
         self.index = None  # faiss.IndexIDMap2 wrapping IndexHNSWFlat
+        from collections import OrderedDict
+        self._query_cache: "OrderedDict[tuple, object]" = OrderedDict()
         # HNSW cannot delete vectors, so removed ids are tombstoned here and
         # filtered out of results; compact() rebuilds the index when they pile up.
         self.tombstones: set[int] = set()
@@ -370,8 +372,10 @@ class ImageIndexer:
                         # OCR is deferred to a backfill phase after the batch is saved,
                         # so images become searchable immediately instead of waiting on OCR
                         ocr_text = ""
-                        meta = MetadataService.extract_metadata(p)
-                        thumb = ensure_thumb(p, self.thumbs_dir, img_hash)
+                        # decode once: the same PIL image feeds metadata, thumbnail
+                        # and the embedding instead of re-opening the file 3 times
+                        meta = MetadataService.extract_metadata(p, img=img)
+                        thumb = ensure_thumb(p, self.thumbs_dir, img_hash, img=img)
                         images.append(img)
                         embed_texts.append(None)
                         pages = 1
@@ -844,7 +848,18 @@ class ImageIndexer:
                folder_filters: Optional[List[str]] = None) -> List[dict]:
         if not self.is_indexed():
             raise ValueError("No index loaded")
-        emb = self.model.encode_text(query)
+        # re-typing the same query (debounce, filter tweaks) would re-encode for
+        # nothing; keep a small LRU of query embeddings
+        cache = self._query_cache
+        key = (query, use_hybrid)
+        if key in cache:
+            cache.move_to_end(key)
+            emb = cache[key]
+        else:
+            emb = self.model.encode_text(query)
+            cache[key] = emb
+            if len(cache) > 64:
+                cache.popitem(last=False)
         return self._search_ids(emb, top_k, folder_filters, use_hybrid, query)
 
     def search_by_image(self, image: Image.Image, top_k: int = 20,

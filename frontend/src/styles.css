@@ -111,10 +111,12 @@ input, select { font: inherit; color: inherit; }
 
 .topbar {
   grid-area: header;
-  /* 3-column grid keeps the search bar truly centered at any width:
-     flexible empty left column balances the right-side controls */
+  /* 3-column grid keeps the search bar centered at any width: the left column
+     flexes to balance the right-side controls, which size to their content
+     (a fixed 1fr right column can be narrower than the controls and overlap
+     the search box at ~1280 px) */
   display: grid;
-  grid-template-columns: 1fr minmax(260px, 620px) 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 620px) auto;
   align-items: center;
   gap: 12px;
   padding: 0 16px;
@@ -130,6 +132,7 @@ input, select { font: inherit; color: inherit; }
   align-items: center;
   gap: 12px;
   min-width: 0;
+  white-space: nowrap;
 }
 
 .main {
@@ -1011,14 +1014,18 @@ input, select { font: inherit; color: inherit; }
   .doc-text-panel { max-height: 40vh; }
 }
 
-@media (max-width: 720px) {
-  :root { --sidebar-w: 208px; }
-  .topbar { gap: 8px; padding: 0 10px; }
-  /* narrow: fall back to a single wrapping row, search full-width */
+/* medium widths: the 3-column topbar no longer fits, so fall back to a
+   wrapping layout with the search on its own full-width row */
+@media (max-width: 980px) {
   .topbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px; }
   .topbar .search-wrap { flex: 1 1 100%; order: -1; }
   .topbar-end { margin-left: auto; }
   .topbar-right { gap: 8px; }
+}
+
+@media (max-width: 720px) {
+  :root { --sidebar-w: 208px; }
+  .topbar { gap: 8px; padding: 0 10px; }
   .topbar .switch { white-space: nowrap; font-size: 12px; }
   .search-kbd { display: none; }
 }

@@ -449,7 +449,7 @@ export default function Settings({
                     {licenses.groups.map((g) => (
                       <details className="license-group" key={g.id}>
                         <summary>
-                          {g.title} — {g.items.length}{' '}
+                          {g.title}, {g.items.length}{' '}
                           <span className="license-summary">
                             {Object.entries(g.summary).map(([lic, c]) => `${c}× ${lic}`).join(', ')}
                           </span>
