@@ -6,6 +6,7 @@ reach the index. In dev mode (SIGHTLINE_DEV=1) the token is also exposed at
 /dev/token for the Vite dev server.
 """
 
+import json
 import os
 import re
 import platform
@@ -412,6 +413,19 @@ async def resume_job(job_id: int):
 async def cancel_job(job_id: int):
     queue.request_cancel(job_id)
     return {"status": "success", "job_id": job_id}
+
+
+@app.post("/api/jobs/{job_id}/retry", dependencies=[Depends(require_token)])
+async def retry_job(job_id: int):
+    """Re-enqueue a failed/cancelled job with its original payload."""
+    row = queue.db.query_one("SELECT type, payload, status FROM jobs WHERE id = ?", (job_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if row["status"] in ("pending", "running"):
+        raise HTTPException(status_code=400, detail="Job is already queued or running")
+    payload = json.loads(row["payload"])
+    new_id, _created = queue.enqueue(row["type"], payload)
+    return {"status": "accepted", "job_id": new_id}
 
 
 @app.post("/api/reveal-data-dir", dependencies=[Depends(require_token)])

@@ -43,7 +43,7 @@ function relTime(iso) {
   return new Date(iso).toLocaleDateString()
 }
 
-function JobRow({ job, onPause, onResume, onCancel, busy }) {
+function JobRow({ job, onPause, onResume, onCancel, onRetry, busy }) {
   const paused = job.status === 'running' && job.phase === 'paused'
   const badge = paused ? 'paused' : job.status
   const badgeLabel = paused ? 'Paused' : STATUS_LABELS[job.status] || job.status
@@ -97,7 +97,14 @@ function JobRow({ job, onPause, onResume, onCancel, busy }) {
         </div>
       )}
 
-      {job.status === 'failed' && <p className="job-error">{job.error || 'Job failed'}</p>}
+      {job.status === 'failed' && (
+        <div className="job-actions">
+          <p className="job-error">{job.error || 'Job failed'}</p>
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onRetry(job.id)}>
+            <RotateCcw size={12} /> Retry
+          </button>
+        </div>
+      )}
 
       {(running || job.status === 'pending') && (
         <div className="job-actions">
@@ -124,7 +131,7 @@ function JobRow({ job, onPause, onResume, onCancel, busy }) {
  * Activity view: index jobs in an Active section and a Recent history,
  * with progress bars and pause/resume/stop controls. Polled from /api/jobs.
  */
-export default function Activity({ jobs, onPause, onResume, onCancel, onStopAll }) {
+export default function Activity({ jobs, onPause, onResume, onCancel, onRetry, onStopAll }) {
   // per-job in-flight guard so double-clicks don't fire duplicate requests
   const [pending, setPending] = useState(() => new Set())
   const [stoppingAll, setStoppingAll] = useState(false)
@@ -176,7 +183,7 @@ export default function Activity({ jobs, onPause, onResume, onCancel, onStopAll 
           <h2 className="activity-section">Active</h2>
           <div className="activity-list">
             {active.map((j) => (
-              <JobRow key={j.id} job={j} busy={pending.has(j.id)} onPause={wrap(onPause, j.id)} onResume={wrap(onResume, j.id)} onCancel={wrap(onCancel, j.id)} />
+              <JobRow key={j.id} job={j} busy={pending.has(j.id)} onPause={wrap(onPause, j.id)} onResume={wrap(onResume, j.id)} onCancel={wrap(onCancel, j.id)} onRetry={wrap(onRetry, j.id)} />
             ))}
           </div>
         </section>
@@ -187,7 +194,7 @@ export default function Activity({ jobs, onPause, onResume, onCancel, onStopAll 
           <h2 className="activity-section">Recent</h2>
           <div className="activity-list">
             {history.map((j) => (
-              <JobRow key={j.id} job={j} busy={pending.has(j.id)} onPause={wrap(onPause, j.id)} onResume={wrap(onResume, j.id)} onCancel={wrap(onCancel, j.id)} />
+              <JobRow key={j.id} job={j} busy={pending.has(j.id)} onPause={wrap(onPause, j.id)} onResume={wrap(onResume, j.id)} onCancel={wrap(onCancel, j.id)} onRetry={wrap(onRetry, j.id)} />
             ))}
           </div>
         </section>

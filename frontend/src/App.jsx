@@ -526,6 +526,16 @@ export default function App() {
     }
   }, [refreshJobs])
 
+  const handleRetryJob = useCallback(async (id) => {
+    try {
+      const r = await api.retryJob(id)
+      toast.success(`Job re-queued as #${r.job_id}`)
+      await refreshJobs()
+    } catch (e) {
+      toast.error(`Could not retry: ${e.message}`)
+    }
+  }, [refreshJobs])
+
   const handleStopAll = useCallback(async () => {
     try {
       await api.stopIndexing()
@@ -1014,6 +1024,7 @@ export default function App() {
             onPause={handlePauseJob}
             onResume={handleResumeJob}
             onCancel={handleCancelJob}
+            onRetry={handleRetryJob}
             onStopAll={handleStopAll}
           />
         )}
