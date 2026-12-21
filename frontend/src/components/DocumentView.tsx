@@ -108,7 +108,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
   return (
     <div
       ref={backdropRef}
-      className="lightbox-backdrop"
+      className="lightbox-backdrop overlay-full"
       role="dialog"
       aria-modal="true"
       aria-label={`Document viewer: ${item.image_path}`}

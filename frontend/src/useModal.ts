@@ -23,7 +23,16 @@ export function useModal(ref: RefObject<HTMLElement | null>, active: boolean, on
     const first = focusables()[0] ?? root
     ;(first as HTMLElement).focus()
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); escRef.current(); return }
+      if (e.key === 'Escape') {
+        // only the topmost overlay reacts: stacked overlays all listen on
+        // document, and stopPropagation does not stop same-node listeners
+        const overlays = document.querySelectorAll('.overlay-full')
+        const top = overlays[overlays.length - 1]
+        if (top !== root) return
+        e.stopPropagation()
+        escRef.current()
+        return
+      }
       if (e.key !== 'Tab') return
       const f = focusables()
       if (!f.length) { e.preventDefault(); return }

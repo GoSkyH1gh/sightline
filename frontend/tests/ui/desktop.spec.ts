@@ -109,8 +109,9 @@ test('no native <select> elements anywhere; no alert/confirm/prompt during a wal
   await page.waitForTimeout(400)
   expect(await page.locator('select').count(), 'no <select> in duplicates').toBe(0)
   await page.keyboard.press('Escape')
-  // poke a destructive-looking button (armed delete on a model card)
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  // poke a destructive-looking button (armed delete on a model card); the
+  // settings overlay stays open underneath the duplicates overlay
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
   await page.getByRole('button', { name: 'Search quality', exact: true }).click()
   await page.waitForTimeout(500)
   const del = page.locator('.model-card .btn-danger').first()

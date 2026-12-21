@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ChangeEvent, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
-import { AlertTriangle, ImagePlus } from 'lucide-react'
+import { AlertTriangle, ImagePlus, Loader2 } from 'lucide-react'
 
 import { Toaster, toast } from 'sonner'
 
@@ -50,6 +50,8 @@ import type { ThemePref } from './theme'
 import { getThemePref, setThemePref, resolveTheme } from './theme'
 
 import { useModal } from './useModal'
+
+import ErrorBoundary from './ErrorBoundary'
 
 // The app is one window: a titlebar, a search row, and one grid. Settings and
 // the duplicates review open as overlays on top of the grid; there is no
@@ -332,8 +334,9 @@ export default function App() {
         failCountRef.current = 0
         noStatusSinceRef.current = null
         setBackendDown(false)
-        setStatus(s)
-        setJobs(j)
+        // skip no-change polls so a big mounted grid is not re-rendered every 2.5 s
+        setStatus((prev) => (JSON.stringify(prev) === JSON.stringify(s) ? prev : s))
+        setJobs((prev) => (JSON.stringify(prev) === JSON.stringify(j) ? prev : j))
         setFatal(null)
         if (s.num_images !== lastCountRef.current) {
           try {
@@ -549,7 +552,7 @@ export default function App() {
     setSearch({ query: '', results: null, loading: false, error: null })
   }, [])
 
-  const scoreBadge = useCallback((r: FileRow) => `${Math.round(((r as SearchResult).score ?? 0) * 100)}%`, [])
+  const scoreBadge = useCallback((r: FileRow) => `${Math.round(((r as SearchResult).score ?? 0) * 100)}% match`, [])
 
   const handlePickFolder = useCallback(async () => {
     try {
@@ -869,6 +872,31 @@ export default function App() {
 
   // ------------------------------------------------------------------ render
 
+  const openItem = (items: FileRow[], item: FileRow) => {
+    const kind = item.kind || 'image'
+    if (kind === 'pdf' || kind === 'doc') {
+      setDocViewer(item)
+      return
+    }
+    const imgs = items.filter((x) => (x.kind || 'image') === 'image')
+    setLightbox({ items: imgs, index: Math.max(0, imgs.indexOf(item)) })
+  }
+
+  const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() || f
+
+  // the grid shows search results when a query/visual search is active,
+  // otherwise the whole library (empty search = browse by time)
+  const hasResults = search.results !== null
+  const gridItems: FileRow[] = useMemo(
+    () => hasResults
+      ? (search.results ?? [])
+      : [...library.files].sort((a, b) => (b.date_taken || b.indexed_at || '').localeCompare(a.date_taken || a.indexed_at || '')),
+    [hasResults, search.results, library.files],
+  )
+  const onOpenResults = useCallback((item: FileRow) => openItem(search.results ?? [], item), [search.results])
+  const onOpenLibrary = useCallback((item: FileRow) => openItem(library.files, item), [library.files])
+  const onGridContext = useCallback((item: FileRow, x: number, y: number) => setCtxMenu({ x, y, item }), [])
+
   if (!ready && !fatal) {
     return (
       <>
@@ -941,24 +969,6 @@ export default function App() {
     statusText = `${failedJobs.length} job${failedJobs.length === 1 ? '' : 's'} failed`
   }
 
-  const openItem = (items: FileRow[], item: FileRow) => {
-    const kind = item.kind || 'image'
-    if (kind === 'pdf' || kind === 'doc') {
-      setDocViewer(item)
-      return
-    }
-    const imgs = items.filter((x) => (x.kind || 'image') === 'image')
-    setLightbox({ items: imgs, index: Math.max(0, imgs.indexOf(item)) })
-  }
-
-  const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() || f
-
-  // the grid shows search results when a query/visual search is active,
-  // otherwise the whole library (empty search = browse by time)
-  const hasResults = search.results !== null
-  const gridItems: FileRow[] = hasResults
-    ? (search.results ?? [])
-    : [...library.files].sort((a, b) => (b.date_taken || b.indexed_at || '').localeCompare(a.date_taken || a.indexed_at || ''))
   // Relevance is the default whenever there is a query; Date when there is none
   const viewMode: ViewMode = userView ?? (hasResults ? 'relevance' : 'date')
 
@@ -967,6 +977,17 @@ export default function App() {
       return <PhotoGrid items={[]} loading skeletonCount={24} />
     }
     if (!indexed) {
+      if (runningJob) {
+        return (
+          <EmptyState icon={<Loader2 size={26} className="spin" />}
+            title="Indexing your first folder"
+          >
+            {runningJob.total > 0
+              ? `${runningJob.processed} of ${runningJob.total} files done. Your photos become searchable as they are indexed.`
+              : 'Scanning the folder. Your photos become searchable as they are indexed.'}
+          </EmptyState>
+        )
+      }
       return <OnboardingEmpty onChooseFolders={handleAddClick} />
     }
     return (
@@ -1006,11 +1027,12 @@ export default function App() {
             items={gridItems}
             loading={false}
             groupByMonth={viewMode === 'date'}
-            onOpen={(item: FileRow) => openItem(search.results ?? [], item)}
+            busy={search.loading}
+            onOpen={onOpenResults}
             onSimilar={handleSimilar}
             onReveal={handleReveal}
-            onContextMenu={(item, x, y) => setCtxMenu({ x, y, item })}
-            badgeFor={search.query ? scoreBadge : undefined}
+            onContextMenu={onGridContext}
+            badgeFor={scoreBadge}
           />
         )}
         {!hasResults && !search.query && (
@@ -1036,10 +1058,11 @@ export default function App() {
                 loading={false}
                 groupByMonth={viewMode === 'date'}
                 label="Library"
-                onOpen={(item: FileRow) => openItem(library.files, item)}
+                busy={library.loading}
+                onOpen={onOpenLibrary}
                 onSimilar={handleSimilar}
                 onReveal={handleReveal}
-                onContextMenu={(item, x, y) => setCtxMenu({ x, y, item })}
+                onContextMenu={onGridContext}
               />
             )}
             {library.files.length > 0 && library.files.length < library.total && (
@@ -1059,6 +1082,7 @@ export default function App() {
   }
 
   return (
+    <ErrorBoundary>
     <div className="app" onDragStart={onDragStart} onDragEnd={onDragEnd} onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
       <input
         ref={fileInputRef}
@@ -1161,7 +1185,7 @@ export default function App() {
               {search.query ? `Results for \u201C${search.query}\u201D` : 'Similar images'}
             </h1>
             <span className="gallery-sub">
-              {search.loading && !search.results
+              {search.loading
                 ? 'searching\u2026'
                 : searchFailed
                   ? 'search failed'
@@ -1171,6 +1195,9 @@ export default function App() {
               <Chip label={`Folder: ${folderName(filters.folder)}`} onClear={() => setFilters((f) => ({ ...f, folder: '' }))} />
             )}
             {filters.month && <Chip label={monthLabel(filters.month)} onClear={() => setFilters((f) => ({ ...f, month: '' }))} />}
+            {!search.query && (
+              <button type="button" className="btn btn-sm" onClick={clearSearch}>Show all photos</button>
+            )}
             {filters.kind && (
               <Chip label={filters.kind === 'doc' ? 'Documents' : 'Images'} onClear={() => setFilters((f) => ({ ...f, kind: '' }))} />
             )}
@@ -1193,27 +1220,6 @@ export default function App() {
       </main>
 
       <div className="visually-hidden" aria-live="polite">{liveMsg}</div>
-
-      {lightbox && (
-        <Lightbox
-          items={lightbox.items}
-          index={lightbox.index}
-          onClose={() => setLightbox(null)}
-          onNavigate={(i) => setLightbox((l) => (l ? { ...l, index: i } : l))}
-          onSimilar={(item) => { setLightbox(null); handleSimilar(item) }}
-          onReveal={handleReveal}
-          onCopyPath={handleCopyPath}
-          onRemoveFromIndex={(item) => { setLightbox(null); void handleRemoveFromIndex(item) }}
-        />
-      )}
-
-      {docViewer && (
-        <DocumentView
-          item={docViewer}
-          onClose={() => setDocViewer(null)}
-          onReveal={handleReveal}
-        />
-      )}
 
       {settingsOpen && settings && (
         <Overlay label="Settings" onClose={() => setSettingsOpen(false)}>
@@ -1283,7 +1289,29 @@ export default function App() {
         />
       )}
 
+      {lightbox && (
+        <Lightbox
+          items={lightbox.items}
+          index={lightbox.index}
+          onClose={() => setLightbox(null)}
+          onNavigate={(i) => setLightbox((l) => (l ? { ...l, index: i } : l))}
+          onSimilar={(item) => { setLightbox(null); handleSimilar(item) }}
+          onReveal={handleReveal}
+          onCopyPath={handleCopyPath}
+          onRemoveFromIndex={(item) => { setLightbox(null); void handleRemoveFromIndex(item) }}
+        />
+      )}
+
+      {docViewer && (
+        <DocumentView
+          item={docViewer}
+          onClose={() => setDocViewer(null)}
+          onReveal={handleReveal}
+        />
+      )}
+
       <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" offset={56} />
     </div>
+    </ErrorBoundary>
   )
 }

@@ -55,6 +55,7 @@ export interface MockOptions {
   hardwareFail?: boolean
   settingsFail?: boolean
   huge?: number // synthesize N extra rows (thumbs served from placeholder.jpg)
+  searchDelay?: number // ms to hold /search responses (for observing busy states)
 }
 
 interface Row {
@@ -264,7 +265,12 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     if (p === '/api/jobs' && method === 'GET') return json(route, state.jobs)
     if (p === '/search' && method === 'POST') {
       const folders = Array.isArray(body.folder_paths) ? (body.folder_paths as string[]) : null
-      return json(route, searchRows(String(body.query ?? ''), folders))
+      const rows = searchRows(String(body.query ?? ''), folders)
+      if (opts.searchDelay) {
+        await new Promise((r) => setTimeout(r, opts.searchDelay))
+        return json(route, rows)
+      }
+      return json(route, rows)
     }
     if (p === '/api/search-similar' && method === 'POST') return json(route, searchRows('', null))
     if (p === '/api/search-image' && method === 'POST') return json(route, searchRows('', null))
@@ -320,7 +326,9 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
         if (!byHash.has(r.hash ?? '')) byHash.set(r.hash ?? '', [])
         byHash.get(r.hash ?? '')!.push(r)
       }
-      const exact = [...byHash.values()].filter((g) => g.length > 1).map((g) => ({ kind: 'exact', hash: g[0].hash, count: g.length, files: g }))
+      // backend dup rows use `path` (FILE_COLUMNS_LITE); the frontend maps it to image_path
+      const lite = (r: Row) => { const { image_path, folder, hash, mtime, size_bytes, ocr_text, ...rest } = r; return { ...rest, path: image_path } }
+      const exact = [...byHash.values()].filter((g) => g.length > 1).map((g) => ({ kind: 'exact', hash: g[0].hash, count: g.length, files: g.map(lite) }))
       return json(route, { exact, near: [], scanned_files: state.rows.length, capped: false })
     }
     if (p === '/api/settings' && method === 'GET') {

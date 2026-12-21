@@ -114,7 +114,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   }, [index, items.length, onClose, onNavigate, zoomed, item])
 
   if (!item) return null
-  const detailData = detail?.path === item.image_path ? detail.data : null
+  const detailData = detail && detail.path === item.image_path ? detail.data : null
   const meta: string[] = []
   if (item.date_taken) meta.push(new Date(item.date_taken).toLocaleString())
   if (item.width && item.height) meta.push(`${item.width}\u00D7${item.height}`)
@@ -126,7 +126,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   return (
     <div
       ref={backdropRef}
-      className="lightbox-backdrop"
+      className="lightbox-backdrop overlay-full"
       role="dialog"
       aria-modal="true"
       aria-label={`Image viewer: ${item.image_path}`}
