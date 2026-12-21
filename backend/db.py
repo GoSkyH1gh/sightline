@@ -141,6 +141,10 @@ class Database:
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_gps ON files(round(gps_lat, 3), round(gps_lon, 3))")
         # composite so folder-browsing pagination is index-ordered (no temp b-tree sort)
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_folder_sort ON files(folder, sort_date DESC)")
+        # composite so folder+month COUNT/browse stays on the index at 100k+ rows
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_files_folder_ym ON files(folder, substr(sort_date, 1, 7))"
+        )
         # path lookups are COLLATE NOCASE (Windows paths), which can't use the
         # default BINARY unique index; give NOCASE its own index
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_path_nocase ON files(path COLLATE NOCASE)")

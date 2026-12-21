@@ -925,7 +925,10 @@ class ImageIndexer:
         """Exact duplicates by content hash + near-duplicates by embedding cosine."""
         if threshold is None:
             threshold = float(self.db.get_setting("near_dup_threshold", self.NEAR_DUP_THRESHOLD))
-        result = {"exact": self.db.duplicate_hash_groups(), "near": []}
+        total_files = self.db.count_files()
+        result = {"exact": self.db.duplicate_hash_groups(), "near": [],
+                  "scanned_files": min(total_files, max_files),
+                  "capped": total_files > max_files}
 
         ids = [r["id"] for r in self.db.query(
             "SELECT id FROM files ORDER BY id LIMIT ?", (max_files,))]

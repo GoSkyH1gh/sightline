@@ -81,7 +81,9 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, live }) {
       <div className="gallery-head">
         <h1 className="gallery-title">Duplicates</h1>
         <span className="gallery-sub">
-          {loading ? 'Checking\u2026' : `${groups.length} group${groups.length === 1 ? '' : 's'}`}
+          {loading
+            ? 'Checking\u2026'
+            : `${groups.length} group${groups.length === 1 ? '' : 's'}${data.capped ? ` (first ${data.scanned_files.toLocaleString()} files scanned)` : ''}`}
         </span>
       </div>
       <ErrorBanner error={error} onRetry={() => load()} onDismiss={() => setError(null)} />
