@@ -41,16 +41,44 @@ export async function initApi() {
       }
     }
   } else {
-    let res
-    try {
-      res = await fetch(`${API_URL}/dev/token`)
-    } catch {
-      throw new ApiError(0, 'Cannot reach the local indexer at ' + API_URL + '. Start it with SIGHTLINE_DEV=1 (see README), then retry.')
+    // Dev sidecar: the port only answers once uvicorn finishes its startup
+    // event (which loads the model and can take minutes on first boot, when
+    // the model file is still downloading), so poll instead of failing on
+    // the first miss. Bail out early only if the port refuses connections
+    // outright, which means no backend process was started at all.
+    const deadline = Date.now() + 240_000
+    let refusedSince = null
+    for (;;) {
+      let res = null
+      let refused = false
+      try {
+        const ac = new AbortController()
+        const t = setTimeout(() => ac.abort(), 30_000) // bound to a booting server that isn't answering yet
+        try {
+          res = await fetch(`${API_URL}/dev/token`, { signal: ac.signal })
+        } finally {
+          clearTimeout(t)
+        }
+      } catch (e) {
+        refused = !e || e.name !== 'AbortError' // abort = server up but still starting
+      }
+      if (res && res.ok) {
+        token = (await res.json()).token
+        return
+      }
+      if (refused) {
+        refusedSince = refusedSince ?? Date.now()
+        if (Date.now() - refusedSince > 45_000) {
+          throw new ApiError(0, 'Cannot reach the local indexer at ' + API_URL + '. Start it with SIGHTLINE_DEV=1 (see README), then retry.')
+        }
+      } else {
+        refusedSince = null
+      }
+      if (Date.now() > deadline) {
+        throw new ApiError(0, 'The indexer at ' + API_URL + ' did not finish starting in time. Restart the app to try again.')
+      }
+      await new Promise((r) => setTimeout(r, 1000))
     }
-    if (!res.ok) {
-      throw new ApiError(res.status, 'Backend not reachable in dev mode. Start it with SIGHTLINE_DEV=1 (see README).')
-    }
-    token = (await res.json()).token
   }
 }
 

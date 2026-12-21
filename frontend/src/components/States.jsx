@@ -16,6 +16,44 @@ export function EmptyState({ icon, title, children, action }) {
   )
 }
 
+/**
+ * Fullscreen first-boot screen shown while the local backend is starting
+ * (model load can take a minute on first launch). Rendered instead of the
+ * app shell, so no skeletons wait on the backend.
+ */
+export function BootScreen({ error, onRetry, phase }) {
+  return (
+    <main className="boot-screen">
+      <div className="empty-state">
+        <div className="brand boot-brand">
+          <span className="brand-mark" aria-hidden="true"><Sparkles size={17} strokeWidth={2.4} /></span>
+          <span className="brand-name">Sightline</span>
+        </div>
+        {error
+          ? (
+            <>
+              <div className="empty-icon"><AlertTriangle size={26} /></div>
+              <h2>Couldn't load your settings</h2>
+              <p>The local server is running but the settings request failed. Try again.</p>
+              <button type="button" className="btn btn-primary" onClick={onRetry}>Try again</button>
+            </>
+          )
+          : (
+            <>
+              <div className="empty-icon"><Loader2 size={26} className="spin" aria-hidden="true" /></div>
+              <h2>{phase === 'settings' ? 'Loading your settings' : 'Setting things up'}</h2>
+              <p>
+                {phase === 'settings'
+                  ? 'Connecting to the local server.'
+                  : 'Starting the local server and loading the model on this machine. The first launch can take a minute.'}
+              </p>
+            </>
+          )}
+      </div>
+    </main>
+  )
+}
+
 export function OnboardingEmpty({ onChooseFolders }) {
   return (
     <EmptyState

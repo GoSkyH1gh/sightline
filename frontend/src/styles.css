@@ -1259,6 +1259,18 @@ input, select { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- onboarding flow */
 
+/* fullscreen first-boot wrappers: no app shell behind these */
+.boot-screen, .onboard-full {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  padding: 40px 16px;
+  overflow-y: auto;
+}
+.boot-brand { justify-content: center; margin-bottom: 18px; padding: 0; }
+
 .onboard { display: grid; place-items: center; padding: 40px 16px; }
 .onboard-card {
   max-width: 560px;

@@ -14,7 +14,7 @@ import DocumentView from './components/DocumentView'
 import SearchFilters from './components/SearchFilters'
 import { monthLabel } from './format'
 import Settings from './components/Settings'
-import { OnboardingEmpty, OnboardingFlow, NoResults, NoSimilarResults, SearchIdle, BackendDown, ErrorBanner, EmptyState } from './components/States'
+import { OnboardingEmpty, OnboardingFlow, NoResults, NoSimilarResults, SearchIdle, BackendDown, BootScreen, ErrorBanner, EmptyState } from './components/States'
 import * as api from './api'
 import { getThemePref, setThemePref, resolveTheme } from './theme'
 
@@ -110,6 +110,7 @@ export default function App() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [backendDown, setBackendDown] = useState(false)
   const failCountRef = useRef(0)
+  const noStatusSinceRef = useRef(null)
   const loadMoreAbortRef = useRef(null)
   const visualAbortRef = useRef(null)
   const folderInputRef = useRef(null)
@@ -190,32 +191,57 @@ export default function App() {
     setFatal(null)
   }, [])
 
-  // initial connect
+  // initial connect. The sidecar can take a long time on first boot (model
+  // download/load, respawn after a crash), so retry for a while before
+  // declaring the backend unreachable -- the boot screen is showing meanwhile.
+  // connectTick re-runs the whole window when the user hits "Try again".
+  const [connectTick, setConnectTick] = useState(0)
   useEffect(() => {
-    connect().catch((e) => setFatal(e))
-  }, [connect])
+    let cancelled = false
+    const deadline = Date.now() + 240_000
+    const attempt = async () => {
+      for (;;) {
+        try {
+          await connect()
+          return
+        } catch (e) {
+          if (cancelled) return
+          if (Date.now() > deadline) { setFatal(e); return }
+          await new Promise((r) => setTimeout(r, 2000))
+        }
+      }
+    }
+    attempt()
+    return () => { cancelled = true }
+  }, [connect, connectTick])
 
   // load persisted settings + storage stats once the backend is reachable;
   // search/indexing defaults initialize from them exactly once. Re-runs when
   // the view changes so opening Settings retries after a backend restart.
   const settingsLoadedRef = useRef(false)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
   useEffect(() => {
     if (!ready) return
     let cancelled = false
-    // retry a failed settings load whenever the Settings view is open and
-    // we still have nothing to show (e.g. backend restarted mid-session)
+    // load at boot no matter which view is showing; retry a failed load a
+    // few times instead of waiting for a view change (backend restart, etc.)
     const wantSettings = !settingsLoadedRef.current || (view === 'settings' && !settingsRef.current)
     if (wantSettings) {
       api.getSettings()
         .then((s) => {
           if (cancelled) return
           settingsLoadedRef.current = true
+          setSettingsLoaded(true)
           setSettingsError(null)
           setSettings(s)
           setOcrOnIndex(s.ocr_default)
           setUseHybrid(s.search_hybrid_default)
         })
-        .catch((e) => { if (!cancelled) setSettingsError(e) })
+        .catch((e) => {
+          if (cancelled) return
+          setSettingsError(e)
+          setSettingsRetry((t) => Math.min(t + 1, 5))
+        })
     }
     if (view === 'settings') {
       api.getStorage()
@@ -254,6 +280,7 @@ export default function App() {
         const [s, j] = await Promise.all([api.getStatus(), api.getJobs()])
         if (cancelled) return
         failCountRef.current = 0
+        noStatusSinceRef.current = null
         setBackendDown(false)
         setStatus(s)
         setJobs(j)
@@ -272,9 +299,13 @@ export default function App() {
         if (cancelled) return
         failCountRef.current += 1
         // while the sidecar is still starting (first launch loads the model),
-        // tolerate several failed polls before declaring the backend down
-        if (!statusRef.current && failCountRef.current >= 6) setFatal(e)
-        else if (statusRef.current && failCountRef.current >= 2) setBackendDown(true)
+        // tolerate a generous window of failed polls before declaring the
+        // backend down -- time-based, since a slow model load is not a count
+        // of failures but of minutes
+        if (!statusRef.current) {
+          noStatusSinceRef.current = noStatusSinceRef.current ?? Date.now()
+          if (Date.now() - noStatusSinceRef.current > 90_000) setFatal(e)
+        } else if (failCountRef.current >= 2) setBackendDown(true)
         schedule(5000) // retry a bit faster while the backend is down
       }
     }
@@ -712,25 +743,59 @@ export default function App() {
 
   // ------------------------------------------------------------------ render
 
+  // First boot: a fullscreen "setting things up" screen is the only thing
+  // shown until the local backend answers -- no app shell, no skeletons.
   if (!ready && !fatal) {
     return (
-      <main className="main" style={{ display: 'grid', placeItems: 'center' }}>
-        <div className="empty-state">
-          <div className="empty-icon"><Loader2 size={26} className="spin" aria-hidden="true" /></div>
-          <h2>Starting the local indexer</h2>
-          <p>Loading the model on this machine. The first launch can take a minute.</p>
-        </div>
+      <>
+        <BootScreen />
         <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
-      </main>
+      </>
     )
   }
 
   if (fatal && !status) {
     return (
-      <main className="main" style={{ display: 'grid', placeItems: 'center' }}>
-        <BackendDown onRetry={connect} />
+      <>
+        <BackendDown onRetry={() => { setFatal(null); setConnectTick((t) => t + 1) }} />
         <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
-      </main>
+      </>
+    )
+  }
+
+  // Backend is up but settings haven't landed yet: keep the boot screen for a
+  // beat so an already-onboarded user doesn't see the setup flow flash by.
+  if (!settingsLoaded && !settingsError) {
+    return (
+      <>
+        <BootScreen phase="settings" />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+      </>
+    )
+  }
+  if (!settings && settingsError) {
+    return (
+      <>
+        <BootScreen error={settingsError} onRetry={() => setSettingsRetry((t) => t + 1)} />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+      </>
+    )
+  }
+
+  // First-run setup is fullscreen too: the app shell only appears after the
+  // flow is completed or skipped.
+  const showOnboarding = ready && !fatal && !!settings && !settings.onboarded
+  if (showOnboarding) {
+    return (
+      <div className="onboard-full">
+        <OnboardingFlow
+          hardware={onboardHw}
+          current={{ model: settings.model, device: settings.device }}
+          onChooseFolders={handleAddClick}
+          onFinish={handleFinishOnboarding}
+        />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+      </div>
     )
   }
 
@@ -771,16 +836,9 @@ export default function App() {
       )
     }
     if (!indexed) {
-      // settings may be null when the first fetch failed; a fresh user must
-      // still get the setup card, not the "index a folder" empty state
-      return !settings || !settings.onboarded ? (
-        <OnboardingFlow
-          hardware={onboardHw}
-          current={settings ? { model: settings.model, device: settings.device } : undefined}
-          onChooseFolders={handleAddClick}
-          onFinish={handleFinishOnboarding}
-        />
-      ) : <OnboardingEmpty onChooseFolders={handleAddClick} />
+      // first-run setup is fullscreen (handled above); here it's just the
+      // "nothing indexed yet" empty state
+      return <OnboardingEmpty onChooseFolders={handleAddClick} />
     }
     return (
       <>
@@ -850,16 +908,7 @@ export default function App() {
         </EmptyState>
       )}
       {library.files.length === 0 && !library.loading && !library.error && !libFolder && !libMonth && !libKind && (
-        !settings || !settings.onboarded ? (
-          <OnboardingFlow
-            hardware={onboardHw}
-            current={settings ? { model: settings.model, device: settings.device } : undefined}
-            onChooseFolders={handleAddClick}
-            onFinish={handleFinishOnboarding}
-          />
-        ) : (
-          <OnboardingEmpty onChooseFolders={handleAddClick} />
-        )
+        <OnboardingEmpty onChooseFolders={handleAddClick} />
       )}
       <Gallery
         items={library.files}
