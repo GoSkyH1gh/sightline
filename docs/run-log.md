@@ -176,3 +176,8 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 
 ## 2026-12-22 00:15 — user override: run extended to 08:42 GTBST; 6h/2-clean-rounds rule becomes a checkpoint
 - Round 11 audits spawned; then queue: security/exploit-surface audit of the backend API, packaging/build readiness (tauri.conf, icons, updater decision documented only), Windows embed-boot path audit + embed_smoke hardening, a11y deep-dive, perf at 50k+ scale, docs accuracy, test-coverage gaps, then rotating fresh lenses.
+
+## 2026-12-22 00:14 — docs accuracy batch (queue item 5)
+- README.md: features bullets rewritten to match the app (documents indexed, Relevance/Date views, duplicates in Settings, no Locations page); %APPDATA% -> %LOCALAPPDATA%; port-0 uvicorn boot described; API sketch table updated (removed /api/locations, added models/settings/storage/render/file/timeline rows); old Tests section replaced by full gate list (backend pytest, pnpm ui:check, embed_smoke.sh, typecheck/lint/build, cargo check); Limitations no longer claim documents are unplanned.
+- frontend/README.md: stock Vite template text replaced with real layout/commands/gates doc.
+- Committed as 416df8a. Round-11 security + packaging audits still running.
