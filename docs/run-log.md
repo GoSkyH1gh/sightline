@@ -207,3 +207,12 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 
 ## 2026-12-22 01:40 — resilience tests (medium coverage gaps 8+9)
 - resilience.spec.ts: 401 mid-session -> exactly one token refresh + retry, app keeps working, no refresh storm (5s cooldown held); backend down mid-session -> banner after 2 failed polls (idle interval 15s, hence 35s test timeout), Try again recovers. Mock knobs: failOnce401, setDown, tokenFetches.
+
+## 2026-12-22 02:05 — round 13 chaos/durability fixes (backend batch)
+- A1: tombstone+delete now one transaction at all 4 sites (index deletion pass, clone-source delete, remove_folder, _trash_files_sync); delete_file_ids/remove_vector_ids take commit=False; boot reconcile also drops db rows whose ids are tombstoned (ghost-entry fix).
+- A2 HIGH: _load_boot_model — configured model unavailable at boot (crash mid-switch + offline restart) now falls back to any installed model and persists the choice; SystemExit only when nothing is installed. Refactored out of startup_event for testability.
+- B1: batch commit re-checks removed_paths per row — mid-index remove no longer resurrected.
+- B2/B3: remove-folder drops watch before enqueue + cancels pending index_folder jobs for the folder; accepts folders with a pending index job (no more 404-then-indexed); /index writes the folder row immediately.
+- A3: hw cache tmp is unique + dot-prefixed (boot GC catches it) and self-cleans on replace failure.
+- K: _faiss_search downcasts IndexIDMap2 to reach hnsw and restores efSearch in finally (was: never applied without downcast; find_duplicates pattern).
+- backend/tests/test_chaos.py: 9 tests. Gates: pytest 90 passed + 1 skip.
