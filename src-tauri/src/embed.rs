@@ -282,6 +282,7 @@ pub struct PythonPaths {
     pub python_exe: PathBuf,
 }
 
+#[cfg(debug_assertions)]
 pub fn dev_python_paths() -> PythonPaths {
     let backend = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../backend");
     let venv = backend.join(".venv");

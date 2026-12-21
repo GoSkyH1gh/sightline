@@ -27,8 +27,14 @@ if [ "$MODE" = "--release" ]; then
   CLEANUP="$(mktemp -d)"
   STAGE="$CLEANUP/app"
   mkdir -p "$STAGE/pyembed"
-  cp target/release/sightline.exe "$STAGE/sightline.exe"
   PY_SRC="$(dirname "$(uv python find 3.10)")"
+  cp target/release/sightline.exe "$STAGE/sightline.exe"
+  # the bundle's "." resource mapping (tauri.bundle.json): the runtime DLLs the
+  # exe imports statically must sit next to it — this mirrors the installer
+  # layout without reusing build.rs's copies in target/release
+  for dll in python310.dll python3.dll vcruntime140.dll vcruntime140_1.dll vcruntime140_threads.dll zlib1.dll; do
+    [ -f "$PY_SRC/$dll" ] && cp "$PY_SRC/$dll" "$STAGE/$dll"
+  done
   cp -r "$PY_SRC" "$STAGE/pyembed/python"
   mkdir -p "$STAGE/pyembed/python/Lib/site-packages"
   cp -r ../backend/.venv/Lib/site-packages/. "$STAGE/pyembed/python/Lib/site-packages/"
