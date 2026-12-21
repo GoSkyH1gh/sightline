@@ -53,7 +53,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') { e.stopPropagation(); onClose() }
       else if (e.key === 'ArrowRight') onNavigate(Math.min(items.length - 1, index + 1))
       else if (e.key === 'ArrowLeft') onNavigate(Math.max(0, index - 1))
       else if (e.key === 'Tab') {

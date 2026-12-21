@@ -1,0 +1,44 @@
+import { useEffect, useRef } from 'react'
+
+import type { RefObject } from 'react'
+
+/**
+ * True modal behavior for an overlay: on open, remember the trigger, move
+ * focus into the overlay and trap Tab inside it; on close, return focus to the
+ * trigger. Esc routing stays with the owner (App closes the topmost layer).
+ */
+export function useModal(ref: RefObject<HTMLElement | null>, active: boolean, onEsc: () => void): void {
+  const triggerRef = useRef<Element | null>(null)
+  const escRef = useRef(onEsc)
+  useEffect(() => { escRef.current = onEsc }, [onEsc])
+
+  useEffect(() => {
+    if (!active) return
+    triggerRef.current = document.activeElement
+    const root = ref.current
+    if (!root) return
+    const focusables = () => Array.from(
+      root.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])'),
+    ).filter((el) => !el.hasAttribute('disabled') && el.getClientRects().length > 0)
+    const first = focusables()[0] ?? root
+    ;(first as HTMLElement).focus()
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); escRef.current(); return }
+      if (e.key !== 'Tab') return
+      const f = focusables()
+      if (!f.length) { e.preventDefault(); return }
+      const firstEl = f[0]
+      const lastEl = f[f.length - 1]
+      if (!root.contains(document.activeElement)) {
+        e.preventDefault()
+        ;(e.shiftKey ? lastEl : firstEl).focus()
+      } else if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus() } else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus() }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('keydown', onKey, true)
+      const t = triggerRef.current
+      if (t && document.contains(t)) (t as HTMLElement).focus()
+    }
+  }, [active, ref])
+}

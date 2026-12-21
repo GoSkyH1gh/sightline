@@ -36,7 +36,11 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
   const activeJobs = (jobs || []).filter((j) => j.status === 'pending' || j.status === 'running')
 
   return (
-    <div className="index-status-wrap" ref={wrapRef}>
+    <div
+      className="index-status-wrap"
+      ref={wrapRef}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOpen(false) }}
+    >
       <button
         type="button"
         className={`index-status${active ? ' active' : ''}`}
@@ -49,7 +53,12 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
         {text}
       </button>
       {open && (
-        <div className="index-pop" role="dialog" aria-label="Indexing status">
+        <div
+          className="index-pop"
+          role="dialog"
+          aria-label="Indexing status"
+          onMouseDown={(e) => e.preventDefault()}
+        >
           {activeJobs.length === 0 ? (
             <p className="index-pop-empty">Nothing indexing right now. Add a folder in Settings to start.</p>
           ) : (

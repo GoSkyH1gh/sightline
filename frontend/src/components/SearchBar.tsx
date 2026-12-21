@@ -23,6 +23,8 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch, onCle
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) {
+        // don't steal focus from an open modal (viewer, overlays, context menu)
+        if (document.querySelector('.lightbox-backdrop, .overlay-full, .context-menu, .doc-view')) return
         e.preventDefault()
         inputRef.current?.focus()
       }

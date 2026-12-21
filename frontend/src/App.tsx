@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import type { ChangeEvent, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { ChangeEvent, DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { ImagePlus } from 'lucide-react'
 
@@ -48,6 +48,8 @@ import type { OnboardingChoice, OnboardingHardware } from './components/States'
 import type { ThemePref } from './theme'
 
 import { getThemePref, setThemePref, resolveTheme } from './theme'
+
+import { useModal } from './useModal'
 
 // The app is one window: a titlebar, a search row, and one grid. Settings and
 // the duplicates review open as overlays on top of the grid; there is no
@@ -122,6 +124,17 @@ function applyFilters(results: SearchResult[], f: Filters): SearchResult[] {
   if (f.kind === 'image') out = out.filter((r) => (r.kind || 'image') === 'image')
   if (f.kind === 'doc') out = out.filter((r) => (r.kind || 'image') !== 'image')
   return out
+}
+
+/** Fullscreen overlay (Settings, Duplicates): truly modal — focus moves in, Tab is trapped, Esc closes, focus returns to the trigger. */
+function Overlay({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useModal(ref, true, onClose)
+  return (
+    <div className="overlay-full" role="dialog" aria-modal="true" aria-label={label} ref={ref} tabIndex={-1}>
+      {children}
+    </div>
+  )
 }
 
 export default function App() {
@@ -400,6 +413,16 @@ export default function App() {
   }, [filters, ready])
 
   useEffect(() => { runSearchRef.current = runSearch }, [runSearch])
+
+  // search is home: put focus in the search field once the shell is up and
+  // the user hasn't interacted yet
+  const autofocusedRef = useRef(false)
+  useEffect(() => {
+    if (ready && settingsLoaded && settings?.onboarded && !autofocusedRef.current) {
+      autofocusedRef.current = true
+      searchInputRef.current?.focus()
+    }
+  }, [ready, settingsLoaded, settings?.onboarded])
   useEffect(() => { settingsRef.current = settings }, [settings])
 
   const handleVisualSearch = useCallback(async (file: File) => {
@@ -811,11 +834,16 @@ export default function App() {
   // Esc closes the topmost overlay (viewer handles its own Esc)
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
+      const modalOpen = Boolean(lightbox || docViewer || ctxMenu)
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (modalOpen) return
         e.preventDefault()
         searchInputRef.current?.focus()
         searchInputRef.current?.select()
       } else if (e.key === 'Escape') {
+        // the viewer handles its own Esc (and stops propagation); overlays
+        // handle theirs in useModal — here only the bare context menu remains
+        if (lightbox || docViewer) return
         if (ctxMenu) setCtxMenu(null)
         else if (dupsOpen) setDupsOpen(false)
         else if (settingsOpen) setSettingsOpen(false)
@@ -823,7 +851,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [ctxMenu, dupsOpen, settingsOpen])
+  }, [ctxMenu, dupsOpen, settingsOpen, lightbox, docViewer])
 
   // ------------------------------------------------------------------ render
 
@@ -831,7 +859,7 @@ export default function App() {
     return (
       <>
         <BootScreen />
-        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" offset={56} />
       </>
     )
   }
@@ -844,7 +872,7 @@ export default function App() {
           log={backendLogText}
           message={fatal?.message}
         />
-        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" offset={56} />
       </>
     )
   }
@@ -853,7 +881,7 @@ export default function App() {
     return (
       <>
         <BootScreen phase="settings" />
-        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" offset={56} />
       </>
     )
   }
@@ -861,7 +889,7 @@ export default function App() {
     return (
       <>
         <BootScreen error={settingsError} onRetry={() => setSettingsRetry((t) => t + 1)} />
-        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" offset={56} />
       </>
     )
   }
@@ -876,7 +904,7 @@ export default function App() {
           onChooseFolders={handleAddClick}
           onFinish={handleFinishOnboarding}
         />
-        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+        <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" offset={56} />
       </div>
     )
   }
@@ -887,10 +915,11 @@ export default function App() {
   const runningJob = activeJobs.find((j) => j.status === 'running')
   let statusText = 'Idle'
   if (runningJob) {
-    const verb = runningJob.phase === 'paused' ? 'Paused' : 'Indexing'
-    statusText = runningJob.total > 0
-      ? `${verb} ${runningJob.processed}/${runningJob.total}`
-      : verb
+    statusText = runningJob.phase === 'paused'
+      ? 'Paused'
+      : runningJob.total > 0
+        ? `Indexing ${runningJob.processed} of ${runningJob.total}`
+        : 'Indexing'
   } else if (activeJobs.length > 0) {
     statusText = `${activeJobs.length} queued`
   }
@@ -1147,7 +1176,7 @@ export default function App() {
       )}
 
       {settingsOpen && settings && (
-        <div className="overlay-full" role="dialog" aria-modal="true" aria-label="Settings">
+        <Overlay label="Settings" onClose={() => setSettingsOpen(false)}>
           <Settings
             settings={settings}
             settingsError={settingsError}
@@ -1182,13 +1211,13 @@ export default function App() {
             ocrOnIndex={ocrOnIndex}
             setOcrOnIndex={setOcrOnIndex}
             onAddClick={handleAddClick}
-            onFindDuplicates={() => { setSettingsOpen(false); setDupsOpen(true) }}
+            onFindDuplicates={() => setDupsOpen(true)}
           />
-        </div>
+        </Overlay>
       )}
 
       {dupsOpen && (
-        <div className="overlay-full" role="dialog" aria-modal="true" aria-label="Find duplicates">
+        <Overlay label="Find duplicates" onClose={() => setDupsOpen(false)}>
           <Duplicates
             live={dupLive}
             onOpen={(files, item) => openItem(files, item)}
@@ -1196,7 +1225,7 @@ export default function App() {
             onTrashDone={handleTrashDone}
             onClose={() => setDupsOpen(false)}
           />
-        </div>
+        </Overlay>
       )}
 
       {ctxMenu && (
@@ -1214,7 +1243,7 @@ export default function App() {
         />
       )}
 
-      <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" />
+      <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" offset={56} />
     </div>
   )
 }

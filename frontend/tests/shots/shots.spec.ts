@@ -51,7 +51,7 @@ test('screenshots', async ({ page }) => {
   // 6. index status popover
   await installMock(page, { onboarded: true, indexing: { processed: 5, total: 23 } })
   await page.goto('/')
-  await expect(page.locator('.index-status')).toHaveText('Indexing 5/23')
+  await expect(page.locator('.index-status')).toHaveText('Indexing 5 of 23')
   await page.locator('.index-status').click()
   await expect(page.getByRole('dialog', { name: 'Indexing status' })).toBeVisible()
   await page.waitForTimeout(300)

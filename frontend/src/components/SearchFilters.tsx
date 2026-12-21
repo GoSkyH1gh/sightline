@@ -66,7 +66,11 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
   const set = (patch: Partial<SearchFilterValues>) => onChange(patch)
 
   return (
-    <div className="filters-wrap" ref={wrapRef}>
+    <div
+      className="filters-wrap"
+      ref={wrapRef}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOpen(false) }}
+    >
       <button
         type="button"
         className={`btn btn-sm filters-btn ${activeCount > 0 ? 'has-active' : ''}`}
@@ -85,6 +89,9 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
           role="dialog"
           aria-label="Search filters"
           style={popLeft === null ? undefined : { left: popLeft, right: 'auto' }}
+          // keep focus on the trigger while clicking options (a non-focusable
+          // target would otherwise blur the wrap and unmount before the click)
+          onMouseDown={(e) => e.preventDefault()}
         >
           <div className="filter-field">
             <span className="filter-label">Folder</span>

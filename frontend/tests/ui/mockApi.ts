@@ -393,7 +393,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       const id = Number(jobMatch[1])
       const action = jobMatch[2]
       const job = state.jobs.find((j) => j.id === id)
-      if (action === 'pause' && job) { job.status = 'paused'; job.phase = 'paused' }
+      if (action === 'pause' && job) { job.status = 'running'; job.phase = 'paused' } // matches backend: running + phase 'paused'
       if (action === 'resume' && job) { job.status = 'running'; job.phase = 'Indexing' }
       if (action === 'cancel' && job) job.status = 'cancelled'
       if (action === 'retry') {

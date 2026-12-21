@@ -31,3 +31,10 @@ month-grouped Date), overlays for Settings (Library first) and Duplicates, photo
 POST /api/remove-file. Fixed during bring-up: dual gallery-head while a search loads; filters
 popover overflowing the left window edge at 640px (now clamped). vision.spec.ts grew to 11
 conformance tests. Gates: ui:check 80/80, backend pytest 45/45, typecheck/lint/build clean.
+
+## 2026-12-21 19:52 — Phase 2.5–2.7 done (commit above)
+States/copy polish: corrupt-thumb badge + test, sidebar copy removed, dead CSS removed,
+native search-cancel hidden. Window-state plugin confirmed registered; view/filters
+persistence tested; keyboard suite green. Screenshots of all surfaces in
+frontend/tests/artifacts/screenshots (regenerate: pnpm ui:shots). ui:check 81/81.
+Phase 2 complete -> Phase 3 audit loop next.

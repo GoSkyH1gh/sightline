@@ -31,6 +31,7 @@ interface SelectProps {
 export default function Select({ value, onChange, options, ariaLabel, disabled, className = '' }: SelectProps) {
   const [open, setOpen] = useState(false)
   const [dropUp, setDropUp] = useState(false)
+  const [maxH, setMaxH] = useState(264)
   const [highlight, setHighlight] = useState(-1)
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -40,16 +41,33 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
   const current = options.find((o) => o.value === value)
   const currentIndex = Math.max(0, options.findIndex((o) => o.value === value))
 
+  // collision math shared by open + resize: pick the side with more room and
+  // cap the list height so it always fits inside the window on that side
+  const computePlacement = () => {
+    const btn = rootRef.current?.querySelector('.select-btn')?.getBoundingClientRect()
+    if (!btn) return
+    const estH = Math.min(options.length * 36 + 8, 264)
+    const below = window.innerHeight - 8 - btn.bottom
+    const above = btn.top - 12
+    const up = below < estH && above > below
+    setDropUp(up)
+    setMaxH(Math.max(120, Math.min(estH, up ? above : below)))
+  }
+
   useEffect(() => {
     if (!open) return
+    computePlacement()
+    window.addEventListener('resize', computePlacement)
     const onDoc = (e: MouseEvent) => { if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false) }
     const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }
     document.addEventListener('mousedown', onDoc)
     document.addEventListener('keydown', onKey, true)
     return () => {
+      window.removeEventListener('resize', computePlacement)
       document.removeEventListener('mousedown', onDoc)
       document.removeEventListener('keydown', onKey, true)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   useEffect(() => {
@@ -69,9 +87,6 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
   // Collision-aware open: if the list (estimated height, capped by its CSS
   // max-height) would run past the bottom of the window, open upwards instead.
   const openMenu = () => {
-    const btn = rootRef.current?.querySelector('.select-btn')?.getBoundingClientRect()
-    const estH = Math.min(options.length * 36 + 8, 264)
-    setDropUp(Boolean(btn && btn.bottom + estH > window.innerHeight - 8))
     setOpen(true)
     setHighlight(currentIndex)
   }
@@ -138,7 +153,13 @@ export default function Select({ value, onChange, options, ariaLabel, disabled, 
         <ChevronDown size={14} className={`select-chevron ${open ? 'open' : ''}`} aria-hidden="true" />
       </button>
       {open && (
-        <ul className={`select-list${dropUp ? ' drop-up' : ''}`} role="listbox" aria-label={ariaLabel} ref={listRef}>
+        <ul
+          className={`select-list${dropUp ? ' drop-up' : ''}`}
+          role="listbox"
+          aria-label={ariaLabel}
+          ref={listRef}
+          style={{ maxHeight: maxH }}
+        >
           {options.map((o, i) => (
             <li
               key={o.value}

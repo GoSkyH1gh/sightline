@@ -24,7 +24,7 @@ test('titlebar shows indexing status text and a details popover', async ({ page 
   await page.goto('/')
   const status = page.locator('.index-status')
   await expect(status).toBeVisible()
-  await expect(status).toHaveText('Indexing 5/23')
+  await expect(status).toHaveText('Indexing 5 of 23')
   await status.click()
   const pop = page.getByRole('dialog', { name: 'Indexing status' })
   await expect(pop).toBeVisible()

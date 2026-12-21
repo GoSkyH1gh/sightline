@@ -299,7 +299,7 @@ export function NoResults({ query, onClear }: { query: string; onClear: () => vo
       icon={<SearchX size={26} />}
       title={`No matches for \u201C${query}\u201D`}
       action={
-        <button type="button" className="btn" onClick={onClear}>Clear search</button>
+        <button type="button" className="btn" onClick={onClear}>Clear search and show all photos</button>
       }
     >
       Try fewer or different words, or turn off text matching to search by meaning only.

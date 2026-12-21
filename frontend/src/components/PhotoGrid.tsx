@@ -37,7 +37,11 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, skeletonCount = 24, 
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const cellsNow = cells()
-    const idx = cellsNow.indexOf(document.activeElement as HTMLButtonElement)
+    // focus may be on a cell's action button (find similar / show in folder);
+    // arrow math still works from there by resolving the cell's thumb
+    const active = document.activeElement as HTMLElement | null
+    const owner = active?.closest('[role="listitem"]')?.querySelector('button.thumb') as HTMLButtonElement | null
+    const idx = cellsNow.indexOf((owner ?? active) as HTMLButtonElement)
     if (idx === -1) return
     const cur = cellsNow[idx]
     let next: HTMLButtonElement | null = null
