@@ -213,3 +213,105 @@ def test_faiss_search_restores_efsearch(indexer, db, tmp_path):
     q = np.zeros((1, indexer.model.embedding_dim), dtype=np.float32)
     indexer._faiss_search(q, 80)  # fetch_k = 80 -> efSearch raised to 80 during
     assert hnsw.efSearch == 64   # ...and restored afterwards
+
+
+# ------------------------------------------------------------- round 18: hostile timing
+
+def _boot_main18(monkeypatch, tmp_path, db, queue, indexer):
+    monkeypatch.setenv("SIGHTLINE_FAKE_MODEL", "1")
+    monkeypatch.setenv("SIGHTLINE_DEV", "1")
+    monkeypatch.setenv("SIGHTLINE_DATA_DIR", str(tmp_path / "index_data"))
+    monkeypatch.setenv("SIGHTLINE_OCR", "0")
+    import main
+    importlib.reload(main)
+    monkeypatch.setattr(main, "db", db)
+    monkeypatch.setattr(main, "queue", queue)
+    monkeypatch.setattr(main, "indexer", indexer)
+    monkeypatch.setattr(main, "watcher", None)
+    return main
+
+
+def test_factory_reset_mid_batch_does_not_resurrect(db, queue, indexer, photo_folder, monkeypatch, tmp_path):
+    """A factory reset landing mid-batch must bump the epoch so the in-flight
+    batch cannot commit rows/vectors into the wiped index (round-18 HIGH)."""
+    from indexer import JobCancelled
+    main = _boot_main18(monkeypatch, tmp_path, db, queue, indexer)
+    (photo_folder / "notes.txt").write_text("some document text")
+    orig = indexer._process_document
+    calls = {"n": 0}
+
+    def wrapped(path, content_hash, queue=None, job_id=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            main._factory_reset_sync()  # simulates /api/factory-reset landing mid-batch
+        return orig(path, content_hash, queue=queue, job_id=job_id)
+
+    indexer._process_document = wrapped
+    with pytest.raises(JobCancelled):
+        indexer.index_folder(photo_folder, queue=queue, job_id=1)
+    assert db.count_files() == 0
+    assert indexer.index.ntotal == 0
+
+
+
+def test_remove_folder_cancels_running_index_job(db, queue, indexer, photo_folder, monkeypatch, tmp_path):
+    """Removing a folder while its index job is RUNNING must abort that job,
+    not just pending ones (was: minutes burned re-indexing a removed folder)."""
+    main = _boot_main18(monkeypatch, tmp_path, db, queue, indexer)
+    folder_str = str(photo_folder)
+    db.add_folder(folder_str)
+
+    entered = threading.Event()
+    release = threading.Event()
+    orig = indexer._process_document
+
+    def wrapped(path, content_hash, queue=None, job_id=None):
+        entered.set()
+        release.wait(timeout=10)
+        return orig(path, content_hash, queue=queue, job_id=job_id)
+
+    (photo_folder / "notes.txt").write_text("some document text")  # ensure _process_document fires
+    monkeypatch.setattr(indexer, "_process_document", wrapped)
+    queue.register("index_folder", lambda payload, q: indexer.index_folder(
+        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+    queue.start()
+    try:
+        job_id, _ = queue.enqueue("index_folder", {"folder_path": folder_str})
+        assert entered.wait(timeout=5)
+        resp = asyncio.run(main.remove_folder_api(main.IndexRequest(folder_path=folder_str)))
+        assert resp["status"] == "accepted"
+        j = db.query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))
+        assert j["status"] == "cancelled", j
+    finally:
+        release.set()
+        queue.stop()
+
+
+def test_add_watch_vanished_root_does_not_raise(indexer, monkeypatch, tmp_path):
+    """add_watch must survive the root vanishing between exists() and schedule."""
+    from watcher import FolderWatcher
+    w = FolderWatcher(indexer, queue=None)
+    folder = tmp_path / "gone"
+    folder.mkdir()
+
+    def boom(*a, **k):
+        raise OSError("simulated TOCTOU")
+
+    monkeypatch.setattr(w.observer, "schedule", boom)
+    w.add_watch(str(folder))  # must not raise
+    assert str(folder.resolve()) not in w.watches
+
+
+def test_boot_reconcile_removes_orphan_thumbs(db, indexer, photo_folder, model, data_dir):
+    """A kill between ensure_thumb and the row insert leaves an orphan jpg;
+    the next boot's reconcile must delete thumbs not referenced by any row."""
+    indexer.index_folder(photo_folder, None, None)
+    referenced = {r["thumb"] for r in db.query("SELECT thumb FROM files") if r["thumb"]}
+    assert referenced
+    orphan = indexer.thumbs_dir / "orphanhash.jpg"
+    orphan.write_bytes(b"jpeg-ish")
+    # reboot: new indexer over the same data dir runs the reconcile
+    indexer2 = ImageIndexer(model, db, index_dir=str(data_dir), use_ocr=False)
+    assert not orphan.exists()
+    for name in referenced:
+        assert (indexer2.thumbs_dir / name).exists()

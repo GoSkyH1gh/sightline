@@ -266,6 +266,15 @@ class ImageIndexer:
             print(f"[!] {len(missing)} file rows missing vectors; removing so they re-index")
             self.remove_vector_ids(missing)
             self.db.delete_file_ids(missing)
+        # thumbs orphaned by a kill between ensure_thumb and the row insert are
+        # unreferenced after the reconcile above — drop them at boot
+        referenced = {r["thumb"] for r in self.db.query("SELECT thumb FROM files") if r["thumb"]}
+        for t in self.thumbs_dir.glob("*.jpg"):
+            if t.name not in referenced:
+                try:
+                    t.unlink()
+                except OSError:
+                    pass
 
     def _save_index(self):
         with self.lock:
@@ -577,8 +586,11 @@ class ImageIndexer:
             ids = []
             with self.lock:
                 # a reset/switch landing during the slow encode must not commit
-                # this batch after the wipe
+                # this batch after the wipe; a cancel landing here must not
+                # commit it either
                 self._check_epoch(epoch)
+                if queue is not None and queue.cancel_requested:
+                    raise JobCancelled()
                 with self.db.transaction():
                     for row in rows:
                         try:

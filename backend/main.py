@@ -471,14 +471,17 @@ async def startup_event():
             indexer.set_model(new_model)
             model = new_model
             indexer.reset_index()
-            db.set_setting("model_name", name)
+            if not q.cancel_requested:  # a factory reset may have wiped settings
+                db.set_setting("model_name", name)
             for folder in list(indexer.indexed_folders):
                 q.enqueue("index_folder", {"folder_path": folder})
             print(f"[model] Switched to {name} on {resolved}; re-indexing {len(indexer.indexed_folders)} folder(s)")
         except Exception:
             # roll the persisted choice back so a restart doesn't try to boot
-            # the model that just failed
-            settings_mod.save(db, {"model": prev_model, "device": prev_device})
+            # the model that just failed — unless a cancel/factory-reset is in
+            # flight, in which case the wipe owns the settings table
+            if not q.cancel_requested:
+                settings_mod.save(db, {"model": prev_model, "device": prev_device})
             raise
 
     queue.register("download_model", _download_model)
@@ -617,6 +620,15 @@ async def remove_folder_api(request: IndexRequest):
     if watcher:
         watcher.remove_watch(request.folder_path)
     db.cancel_pending_jobs("index_folder", "folder_path", folder_str)
+    # also abort a RUNNING index job for this folder: letting it finish would
+    # burn minutes re-indexing a folder the user just removed
+    running = db.query_one(
+        "SELECT id FROM jobs WHERE type = 'index_folder' AND status = 'running' "
+        "AND json_extract(payload, '$.folder_path') = ? ORDER BY id LIMIT 1",
+        (folder_str,),
+    )
+    if running is not None:
+        queue.request_cancel(running["id"])
     job_id, _created = queue.enqueue("remove_folder", {"folder_path": folder_str})
     return {"status": "accepted", "job_id": job_id}
 
@@ -1141,6 +1153,9 @@ def _factory_reset_sync() -> dict:
     writes mid-wipe; the cancel flag was set beforehand, so that job aborts at
     its next checkpoint."""
     with indexer.lock:
+        # bump the epoch like reset_index() does: a running batch that passed
+        # its last epoch check must not commit rows/vectors after the wipe
+        indexer.epoch += 1
         with db.transaction():
             db.execute("DELETE FROM jobs", commit=False)
             db.execute("DELETE FROM files", commit=False)  # FTS triggers clean ocr_fts

@@ -466,3 +466,37 @@ def test_pdf_text_extraction_is_capped(indexer, tmp_path, monkeypatch):
     # uncapped would additionally walk all 20 text pages
     assert calls["n"] <= 1 + 2 + 2 * indexer.MAX_PDF_PAGES_EMBED, calls
     assert calls["n"] < 1 + 20 + 2 * indexer.MAX_PDF_PAGES_EMBED, calls
+
+
+def test_switch_model_rollback_skipped_when_cancel_in_flight(dev, monkeypatch):
+    """Round 18: a switch whose load fails while a cancel/factory-reset is in
+    flight must NOT write the rollback into the (possibly wiped) settings table."""
+    c, main, _ = dev
+    monkeypatch.delenv("SIGHTLINE_FAKE_MODEL", raising=False)  # force the _load_clip_model path
+    handler = main.queue.handlers["switch_model"]
+
+    def boom_cancel(name, device):
+        main.queue.request_cancel(None)  # factory reset in flight
+        raise RuntimeError("load failed")
+
+    def boom_plain(name, device):
+        raise RuntimeError("load failed")
+
+    monkeypatch.setattr(main.model_store, "ensure_downloaded", lambda *a, **k: None)
+
+    # with cancel in flight: rollback must be skipped
+    main.db.set_setting("model", "clip-ViT-L-14")
+    monkeypatch.setattr(main, "_load_clip_model", boom_cancel)
+    with pytest.raises(RuntimeError):
+        handler({"model": "clip-ViT-L-14", "device": "cpu",
+                 "prev_model": "clip-ViT-B-32", "prev_device": "auto"}, main.queue)
+    assert main.db.get_setting("model") == "clip-ViT-L-14", "cancel in flight: no rollback write"
+
+    # without cancel: rollback happens (existing behavior preserved)
+    main.queue.clear_cancel()
+    main.db.set_setting("model", "clip-ViT-L-14")
+    monkeypatch.setattr(main, "_load_clip_model", boom_plain)
+    with pytest.raises(RuntimeError):
+        handler({"model": "clip-ViT-L-14", "device": "cpu",
+                 "prev_model": "clip-ViT-B-32", "prev_device": "auto"}, main.queue)
+    assert main.db.get_setting("model") == "clip-ViT-B-32", "no cancel: rollback to prev model"

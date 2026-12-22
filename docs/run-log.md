@@ -294,3 +294,12 @@ Fresh-lens audits (subagents audit-sec16, audit-docs16, read-only). Security fix
 - backend/main.py: embedded-mode startup log no longer claims "port 0 / token in .token".
 - embed_smoke.sh: --release stages under a path WITH SPACES (PYTHONHOME/add_dll_directory robustness) and all failure paths now also tail backend.log (interpreter-init panic payload).
 - Gates: pytest 120+1, cargo check debug+release 0 warnings, embed_smoke debug OK + release OK (space-path stage, EMBED_READY), ps1 parse OK, JSON configs parse.
+
+## 2026-12-22 04:55 — round 18a: hostile-timing backend fixes (audit-stress18 + audit-flows18)
+
+- HIGH factory-reset race: _factory_reset_sync now bumps indexer.epoch under the lock (like reset_index), AND the batch commit re-checks queue.cancel_requested inside the lock — an in-flight batch can no longer resurrect rows/vectors after a wipe. Pin: test_factory_reset_mid_batch_does_not_resurrect.
+- Switch-model writes guarded by q.cancel_requested: rollback/model_name no longer written into a factory-wiped settings table. Pin: test_switch_model_rollback_skipped_when_cancel_in_flight (both branches).
+- remove-folder now also aborts a RUNNING index_folder job for that folder (was: pending only; running job burned minutes re-indexing a removed folder). Pin: test_remove_folder_cancels_running_index_job.
+- watcher add_watch: schedule wrapped in try/except OSError (TOCTOU on vanished root no longer 500s /index). Pin: test_add_watch_vanished_root_does_not_raise.
+- Boot reconcile now deletes orphan thumbs (kill between ensure_thumb and row insert). Pin: test_boot_reconcile_removes_orphan_thumbs.
+- Gates: pytest 125 passed + 1 skip, cargo debug+release clean, embed_smoke debug OK, release running.

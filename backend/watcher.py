@@ -89,7 +89,13 @@ class FolderWatcher:
                 on_change=self._trigger_index,
                 supported_formats=self.indexer.SUPPORTED_FORMATS,
             )
-            self.watches[str(path)] = self.observer.schedule(handler, str(path), recursive=True)
+            try:
+                self.watches[str(path)] = self.observer.schedule(handler, str(path), recursive=True)
+            except OSError:
+                # the root vanished between exists() and schedule (TOCTOU): the
+                # next scan cleans up its rows; don't fail the /index call
+                print(f"[watcher] could not watch {path} (vanished?); indexing still queued")
+                return
         print(f"[watcher] Now watching: {path}")
 
     def pause_all(self):
