@@ -1365,9 +1365,22 @@ input, select { font: inherit; color: inherit; }
 }
 :root[data-theme='light'] .ocr-est-skeleton::after { background: linear-gradient(100deg, transparent 30%, rgba(0, 0, 0, 0.06) 50%, transparent 70%); }
 
-.setup-folder-list { margin: 0 0 10px; }
+/* space between the already-added folders and the add section */
+.setup-folder-list { margin: 0 0 14px; }
+@keyframes row-in { from { opacity: 0; transform: translateY(-5px); } }
+.setup-folder-list .library-folder-row { animation: row-in 240ms ease both; }
 .setup-folder-add { padding: 0 0 8px; }
-.setup-hint { margin: 0; font-size: 11.5px; color: var(--text-3); }
+/* the native picker is the one flow in the desktop shell: a full-width dashed
+   button that reads as an add area, not a form field */
+.setup-browse {
+  width: 100%;
+  justify-content: center;
+  padding: 13px 14px;
+  border-style: dashed;
+  border-width: 1.5px;
+  font-size: 13.5px;
+}
+.setup-hint { margin: 10px 0 0; font-size: 11.5px; color: var(--text-3); }
 
 :root[data-theme='light'] .model-option.selected { background: rgba(154, 107, 0, 0.08); }
 :root[data-theme='light'] .switch-confirm { background: rgba(154, 107, 0, 0.08); }

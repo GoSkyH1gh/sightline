@@ -341,9 +341,8 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
         <div className="empty-icon"><Sparkles size={26} aria-hidden="true" /></div>
         <h1>Set up Sightline</h1>
         <p>
-          Choose a search model and the folders to index. The recommendation is based on your
-          hardware{hwLine && <span className="onboard-hw mono"> ({hwLine})</span>}. Everything
-          runs on this machine; nothing is uploaded.
+          Pick a search model and the folders to search. Everything runs on this machine;
+          nothing is uploaded. You can skip this and set it up later in Settings.
         </p>
 
         <div className="setup-sections">
@@ -469,23 +468,32 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
                 ))}
               </ul>
             )}
-            <div className="folder-add-row setup-folder-add">
-              <input
-                value={folderInput}
-                onChange={(e) => setFolderInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTyped() } }}
-                placeholder="Folder path, e.g. C:\Users\You\Pictures"
-                aria-label="Folder path"
-              />
-              <button type="button" className="btn" onClick={addTyped} disabled={!folderInput.trim()}>
-                Add folder
+            {isTauri() ? (
+              // desktop shell: the native picker is the flow — one clear button,
+              // no path typing
+              <button
+                type="button"
+                className="btn btn-primary setup-browse"
+                onClick={() => void onPickFolders().then(addFolders)}
+              >
+                <FolderPlus size={16} aria-hidden="true" />
+                {folders.length > 0 ? 'Add another folder' : 'Browse folders'}
               </button>
-              {isTauri() && (
-                <button type="button" className="btn" onClick={() => void onPickFolders().then(addFolders)}>
-                  <FolderPlus size={14} /> Browse folders
+            ) : (
+              // browser dev has no native picker: path input is the fallback
+              <div className="folder-add-row setup-folder-add">
+                <input
+                  value={folderInput}
+                  onChange={(e) => setFolderInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTyped() } }}
+                  placeholder="Folder path, e.g. C:\Users\You\Pictures"
+                  aria-label="Folder path"
+                />
+                <button type="button" className="btn" onClick={addTyped} disabled={!folderInput.trim()}>
+                  Add folder
                 </button>
-              )}
-            </div>
+              </div>
+            )}
             <p className="setup-hint">
               Indexed in the background once you finish. Add more later in Settings under Library.
             </p>
@@ -507,7 +515,6 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
           </button>
         </div>
         <p className="onboard-note">
-          Finish downloads the chosen model to this machine, then indexes the folders above.
           Skip setup installs no model; you can pick one later in Settings under Search quality.
         </p>
       </div>

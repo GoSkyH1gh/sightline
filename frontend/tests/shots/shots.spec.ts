@@ -23,13 +23,13 @@ test('screenshots', async ({ page }) => {
   await shot(page, '01-onboarding-model')
   // model chosen + Next -> ocr section opens, with the measured per-image cost
   await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
-  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('.setup-section.open .setup-next .btn').click()
   await expect(page.getByText(/measured on this machine/i)).toBeVisible()
   await page.waitForTimeout(450) // let the accordion animation settle
   await shot(page, '01b-onboarding-ocr')
   // ocr answered + Next -> folders section; finish enables once a folder is added
   await page.locator('.setup-ocr-head').click()
-  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('.setup-section.open .setup-next .btn').click()
   await page.waitForTimeout(450)
   await page.getByLabel('Folder path').fill('/fixtures/photos')
   await page.getByRole('button', { name: 'Add folder', exact: true }).click()
@@ -137,6 +137,17 @@ test('screenshots', async ({ page }) => {
   await page.getByRole('button', { name: /Filters/ }).click()
   await expect(page.locator('.filters-pop')).toBeVisible()
   await shot(page, '14-filters-pop')
+
+  // 15. desktop shell (last: the Tauri init script sticks to this page for good):
+  // the folders step is a single Browse button, no path input
+  await installMock(page, { onboarded: false, noModel: true, tauri: true, tauriBaseDelay: 200, bootDelay: 100, pickFoldersResult: ['C:\\Users\\You\\Pictures'] })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible({ timeout: 15_000 })
+  await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await page.locator('.setup-section.open .setup-next .btn').click()
+  await page.locator('.setup-section.open .setup-next .btn').click()
+  await page.waitForTimeout(450)
+  await shot(page, '01e-onboarding-folders-shell')
 
   console.log('done', fs.readdirSync(OUT).length, 'shots')
 })

@@ -38,12 +38,15 @@ export default function LibrarySection({
   return (
     <>
       <div className="folder-add-row library-add">
+        <button type="button" className="btn btn-primary" onClick={onAddClick}>
+          <FolderPlus size={14} /> Browse folders
+        </button>
         <input
           ref={folderInputRef}
           type="text"
           value={folderInput}
           onChange={(e) => setFolderInput(e.target.value)}
-          placeholder="Paste a folder path"
+          placeholder="Or paste a folder path"
           aria-label="Folder path"
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
@@ -59,9 +62,6 @@ export default function LibrarySection({
           disabled={!folderInput.trim()}
         >
           Index folder
-        </button>
-        <button type="button" className="btn" onClick={onAddClick}>
-          <FolderPlus size={14} /> Browse folders
         </button>
         <label className="ocr-toggle">
           <input type="checkbox" checked={ocrOnIndex} onChange={(e) => setOcrOnIndex(e.target.checked)} />

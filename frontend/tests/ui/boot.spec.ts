@@ -89,7 +89,7 @@ test('setup accordion progresses model -> ocr -> folders; finish saves the choic
   // choosing a model does not yank the screen away; Next moves on
   await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
   await expect(page.locator('#setup-model-header')).toHaveAttribute('aria-expanded', 'true')
-  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('.setup-section.open .setup-next .btn').click()
   await expect(page.locator('#setup-model-header')).toHaveAttribute('aria-expanded', 'false')
   await expect(page.locator('#setup-model-header .setup-summary')).toHaveText('Balanced · ~630 MB')
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
@@ -99,7 +99,7 @@ test('setup accordion progresses model -> ocr -> folders; finish saves the choic
   // itself is visually hidden; click its label)
   await page.locator('.setup-ocr-head').click()
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
-  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('.setup-section.open .setup-next .btn').click()
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'false')
   await expect(page.locator('#setup-ocr-header .setup-summary')).toHaveText('Off')
   await expect(page.locator('#setup-folders-header')).toHaveAttribute('aria-expanded', 'true')
@@ -125,7 +125,7 @@ test('ocr estimate shows a skeleton while measuring, then the measured value', a
   await installMock(page, { onboarded: false, noModel: true, hardwareFail: true, ocrEstimateDelay: 900 })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
-  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('.setup-section.open .setup-next .btn').click()
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
   // skeleton while the backend measures on this machine
   await expect(page.locator('.ocr-est-skeleton')).toBeVisible()
@@ -137,7 +137,7 @@ test('ocr estimate shows a plain error when the backend cannot measure', async (
   await installMock(page, { onboarded: false, noModel: true, hardwareFail: true, ocrEstimateMs: null })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
-  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('.setup-section.open .setup-next .btn').click()
   await expect(page.getByText('Estimate could not be loaded.')).toBeVisible({ timeout: 10_000 })
 })
 
@@ -251,12 +251,17 @@ test('setup in the desktop shell: Browse folders multi-picks and finish indexes 
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible({ timeout: 15_000 })
   await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
-  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('.setup-section.open .setup-next .btn').click()
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
   await page.locator('#setup-folders-header').click()
+  // desktop shell: browse is the one flow — no path input in setup
+  await expect(page.getByLabel('Folder path')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Browse folders' })).toBeVisible()
   await page.getByRole('button', { name: 'Browse folders' }).click()
   await expect(page.getByText('C:\\photos\\a')).toBeVisible()
   await expect(page.getByText('C:\\photos\\b')).toBeVisible()
+  // after picking, the button offers to add another
+  await expect(page.getByRole('button', { name: 'Add another folder' })).toBeVisible()
   // the collapsed folders section summarizes the pick
   await page.locator('#setup-ocr-header').click()
   await expect(page.locator('#setup-folders-header .setup-summary')).toHaveText('2 folders')
