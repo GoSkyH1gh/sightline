@@ -197,7 +197,8 @@ class JobQueue:
                 handler(payload, self)
                 row = self.db.query_one("SELECT status FROM jobs WHERE id = ?", (job["id"],))
                 if row and row["status"] == "running":
-                    self.db.finish_job(job["id"], "done")
+                    cur = self.db.query_one("SELECT phase FROM jobs WHERE id = ?", (job["id"],))
+                    self.db.finish_job(job["id"], "done", phase=(cur["phase"] if cur and cur["phase"] else None))
                     print(f"[jobs] Job #{job['id']} done")
             except Exception as e:
                 traceback.print_exc()

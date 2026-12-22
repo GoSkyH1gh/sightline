@@ -19,7 +19,7 @@ MODEL_OPTIONS: list[dict] = [
     {"id": "clip-ViT-B-16", "repo": "sentence-transformers/clip-ViT-B-16", "label": "Balanced", "size": "~630 MB",
      "hint": "Sharper than the fast model, still a modest download. Good middle ground for most machines."},
     {"id": "clip-ViT-L-14", "repo": "sentence-transformers/clip-ViT-L-14", "label": "Highest quality", "size": "~1.7 GB",
-     "hint": "Sharpest results. Fast on a GPU (DirectML); on CPU it is slow on large folders."},
+     "hint": "Sharpest results. Fast on a GPU; on CPU it is slow on large folders."},
 ]
 
 

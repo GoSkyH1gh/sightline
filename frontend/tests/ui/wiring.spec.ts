@@ -150,10 +150,10 @@ test('storage actions post the right endpoints: rebuild -> /api/compact, clear -
   await page.getByRole('button', { name: 'Storage & privacy', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Settings' })
 
-  await dialog.locator('button', { hasText: 'Rebuild now' }).click()
+  await dialog.locator('button', { hasText: 'Rebuild the index' }).click()
   await expect.poll(() => sent(backend, 'POST /api/compact'), 'compact posted').toBe(true)
 
-  const clear = dialog.locator('button', { hasText: /Clear index|Click again to confirm/ })
+  const clear = dialog.locator('button', { hasText: /Clear the index|Click again to confirm/ })
   await clear.click()
   expect(sent(backend, 'POST /api/reset')).toBe(false)
   await expect(clear).toHaveText(/Click again to confirm/)

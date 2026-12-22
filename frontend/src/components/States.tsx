@@ -45,7 +45,7 @@ export function RetryButton({ onRetry, className = 'btn btn-primary' }: { onRetr
         setTimeout(() => setBusy(false), 1200)
       }}
     >
-      {busy ? 'Trying again' : 'Try again'}
+      {busy ? 'Trying again…' : 'Try again'}
     </button>
   )
 }

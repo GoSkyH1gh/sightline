@@ -170,6 +170,10 @@ export default function App() {
   // remembers the last failure even after the banner is dismissed, so the grid can keep a retryable error state
   const [searchFailed, setSearchFailed] = useState<{ message: string } | null>(null)
   const [library, setLibrary] = useState<{ files: FileRow[]; total: number; loading: boolean; error: Error | null }>({ files: [], total: 0, loading: false, error: null })
+  const libraryRef = useRef(library)
+  useEffect(() => { libraryRef.current = library }, [library])
+  const loadMoreUsedRef = useRef(false)
+  const numImagesRef = useRef(0)
   const libraryLenRef = useRef(0)
   const libraryCursorRef = useRef<string | null>(null)
   useEffect(() => { libraryLenRef.current = library.files.length }, [library.files.length])
@@ -444,6 +448,9 @@ export default function App() {
       })
       if (seq !== searchSeqRef.current) return // a newer search already started
       rawResultsRef.current = results
+      // a file removed from the index mid-flight must not come back when
+      // this in-flight response lands
+      results = results.filter((r) => !removedPathsRef.current.has(r.image_path))
       results = applyFilters(results, f)
       setSearch({ query, results, loading: false, error: null })
       setLiveMsg(`${results.length} match${results.length === 1 ? '' : 'es'} for \u201C${query}\u201D`)
@@ -569,9 +576,22 @@ export default function App() {
     return () => ac.abort()
   }, [ready, libFolder, libMonth, libKind, libRefresh])
 
+  // the index growing (a new folder's first batch landing, indexing finishing)
+  // must refresh the first page — but never collapse a list the user has
+  // already scrolled past page 1
+  useEffect(() => {
+    if (!ready) return
+    const n = status?.num_images ?? 0
+    if (n > 0 && n !== numImagesRef.current && (libraryRef.current.files.length === 0 || !loadMoreUsedRef.current)) {
+      setLibRefresh((x) => x + 1)
+    }
+    numImagesRef.current = n
+  }, [ready, status?.num_images, status?.indexed])
+
   const loadMore = useCallback(async () => {
     if (loadingMore) return
     setLoadingMore(true)
+    loadMoreUsedRef.current = true
     loadMoreAbortRef.current?.abort()
     const ac = new AbortController()
     loadMoreAbortRef.current = ac
@@ -603,10 +623,10 @@ export default function App() {
     try {
       await api.indexFolder(path, ocr)
       setFolderInput('')
-      toast.success('Indexing started in the background')
+      toast.success('Indexing started in the background.')
       api.updateSettings({ onboarded: true }).then(setSettings).catch(() => {})
     } catch {
-      toast.error(`Couldn't index that folder. Check the path exists and try again`)
+      toast.error(`Couldn't index that folder. Check the path exists and try again.`)
     } finally {
       folderBusyRef.current.delete(path)
     }
@@ -617,12 +637,12 @@ export default function App() {
     folderBusyRef.current.add(folder)
     try {
       await api.removeFolder(folder)
-      toast.success('Folder removed from the index')
+      toast.success('Folder removed from the index.')
       if (filtersRef.current.folder === folder) {
         setFilters((f) => ({ ...f, folder: '' }))
       }
     } catch {
-      toast.error(`Couldn't remove that folder from the index. Try again`)
+      toast.error(`Couldn't remove that folder from the index. Try again.`)
     } finally {
       folderBusyRef.current.delete(folder)
     }
@@ -633,9 +653,9 @@ export default function App() {
     folderBusyRef.current.add(folder)
     try {
       await api.indexFolder(folder, ocrOnIndex)
-      toast.success('Re-indexing queued for this folder')
+      toast.success('Re-indexing queued for this folder.')
     } catch {
-      toast.error(`Couldn't re-index that folder. Check it's still there and try again`)
+      toast.error(`Couldn't re-index that folder. Check it's still there and try again.`)
     } finally {
       folderBusyRef.current.delete(folder)
     }
@@ -689,7 +709,7 @@ export default function App() {
       setModels((m) => (m ? { ...m, active: r.settings.model, models: m.models.map((x) => ({ ...x, active: x.id === r.settings.model })) } : m))
       toast.success('Model switch queued. Your folders will be re-indexed with the new model.')
     } catch (e) {
-      toast.error(`Couldn't switch the model. Try again in a moment`)
+      toast.error(`Couldn't switch the model. Try again in a moment.`)
       throw e
     } finally {
       switchBusyRef.current = false
@@ -729,7 +749,7 @@ export default function App() {
     if (!guardJobAction(id, 'pause')) return
     try {
       await api.pauseJob(id)
-      toast.success('Indexing paused')
+      toast.success('Indexing paused.')
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not pause: ${(e as Error).message}`)
@@ -742,7 +762,7 @@ export default function App() {
     if (!guardJobAction(id, 'resume')) return
     try {
       await api.resumeJob(id)
-      toast.success('Indexing resumed')
+      toast.success('Indexing resumed.')
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not resume: ${(e as Error).message}`)
@@ -756,7 +776,7 @@ export default function App() {
     try {
       await api.cancelJob(id)
       const job = jobsRef.current?.find((j) => j.id === id)
-      toast.info(job?.type === 'index_folder' ? 'Indexing stopped' : 'Job cancelled')
+      toast.info(job?.type === 'index_folder' ? 'Indexing stopped.' : 'Job cancelled.')
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not stop: ${(e as Error).message}`)
@@ -768,8 +788,8 @@ export default function App() {
   const handleRetryJob = useCallback(async (id: number) => {
     if (!guardJobAction(id, 'retry')) return
     try {
-      const r = await api.retryJob(id)
-      toast.success(`Job re-queued as #${r.job_id}`)
+      await api.retryJob(id)
+      toast.success('Job queued again.')
       await refreshJobs()
     } catch (e) {
       toast.error(`Could not retry: ${(e as Error).message}`)
@@ -783,7 +803,7 @@ export default function App() {
     stopAllBusyRef.current = true
     try {
       await api.stopIndexing()
-      toast.info('Cancellation requested for all jobs')
+      toast.info('Cancellation requested for all jobs.')
       await refreshJobs()
     } catch (e) {
       toast.error((e as Error).message)
@@ -803,9 +823,9 @@ export default function App() {
   const handleCopyPath = useCallback(async (item: Pick<FileRow, 'image_path'>) => {
     try {
       await navigator.clipboard.writeText(item.image_path)
-      toast.success('Path copied')
+      toast.success('Path copied.')
     } catch {
-      toast.error('Could not copy the path')
+      toast.error('Could not copy the path.')
     }
   }, [])
 
@@ -823,7 +843,7 @@ export default function App() {
         return
       }
     }
-    toast.success('Removed from the index (the file itself was not touched)')
+    toast.success('Removed from the index. The file itself was not touched.')
     // drop it from whatever is on screen right now
     setSearch((s) => s.results ? { ...s, results: s.results.filter((r) => r.image_path !== item.image_path) } : s)
     setLibrary((l) => ({ ...l, files: l.files.filter((f) => f.image_path !== item.image_path), total: Math.max(0, l.total - 1) }))
@@ -834,9 +854,9 @@ export default function App() {
     const n = res.trashed.length
     const perm = res.deleted?.length ?? 0
     if (perm > 0) {
-      toast.success(`Moved ${n - perm} file${n - perm === 1 ? '' : 's'} to the recycle bin (${perm} permanently deleted, recycle bin unavailable)`)
+      toast.success(`Moved ${n - perm} file${n - perm === 1 ? '' : 's'} to the recycle bin (${perm} permanently deleted, recycle bin unavailable).`)
     } else {
-      toast.success(`Moved ${n} file${n === 1 ? '' : 's'} to the recycle bin`)
+      toast.success(`Moved ${n} file${n === 1 ? '' : 's'} to the recycle bin.`)
     }
     setDupLive((x) => x + 1)
   }, [])
@@ -879,7 +899,7 @@ export default function App() {
     modelBusyRef.current.add(modelId)
     try {
       const r = await api.downloadModel(modelId)
-      toast.success(r.status === 'already_installed' ? 'Model is already downloaded' : 'Download queued')
+      toast.success(r.status === 'already_installed' ? 'Model is already downloaded.' : 'Download queued.')
       await refreshModels()
     } catch (e) {
       toast.error(`Could not start the download: ${(e as Error).message}`)
@@ -893,10 +913,10 @@ export default function App() {
     modelBusyRef.current.add(modelId)
     try {
       await api.deleteModel(modelId)
-      toast.success('Model files deleted')
+      toast.success('Model files deleted.')
     } catch (e) {
       if ((e as ApiError).status === 404) {
-        toast.success('Model files already deleted') // double-click: second call 404s
+        toast.success('Model files already deleted.') // double-click: second call 404s
       } else {
         toast.error(`Could not delete the model: ${(e as Error).message}`)
         modelBusyRef.current.delete(modelId)
@@ -916,7 +936,7 @@ export default function App() {
       setSettings(merged)
       if ('ocr_default' in patch) setOcrOnIndex(merged.ocr_default)
       if ('search_hybrid_default' in patch) setUseHybrid(merged.search_hybrid_default)
-      if (!opts.silent) toast.success('Settings saved')
+      if (!opts.silent) toast.success('Settings saved.')
     } catch (e) {
       toast.error(`Could not save settings: ${(e as Error).message}`)
     }
@@ -930,7 +950,7 @@ export default function App() {
   const handleCompact = useCallback(async () => {
     try {
       await api.compactIndex()
-      toast.success('Index rebuild queued')
+      toast.success('Index rebuild queued.')
     } catch (e) {
       toast.error(`Could not queue the rebuild: ${(e as Error).message}`)
     }
@@ -939,7 +959,7 @@ export default function App() {
   const handleReset = useCallback(async () => {
     try {
       await api.resetIndex()
-      toast.success('Index cleared; registered folders are kept')
+      toast.success('Index cleared; registered folders are kept.')
       await refreshStorage()
     } catch (e) {
       toast.error(`Could not clear the index: ${(e as Error).message}`)
@@ -949,7 +969,7 @@ export default function App() {
   const handleFactoryReset = useCallback(async () => {
     try {
       await api.factoryReset()
-      toast.success('Everything was reset; first-run setup will show again')
+      toast.success('Everything was reset; first-run setup will show again.')
       setTimeout(() => window.location.reload(), 700)
     } catch (e) {
       toast.error(`Could not reset: ${(e as Error).message}`)
@@ -994,7 +1014,7 @@ export default function App() {
     // a drop behind an open overlay must not change the view underneath
     if (lightbox || docViewer || settingsOpen || dupsOpen || ctxMenu) return
     if (!indexed) {
-      toast.info('Index a folder first, then drop an image to find similar ones')
+      toast.info('Index a folder first, then drop an image to find similar ones.')
       return
     }
     const files = Array.from(e.dataTransfer.files || [])
@@ -1005,11 +1025,11 @@ export default function App() {
         .includes((f.name.split('.').pop() || '').toLowerCase())
     const file = files.find(isImage)
     if (!file) {
-      if (files.length > 0) toast.error('Drop an image file to find similar images')
-      else toast.info('To index a folder, add it in Settings, under Library')
+      if (files.length > 0) toast.error('Drop an image file to find similar images.')
+      else toast.info('To index a folder, add it in Settings, under Library.')
       return
     }
-    if (files.length > 1) toast.info('Only the first image was used for visual search')
+    if (files.length > 1) toast.info('Only the first image was used for visual search.')
     handleVisualSearch(file)
   }
 

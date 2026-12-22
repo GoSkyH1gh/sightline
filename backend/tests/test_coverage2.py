@@ -2,6 +2,7 @@
 table, EXIF/GPS metadata extraction, /api/files filter validation, /search error
 paths, reveal endpoints, compact job worker."""
 import importlib
+import os
 import sys
 import time
 from pathlib import Path
@@ -287,3 +288,136 @@ def test_ps_json_falls_back_to_pwsh(monkeypatch):
     monkeypatch.setattr(hardware.subprocess, "run", fake_run)
     assert hardware._ps_json("x") == [{"a": 1}]
     assert calls == ["powershell", "pwsh"]
+
+
+# ------------------------------------------------------------- round 15: data correctness
+
+def test_index_stores_original_dimensions_not_embed_copy(dev, tmp_path):
+    """A 6000x4000 file is downscaled to 512px for embedding; the DB row must
+    still record the real 6000x4000 (the viewer shows these)."""
+    c, main, _ = dev
+    h = _auth(main)
+    folder = tmp_path / "big"
+    folder.mkdir()
+    Image.new("RGB", (6000, 4000), (120, 40, 40)).save(folder / "big.jpg")
+    job = _index_folder(c, h, folder)
+    assert job["status"] == "done"
+    row = main.db.get_file_by_path(str(folder / "big.jpg"))
+    assert (row["width"], row["height"]) == (6000, 4000)
+
+
+def test_garbage_exif_date_falls_back_to_mtime(tmp_path):
+    from metadata_service import MetadataService
+    p = tmp_path / "bad.jpg"
+    img = Image.new("RGB", (20, 20))
+    exif = Image.Exif()
+    exif[36867] = "not-a-date|with|pipes"
+    img.save(p, exif=exif)
+    md = MetadataService.extract_metadata(p)
+    assert md["date_taken"] and "not-a-date" not in md["date_taken"]
+    # parseable but implausible date also falls back
+    exif[36867] = "0000:00:00 00:00:00"
+    img.save(p, exif=exif)
+    md2 = MetadataService.extract_metadata(p)
+    assert md2["date_taken"] and not md2["date_taken"].startswith("0000")
+
+
+def test_unreadable_file_keeps_its_row(indexer, db, photo_folder, monkeypatch):
+    """stat failing (ACL) is not deletion: the row must survive the rescan."""
+    indexer.index_folder(photo_folder, None, None)
+    target = str(photo_folder / "red1.jpg")
+    assert db.get_file_by_path(target) is not None
+    real_getmtime = os.path.getmtime
+
+    def hooked(p):
+        if str(p).endswith("red1.jpg"):
+            raise PermissionError("denied")
+        return real_getmtime(p)
+
+    monkeypatch.setattr(os.path, "getmtime", hooked)
+    indexer.index_folder(photo_folder, None, None)
+    assert db.get_file_by_path(target) is not None
+
+
+def test_id_hash_by_path_returns_canonical_path(db, indexer, photo_folder):
+    indexer.index_folder(photo_folder, None, None)
+    p = str(photo_folder / "red1.jpg")
+    row = db.id_hash_by_path(p.upper())  # NOCASE client spelling
+    assert row is not None
+    assert row["path"] == p  # canonical stored path, so trash recycles the DB spelling
+
+
+def test_thumb_regen_lookup_is_case_insensitive(dev, tmp_path):
+    c, main, _ = dev
+    h = _auth(main)
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    a = make_image(folder / "A.jpg")
+    job = _index_folder(c, h, folder)
+    assert job["status"] == "done"
+    row = main.db.column_by_path("thumb", str(a))
+    (main.DATA_DIR / "thumbs" / row["v"]).write_bytes(b"")  # corrupt the stored thumb
+    r = c.get("/api/thumb", params={"path": str(a).lower()}, headers=h)
+    assert r.status_code == 200, r.text  # regenerated, not 404
+
+
+def test_files_cursor_survives_pipe_in_date(dev, tmp_path):
+    c, main, _ = dev
+    h = _auth(main)
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    make_image(folder / "a.jpg")
+    _index_folder(c, h, folder)
+    r = c.get("/api/files", params={"before": "2026-01-01|5|99"}, headers=h)
+    assert r.status_code == 200, r.text  # rsplit("|", 1): pipe inside the date is fine
+    r = c.get("/api/files", params={"before": "garbage"}, headers=h)
+    assert r.status_code == 400
+    assert "page of results" in r.json()["detail"]
+
+
+def test_422_is_a_human_sentence(dev):
+    c, main, _ = dev
+    h = _auth(main)
+    r = c.get("/api/files", params={"limit": "abc"}, headers=h)
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert isinstance(detail, str) and "invalid" in detail.lower()
+
+
+def test_boot_failure_message_has_no_raw_exception(monkeypatch, tmp_path, db):
+    main = _boot_main(monkeypatch, tmp_path)
+    monkeypatch.setattr(main.model_store, "is_installed", lambda d, repo: False)
+    def _offline(*a, **kw):
+        raise RuntimeError("offline /secret/path")
+    monkeypatch.setattr(main.model_store, "ensure_downloaded", _offline)
+    with pytest.raises(SystemExit) as ei:
+        main._load_boot_model(db, "clip-ViT-B-32", "cpu")
+    assert "secret" not in str(ei.value)
+    assert "internet" in str(ei.value)
+
+
+def test_index_job_reports_skipped_files(dev, tmp_path):
+    """A4: files that fail to decode are counted and surfaced in the job phase."""
+    c, main, _ = dev
+    h = _auth(main)
+    folder = tmp_path / "mixed"
+    folder.mkdir()
+    make_image(folder / "good.jpg")
+    (folder / "broken.jpg").write_bytes(b"this is not a jpeg at all")
+    (folder / "broken2.png").write_bytes(b"\x89PNG\r\n\x1a\n garbage")
+    job = _index_folder(c, h, folder)
+    assert job["status"] == "done"
+    assert "2 files skipped" in job["phase"], job["phase"]
+    # the good image was still indexed
+    assert main.db.get_file_by_path(str(folder / "good.jpg")) is not None
+
+
+def test_index_job_clean_run_keeps_done_phase(dev, tmp_path):
+    c, main, _ = dev
+    h = _auth(main)
+    folder = tmp_path / "clean"
+    folder.mkdir()
+    make_image(folder / "a.jpg")
+    job = _index_folder(c, h, folder)
+    assert job["status"] == "done"
+    assert job["phase"] == "done", job["phase"]

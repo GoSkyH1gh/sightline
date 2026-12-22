@@ -205,10 +205,22 @@ def _write_hw_cache(hw: dict) -> None:
         tmp = f.with_name(f".{f.name}.{os.getpid()}-{time.time_ns()}.tmp")
         try:
             tmp.write_text(json.dumps({**hw, "ts": time.time()}), encoding="utf-8")
-            tmp.replace(f)
+            # On Windows, replace fails with a sharing violation while another
+            # thread has the cache open for reading; retry briefly so concurrent
+            # refreshes still leave a valid cache file behind.
+            last_err = None
+            for attempt in range(6):
+                try:
+                    tmp.replace(f)
+                    last_err = None
+                    break
+                except OSError as e:
+                    last_err = e
+                    time.sleep(0.02 * (attempt + 1))
+            if last_err is not None:
+                raise last_err
         except OSError:
-            # replace can fail while another thread has the cache file open for
-            # reading; drop our own tmp so it doesn't linger
+            # drop our own tmp so it doesn't linger
             try:
                 tmp.unlink(missing_ok=True)
             except OSError:
@@ -288,8 +300,8 @@ def resolve_device(pref: str, hw: dict | None = None) -> str:
 def device_label(resolved: str, hw: dict | None = None) -> str:
     hw = hw or detect_cached()
     if resolved == "directml" and hw.get("gpu"):
-        return f"GPU: {hw['gpu']['name']} (DirectML)"
+        return f"GPU: {hw['gpu']['name']}"
     if resolved == "directml":
-        return "GPU: DirectML"
+        return "GPU"
     cores = hw.get("cpu_cores") or 0
     return f"CPU: {cores} cores"

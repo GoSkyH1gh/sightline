@@ -25,11 +25,13 @@ def _gps_to_float(value, ref) -> Optional[float]:
 
 class MetadataService:
     @staticmethod
-    def extract_metadata(image_path: Path, img=None) -> dict:
+    def extract_metadata(image_path: Path, img=None, orig_size=None) -> dict:
         """Extract file + EXIF metadata: dimensions, date taken, camera, GPS.
 
         Pass the already-decoded PIL image as `img` to avoid decoding the file
-        a second time during indexing."""
+        a second time during indexing. Pass `orig_size` when `img` was
+        downscaled for embedding — stored dimensions must describe the file,
+        not the worker copy."""
 
         metadata = {
             "size_bytes": os.path.getsize(image_path),
@@ -47,6 +49,8 @@ class MetadataService:
                 img = Image.open(image_path)
             metadata["width"] = img.width
             metadata["height"] = img.height
+            if orig_size is not None:
+                metadata["width"], metadata["height"] = orig_size
 
             exif = img.getexif()
             for tag_id, value in exif.items():
@@ -54,9 +58,11 @@ class MetadataService:
                 if tag == "DateTimeOriginal":
                     try:
                         dt = datetime.strptime(str(value), "%Y:%m:%d %H:%M:%S")
-                        metadata["date_taken"] = dt.isoformat()
+                        if 1971 <= dt.year <= 2100:
+                            metadata["date_taken"] = dt.isoformat()
+                        # else: implausible date -> mtime fallback below
                     except ValueError:
-                        metadata["date_taken"] = str(value)
+                        pass  # garbage EXIF value -> mtime fallback below
                 elif tag == "Model":
                     metadata["camera_model"] = str(value)
 

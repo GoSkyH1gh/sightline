@@ -316,8 +316,9 @@ class Database:
         )
 
     def id_hash_by_path(self, path: str):
-        # lite lookup for remove/trash: never materialize the 200 KB ocr_text
-        return self.query_one("SELECT id, hash FROM files WHERE path = ? COLLATE NOCASE", (str(path),))
+        # lite lookup for remove/trash: never materialize the 200 KB ocr_text;
+        # includes the canonical stored path so trash recycles the DB spelling
+        return self.query_one("SELECT id, hash, path FROM files WHERE path = ? COLLATE NOCASE", (str(path),))
 
     def id_hash_mtime_by_path(self, path: str):
         return self.query_one("SELECT id, hash, mtime FROM files WHERE path = ? COLLATE NOCASE", (str(path),))
@@ -600,8 +601,10 @@ class Database:
         cols = ", ".join(f"{k} = ?" for k in fields)
         self.execute(f"UPDATE jobs SET {cols} WHERE id = ?", tuple(fields.values()) + (job_id,))
 
-    def finish_job(self, job_id: int, status: str, error: Optional[str] = None) -> None:
-        self.update_job(job_id, status=status, phase=status, error=error)
+    def finish_job(self, job_id: int, status: str, error: Optional[str] = None, phase: Optional[str] = None) -> None:
+        # phase defaults to the status, but a handler may have left a richer
+        # final phase (e.g. "done - 2 files skipped") that should be preserved.
+        self.update_job(job_id, status=status, phase=phase if phase is not None else status, error=error)
 
     def list_jobs(self, limit: int = 20) -> list[dict]:
         rows = self.query("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))

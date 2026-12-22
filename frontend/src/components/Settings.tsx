@@ -649,7 +649,7 @@ export default function Settings({
               >
                 <button type="button" className="btn btn-sm" onClick={doCompact} disabled={busy === 'compact'}>
                   {busy === 'compact' ? <Loader2 size={13} className="spin" /> : <Database size={13} />}
-                  {busy === 'compact' ? 'Queuing…' : 'Rebuild now'}
+                  {busy === 'compact' ? 'Queuing…' : 'Rebuild the index'}
                 </button>
               </Row>
               <Row
@@ -665,7 +665,7 @@ export default function Settings({
                   disabled={busy === 'reset'}
                   aria-label={armed ? 'Confirm: clear the entire index' : 'Clear the entire index'}
                 >
-                  <Trash2 size={13} /> {armed ? 'Click again to confirm' : busy === 'reset' ? 'Clearing…' : 'Clear index'}
+                  <Trash2 size={13} /> {armed ? 'Click again to confirm' : busy === 'reset' ? 'Clearing…' : 'Clear the index'}
                 </button>
               </Row>
               <Row

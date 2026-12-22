@@ -43,7 +43,7 @@ export function loadManifest(): FixtureEntry[] {
 export const MODEL_OPTIONS = [
   { id: 'clip-ViT-B-32', repo: 'sentence-transformers/clip-ViT-B-32', label: 'Fast', size: '~350 MB', hint: 'Good quality and quick on any machine. Best for CPU-only or older PCs.' },
   { id: 'clip-ViT-B-16', repo: 'sentence-transformers/clip-ViT-B-16', label: 'Balanced', size: '~630 MB', hint: 'Sharper than the fast model, still a modest download. Good middle ground for most machines.' },
-  { id: 'clip-ViT-L-14', repo: 'sentence-transformers/clip-ViT-L-14', label: 'Highest quality', size: '~1.7 GB', hint: 'Sharpest results. Fast on a GPU (DirectML); on CPU it is slow on large folders.' },
+  { id: 'clip-ViT-L-14', repo: 'sentence-transformers/clip-ViT-L-14', label: 'Highest quality', size: '~1.7 GB', hint: 'Sharpest results. Fast on a GPU; on CPU it is slow on large folders.' },
 ]
 
 export interface MockOptions {
@@ -206,7 +206,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     num_images: opts.empty ? 0 : rows.length,
     model_name: settings.model,
     device: 'directml',
-    device_label: 'GPU (DirectML)',
+    device_label: 'GPU',
     gpu: { name: 'Fixture GPU 9070', vram_gb: 16 },
     cpu_cores: 20,
     ram_gb: 32,

@@ -29,8 +29,11 @@ export const PHASE_LABELS: Record<string, string> = {
 export const phaseLabel = (phase: string): string => PHASE_LABELS[phase] ?? phase
 
 export function monthLabel(ym: string): string {
-  const [y, m] = ym.split('-').map(Number)
-  return `${MONTHS[m - 1] || m} ${y}`
+  const mm = /^(\d{4})-(\d{2})$/.exec(ym)
+  if (!mm) return 'No date' // corrupt date (e.g. garbage EXIF) must not render as "NaN NaN"
+  const month = Number(mm[2])
+  if (month < 1 || month > 12) return 'No date'
+  return `${MONTHS[month - 1] || month} ${mm[1]}`
 }
 
 export function baseName(p: string): string {

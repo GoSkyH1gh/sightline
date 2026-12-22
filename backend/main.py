@@ -24,7 +24,8 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 from typing import List, Optional
@@ -252,6 +253,15 @@ def _load_clip_model(name: str, resolved: str):
         return CLIPModel(model_name=name, device=resolved, hf_repo=repo, cache_folder=str(MODELS_DIR))
 
 
+@app.exception_handler(RequestValidationError)
+async def _request_validation_handler(request: Request, exc: RequestValidationError):
+    # pydantic's raw error array is dev-speak; the UI gets a human sentence
+    return JSONResponse(
+        status_code=422,
+        content={"detail": "Some of the request values were invalid. Check them and try again."},
+    )
+
+
 def _load_boot_model(db, model_name: str, resolved_device: str):
     """Load the configured model, downloading it first if needed. If that
     fails (e.g. a crash mid-switch left settings pointing at a model whose
@@ -286,9 +296,11 @@ def _load_boot_model(db, model_name: str, resolved_device: str):
             None,
         )
         if fallback is None:
+            # the raw exception (may contain absolute paths) stays in the log only
+            print(f"[model] No usable model could be loaded: {e}")
             raise SystemExit(
                 "Couldn't get the search model ready (download or load failed). "
-                f"Check your internet connection and restart Sightline. ({e})"
+                "Check your internet connection and restart Sightline."
             )
         print(f"[model] Configured model {model_name} unavailable ({e}); falling back to {fallback}")
         model = _try(fallback)
@@ -611,7 +623,7 @@ async def get_thumb(path: str):
         healthy = False
     if not healthy:
         # corrupt/zero-byte thumb (external corruption): regenerate from source
-        full = db.query_one("SELECT path, hash FROM files WHERE path = ?", (_norm_path(path),))
+        full = db.query_one("SELECT path, hash FROM files WHERE path = ? COLLATE NOCASE", (_norm_path(path),))
         if full is None:
             raise HTTPException(status_code=404, detail="Thumbnail missing")
         src = _checked_source(full["path"])
@@ -917,13 +929,14 @@ async def list_files(folder: Optional[str] = None,
             raise HTTPException(status_code=400, detail="That link isn't valid.")
     before_pair = None
     if before is not None:
-        parts = before.split("|")
+        # rsplit: a '|' inside the date part must not break the cursor
+        parts = before.rsplit("|", 1)
         if len(parts) != 2:
-            raise HTTPException(status_code=400, detail="Invalid cursor")
+            raise HTTPException(status_code=400, detail="Couldn't load that page of results. Try again.")
         try:
             before_pair = (parts[0], int(parts[1]))
         except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid cursor")
+            raise HTTPException(status_code=400, detail="Couldn't load that page of results. Try again.")
     return await asyncio.to_thread(indexer.browse, folder, month, limit, offset, cluster, kind, before_pair)
 
 
@@ -1152,7 +1165,7 @@ def _trash_files_sync(paths: list) -> dict:
             continue
         try:
             # recycle the canonical DB path, not the client-supplied spelling
-            outcome = _recycle_or_delete(path)
+            outcome = _recycle_or_delete(Path(row["path"]))
             rows.append(row)
             removed.append(str(path))
             if outcome == "deleted":

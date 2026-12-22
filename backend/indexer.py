@@ -329,6 +329,7 @@ class ImageIndexer:
 
         # 1. Scan disk
         current_disk: dict[str, float] = {}
+        unreadable: set[str] = set()  # on disk but stat failed (e.g. ACL denied)
         # os.walk with followlinks=False: pathlib.rglob recurses into symlinked
         # dirs on <3.13, so a cyclic symlink could hang the scan phase
         for dirpath, dirnames, filenames in os.walk(
@@ -342,6 +343,10 @@ class ImageIndexer:
                 try:
                     current_disk[str(p.resolve())] = os.path.getmtime(p)
                 except OSError:
+                    # unreadable is not deleted: if the file still exists, its
+                    # row must survive the deletion pass below
+                    if p.exists():
+                        unreadable.add(str(p.resolve()))
                     continue
 
         # 2. Existing rows owned by this folder
@@ -350,7 +355,7 @@ class ImageIndexer:
         )
         owned_by_path = {r["path"]: r for r in owned_rows}
 
-        deleted_paths = set(owned_by_path) - set(current_disk)
+        deleted_paths = (set(owned_by_path) - set(current_disk)) - unreadable
         deleted_ids = [owned_by_path[p]["id"] for p in deleted_paths]
 
         # 3. Plan
@@ -359,6 +364,7 @@ class ImageIndexer:
         to_process: list[tuple[str, str, float]] = []        # (path, hash, mtime)
         mtime_refreshes: list[tuple[int, float]] = []        # batched into one commit below
         processed = 0
+        skipped = 0
         self._progress(job_id, phase="hashing", total=len(current_disk), processed=0)
 
         for path_str, mtime in current_disk.items():
@@ -397,6 +403,7 @@ class ImageIndexer:
                 # a file that vanished mid-scan must not fail the whole folder job;
                 # the next scan's deletion pass removes any stale row
                 print(f"[!] Planning failed for {path_str}: {e}")
+                skipped += 1
 
         if mtime_refreshes:
             self.db.executemany(
@@ -443,6 +450,12 @@ class ImageIndexer:
                     self.remove_vector_ids([src_id], commit=False)
                     self.db.delete_file_ids([src_id], commit=False)
 
+        # unreadable files keep their rows — they still exist on disk
+        for p in unreadable:
+            row = owned_by_path.get(p)
+            if row is not None:
+                keep_ids.append(row["id"])
+
         # 5. Apply deletions (paths that vanished from disk)
         self._check_epoch(epoch)
         if deleted_ids:
@@ -475,6 +488,7 @@ class ImageIndexer:
                     kind = self._kind_for(p)
                     if kind == "image":
                         img = Image.open(p).convert("RGB")
+                        orig_size = img.size  # before any downscale: stored dimensions describe the file
                         # embedding models resize to <=336px internally; capping here
                         # keeps a 200-file batch of 4K images from holding ~1 GB of pixels
                         if max(img.size) > self.EMBED_MAX_EDGE:
@@ -484,7 +498,7 @@ class ImageIndexer:
                         ocr_text = ""
                         # decode once: the same PIL image feeds metadata, thumbnail
                         # and the embedding instead of re-opening the file 3 times
-                        meta = MetadataService.extract_metadata(p, img=img)
+                        meta = MetadataService.extract_metadata(p, img=img, orig_size=orig_size)
                         thumb = ensure_thumb(p, self.thumbs_dir, img_hash, img=img)
                         images.append(img)
                         embed_texts.append(None)
@@ -516,6 +530,7 @@ class ImageIndexer:
                     batch_image_paths.append(path_str if kind == "image" else None)
                 except Exception as e:
                     print(f"[!] Error processing {path_str}: {e}")
+                    skipped += 1
 
             if not rows:
                 continue
@@ -544,6 +559,7 @@ class ImageIndexer:
             if not keep.all():
                 dropped = int((~keep).sum())
                 print(f"[!] Skipping {dropped} file(s) with empty content (no usable vector)")
+                skipped += dropped
                 rows = [r for r, k in zip(rows, keep) if k]
                 embeddings = embeddings[keep]
                 batch_image_paths = [p for p, k in zip(batch_image_paths, keep) if k]
@@ -620,7 +636,11 @@ class ImageIndexer:
                             self.db.update_file(fid, {"ocr_text": text}, commit=False)
                 self._progress(job_id, phase="ocr", total=len(ocr_backfill), processed=start + len(chunk))
 
-        self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
+        if skipped:
+            print(f"[index] {skipped} file(s) skipped (unreadable or empty)")
+            self._progress(job_id, phase="done - " + str(skipped) + " file" + ("s" if skipped != 1 else "") + " skipped", processed=len(to_process), total=len(to_process))
+        else:
+            self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
         print(f"[index] Done. Total: {self.db.count_files()} files")
         return self.db.count_files()
 
