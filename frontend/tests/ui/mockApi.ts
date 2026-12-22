@@ -63,6 +63,7 @@ export interface MockOptions {
   failOnce401?: string // path prefix that returns 401 exactly once (exercises token refresh+retry)
   burst401?: number // first request to each of the first N distinct paths gets a 401 once — a concurrent 401 burst
   thumbCorruptOnce?: boolean // first /api/thumb response is garbage bytes (img decode fails once)
+  imageCorruptOnce?: boolean // first /image response is garbage bytes (lightbox img decode fails once)
   trashFail?: number // first N trashed paths come back in `failed` (partial trash failure)
 }
 
@@ -235,7 +236,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     })),
   }
 
-  const state = { settings, status, jobs, models, files, rows, down: false, fails: {} as Record<string, number>, tokenFetches: 0, burstPaths: new Set<string>(), thumbHits: 0, requests: [] as string[] }
+  const state = { settings, status, jobs, models, files, rows, down: false, fails: {} as Record<string, number>, tokenFetches: 0, burstPaths: new Set<string>(), thumbHits: 0, imageHits: 0, requests: [] as string[] }
 
   const backend: MockBackend = {
     state,
@@ -513,7 +514,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       return json(route, { status: 'ok' })
     }
     if (p === '/api/thumb' || p === '/image') {
-      const corrupt = p === '/api/thumb' && opts.thumbCorruptOnce === true && state.thumbHits++ === 0
+      const corrupt = (p === '/api/thumb' && opts.thumbCorruptOnce === true && state.thumbHits++ === 0)
+        || (p === '/image' && opts.imageCorruptOnce === true && state.imageHits++ === 0)
       return serveMedia(route, url, corrupt)
     }
     if (p === '/api/render') return serveMedia(route, url)

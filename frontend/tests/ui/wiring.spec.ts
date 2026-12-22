@@ -170,3 +170,21 @@ test('storage actions post the right endpoints: rebuild -> /api/compact, clear -
   await expect.poll(() => sent(backend, 'POST /api/factory-reset'), 'factory reset posted after confirm').toBe(true)
   await expect.poll(() => backend.state.settings.onboarded).toBe(false)
 })
+
+
+test('remove-folder button is two-step: a fast double-click sends no request, a deliberate second click sends exactly one', async ({ page }) => {
+  const backend = await booted(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await dialog.getByRole('button', { name: 'Library', exact: true }).click()
+  const rm = dialog.locator('.library-folder-row').first().locator('button.icon-btn')  // aria-label changes when armed
+  await rm.click() // arms
+  await rm.click() // ~100ms later: inside the 400ms double-click guard
+  await page.waitForTimeout(300)
+  expect(sent(backend, 'POST /api/remove-folder'), 'double-click must not fire the removal').toBe(false)
+  await page.waitForTimeout(300) // now >400ms since arming
+  await rm.click() // deliberate confirm
+  await expect.poll(() => sent(backend, 'POST /api/remove-folder')).toBe(true)
+  const calls = backend.state.requests.filter((r) => r.startsWith('POST /api/remove-folder'))
+  expect(calls.length, 'exactly one removal request').toBe(1)
+})

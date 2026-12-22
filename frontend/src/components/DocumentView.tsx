@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { X, ChevronLeft, ChevronRight, FolderOpen, FileText } from 'lucide-react'
 
-import { getFile, renderUrl, thumbUrl } from '../api'
+import { getFile, renderUrl, thumbUrl, blobUseStart, blobUseEnd } from '../api'
 import type { FileRow } from '../api'
 import type { ItemHandler } from './PhotoGrid'
 
@@ -27,6 +27,9 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
   const [src, setSrc] = useState<string | null>(null)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [loadErrorFor, setLoadErrorFor] = useState<string | null>(null)
+  const attemptsRef = useRef(0)
+  const loadRef = useRef<() => void>(() => {})
+  const cancelledRef = useRef(false)
   const closeRef = useRef<HTMLButtonElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
 
@@ -43,13 +46,23 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
   useEffect(() => {
     closeRef.current?.focus()
     const key = `${item.image_path}|${page}`
+    cancelledRef.current = false
     if (loadedFor === key) return
-    let cancelled = false
-    const load = isPdf ? renderUrl(item.image_path, page, 1400) : thumbUrl(item.image_path)
-    load
-      .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(key) } })
-      .catch(() => { if (!cancelled) { setLoadErrorFor(key); setLoadedFor(key) } })
-    return () => { cancelled = true }
+    attemptsRef.current = 0
+    const load = () => {
+      const force = attemptsRef.current > 0
+      const p = isPdf ? renderUrl(item.image_path, page, 1400, undefined, force) : thumbUrl(item.image_path, undefined, force)
+      const endpoint = isPdf ? '/api/render' : '/api/thumb'
+      p.then((u) => {
+        if (cancelledRef.current) return
+        blobUseStart(endpoint, item.image_path)
+        setSrc(u)
+        setLoadedFor(key)
+      }).catch(() => { if (!cancelledRef.current) { setLoadErrorFor(key); setLoadedFor(key) } })
+    }
+    loadRef.current = load
+    load()
+    return () => { cancelledRef.current = true }
   }, [item, page, isPdf, loadedFor])
 
   const loadError = loadErrorFor === `${item.image_path}|${page}`
@@ -138,7 +151,12 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
         <div className="lightbox-stage doc-stage">
           {loadedFor === `${item.image_path}|${page}` && src
             ? <img src={src} alt={`${item.image_path} page ${page}`} draggable={false}
-                onError={() => setLoadErrorFor(`${item.image_path}|${page}`)} />
+                onLoad={() => blobUseEnd(isPdf ? '/api/render' : '/api/thumb', item.image_path)}
+                onError={() => {
+                  blobUseEnd(isPdf ? '/api/render' : '/api/thumb', item.image_path)
+                  if (attemptsRef.current < 3) { attemptsRef.current += 1; loadRef.current() }
+                  else setLoadErrorFor(`${item.image_path}|${page}`)
+                }} />
             : loadError
               ? (
                 <div className="lightbox-load-error" role="alert">

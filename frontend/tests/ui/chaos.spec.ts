@@ -54,3 +54,22 @@ test('a thumb whose bytes fail to decode once is refetched, not badged permanent
   await expect(page.getByText("Couldn't load preview")).toHaveCount(0)
   await expect(page.locator('.thumb img.loaded').first()).toBeVisible()
 })
+
+
+// Round 18: the lightbox must auto-retry a one-time corrupt /image (evicted or
+// bad bytes) instead of showing a permanent error until manual "Try again".
+test('lightbox recovers from a one-time corrupt /image without clicking Try again', async ({ page }) => {
+  await installMock(page, { onboarded: true, imageCorruptOnce: true })
+  await page.goto('/')
+  await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: /Open image/ }).first().click()
+  const dialog = page.getByRole('dialog', { name: /Photo viewer|Lightbox|Viewer/i }).first()
+  await expect(dialog).toBeVisible()
+  // first /image was garbage -> img onError -> forced refetch -> img loads
+  await expect.poll(async () => {
+    const img = dialog.locator('img')
+    if (await img.count() === 0) return 0
+    return await img.evaluate((el) => (el as HTMLImageElement).naturalWidth)
+  }, 'image must load after the automatic retry').toBeGreaterThan(0)
+  await expect(page.getByText("Couldn't load the full image")).toHaveCount(0)
+})

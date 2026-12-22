@@ -582,6 +582,20 @@ const BLOB_EVICT_AFTER_MS = 30_000
 // thumbnails), so they get a much smaller hard cap
 const IMAGE_CACHE_MAX = 12
 
+// keys with an outstanding <img> load; the idle eviction pass never revokes
+// these (a revoke mid-load is what turns into a spurious load error)
+const blobInUse = new Map<string, number>()
+export const blobUseStart = (endpoint: string, path: string): void => {
+  const key = `${endpoint}|${path}`
+  blobInUse.set(key, (blobInUse.get(key) ?? 0) + 1)
+}
+export const blobUseEnd = (endpoint: string, path: string): void => {
+  const key = `${endpoint}|${path}`
+  const n = (blobInUse.get(key) ?? 1) - 1
+  if (n <= 0) blobInUse.delete(key)
+  else blobInUse.set(key, n)
+}
+
 // cap concurrent media fetches: a 300-result grid mounting at once must not
 // fire 300 blob requests simultaneously
 let inFlight = 0
@@ -614,7 +628,9 @@ async function blobUrl(path: string, endpoint: string, signal?: AbortSignal, for
       blobCache.delete(key)
     }
   }
-  const inf = blobInflight.get(key)
+  // a forced retry must not join an in-flight promise that may resolve with
+  // the just-revoked URL
+  const inf = force ? undefined : blobInflight.get(key)
   if (inf) return inf
   const p = fetchBlobUrl(path, endpoint, signal, force)
   blobInflight.set(key, p)
@@ -652,7 +668,7 @@ async function fetchBlobUrl(path: string, endpoint: string, signal?: AbortSignal
       const now = Date.now()
       let evicted = false
       for (const [k, v] of blobCache) {
-        if (countKind(k) && now - v.at > BLOB_EVICT_AFTER_MS) {
+        if (countKind(k) && !blobInUse.has(k) && now - v.at > BLOB_EVICT_AFTER_MS) {
           URL.revokeObjectURL(v.url)
           blobCache.delete(k)
           evicted = true
@@ -676,7 +692,7 @@ async function fetchBlobUrl(path: string, endpoint: string, signal?: AbortSignal
 
 export const thumbUrl = (path: string, signal?: AbortSignal, force = false) => blobUrl(path, '/api/thumb', signal, force)
 
-export const imageUrl = (path: string, signal?: AbortSignal) => blobUrl(path, '/image', signal)
+export const imageUrl = (path: string, signal?: AbortSignal, force = false) => blobUrl(path, '/image', signal, force)
 
 // Rendered PDF pages (cached server-side); keyed separately from thumbs.
 // Bounded LRU so a long session reading many PDFs doesn't grow without limit.
@@ -685,19 +701,19 @@ const RENDER_CACHE_MAX = 100
 
 const renderInflight = new Map<string, Promise<string>>() // concurrent callers share one render
 
-export const renderUrl = (path: string, page = 1, width = 1400, signal?: AbortSignal): Promise<string> => {
+export const renderUrl = (path: string, page = 1, width = 1400, signal?: AbortSignal, force = false): Promise<string> => {
   const key = `${path}|${page}|${width}`
-  const inf = renderInflight.get(key)
+  const inf = force ? undefined : renderInflight.get(key)
   if (inf) return inf
-  const p = fetchRenderUrl(path, page, width, signal)
+  const p = fetchRenderUrl(path, page, width, signal, force)
   renderInflight.set(key, p)
   void p.then(() => renderInflight.delete(key), () => renderInflight.delete(key))
   return p
 }
 
-const fetchRenderUrl = (path: string, page = 1, width = 1400, signal?: AbortSignal): Promise<string> => {
+const fetchRenderUrl = (path: string, page = 1, width = 1400, signal?: AbortSignal, force = false): Promise<string> => {
   const key = `${path}|${page}|${width}`
-  if (renderCache.has(key)) {
+  if (!force && renderCache.has(key)) {
     const hit = renderCache.get(key)!
     renderCache.delete(key)
     renderCache.set(key, hit)

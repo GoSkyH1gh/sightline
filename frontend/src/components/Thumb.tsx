@@ -3,7 +3,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
 import { FolderOpen, ScanSearch } from 'lucide-react'
 
-import { thumbUrl } from '../api'
+import { thumbUrl, blobUseStart, blobUseEnd } from '../api'
 import { baseName } from '../format'
 import type { FileRow } from '../api'
 
@@ -64,7 +64,12 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
       // retries bypass the blob cache: the cached URL may have been revoked by
       // eviction, or hold bytes that failed to decode
       thumbUrl(item.image_path, undefined, attemptsRef.current > 0)
-        .then((u) => { if (!cancelledRef.current) { setSrc(u); setLoadedFor(item.image_path) } })
+        .then((u) => {
+          if (cancelledRef.current) return
+          blobUseStart('/api/thumb', item.image_path) // eviction must not revoke a loading <img>
+          setSrc(u)
+          setLoadedFor(item.image_path)
+        })
         .catch(() => {
           if (cancelledRef.current) return
           attemptsRef.current += 1
@@ -105,7 +110,9 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
             decoding="async"
             className="loaded"
             draggable={false}
+            onLoad={() => blobUseEnd('/api/thumb', item.image_path)}
             onError={() => {
+              blobUseEnd('/api/thumb', item.image_path)
               // the blob URL can be revoked by cache eviction before the <img>
               // loads, or the decode can fail transiently: refetch instead of
               // showing a permanent error badge

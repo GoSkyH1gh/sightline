@@ -303,3 +303,10 @@ Fresh-lens audits (subagents audit-sec16, audit-docs16, read-only). Security fix
 - watcher add_watch: schedule wrapped in try/except OSError (TOCTOU on vanished root no longer 500s /index). Pin: test_add_watch_vanished_root_does_not_raise.
 - Boot reconcile now deletes orphan thumbs (kill between ensure_thumb and row insert). Pin: test_boot_reconcile_removes_orphan_thumbs.
 - Gates: pytest 125 passed + 1 skip, cargo debug+release clean, embed_smoke debug OK, release running.
+
+## 2026-12-22 05:10 — round 18b: frontend hostile-timing fixes (audit-stress18)
+
+- Lightbox + DocumentView now auto-retry a failed <img> (up to 3, force-refetch bypassing the blob cache) instead of a permanent error until manual "Try again" — same pattern as Thumb. Required the cancelledRef pattern (a local `cancelled` + effect re-run on loadedFor silently dropped the retry). Pin: chaos.spec imageCorruptOnce (new mock knob) — lightbox img loads after one corrupt /image, no error panel.
+- Blob-cache eviction now refcounts in-flight <img> loads (blobUseStart/blobUseEnd wired in Thumb/Lightbox/DocumentView): the idle eviction pass never revokes a URL still feeding a loading img. force retries no longer join an in-flight promise that may resolve with the revoked URL (blobUrl/renderUrl force params).
+- Remove-folder (LibrarySection X) now has the same two-step arm + 400ms double-click guard as every other destructive action. Pin: wiring.spec — fast double-click sends zero requests, deliberate second click sends exactly one.
+- Gates: ui:check 179/179, typecheck/lint/build clean; embed_smoke release (18a batch) OK.

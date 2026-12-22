@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react'
 import type { RefObject } from 'react'
 
 import { Folder, FolderPlus, RotateCcw, X, Copy } from 'lucide-react'
@@ -27,6 +28,11 @@ export default function LibrarySection({
   onAddClick, onFindDuplicates,
 }: LibrarySectionProps) {
   const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() || f
+  // two-step remove (same arm + 400 ms double-click guard as the other
+  // destructive actions): a folder removal drops hundreds of rows at once
+  const [armedFolder, setArmedFolder] = useState<string | null>(null)
+  const armedAtRef = useRef(0)
+  const armTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   return (
     <>
       <div className="folder-add-row library-add">
@@ -78,9 +84,22 @@ export default function LibrarySection({
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label={`Remove ${folderName(f)} from the index`}
-                  title="Remove from the index (files are not deleted)"
-                  onClick={() => onRemoveFolder(f)}
+                  aria-live="polite"
+                  aria-label={armedFolder === f ? `Confirm: remove ${folderName(f)} from the index` : `Remove ${folderName(f)} from the index`}
+                  title={armedFolder === f ? 'Click again to confirm' : 'Remove from the index (files are not deleted)'}
+                  onClick={() => {
+                    if (armedFolder !== f) {
+                      setArmedFolder(f)
+                      armedAtRef.current = Date.now()
+                      if (armTimerRef.current) clearTimeout(armTimerRef.current)
+                      armTimerRef.current = setTimeout(() => setArmedFolder((a) => (a === f ? null : a)), 3000)
+                      return
+                    }
+                    if (Date.now() - armedAtRef.current < 400) return // double-click, not a confirm
+                    setArmedFolder(null)
+                    if (armTimerRef.current) clearTimeout(armTimerRef.current)
+                    onRemoveFolder(f)
+                  }}
                 >
                   <X size={13} />
                 </button>

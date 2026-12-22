@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch, Copy, Trash2, ZoomIn } from 'lucide-react'
 
-import { imageUrl, getFile } from '../api'
+import { imageUrl, blobUseStart, blobUseEnd, getFile } from '../api'
 
 import type { FileRow, FileDetail } from '../api'
 
@@ -34,6 +34,11 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   const [src, setSrc] = useState<string | null>(null)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [loadErrorFor, setLoadErrorFor] = useState<string | null>(null)
+  const attemptsRef = useRef(0)
+  const loadRef = useRef<() => void>(() => {})
+  // a ref, not a local: the effect re-runs when loadedFor flips and must not
+  // cancel the retry load that the <img> onError path triggers
+  const cancelledRef = useRef(false)
   // keyed by path so switching images resets zoom/details without setState in effects
   const [detail, setDetail] = useState<{ path: string; data: FileDetail } | null>(null)
   const [zoomedPath, setZoomedPath] = useState<string | null>(null)
@@ -57,16 +62,28 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
   }, [])
 
   useEffect(() => {
+    cancelledRef.current = false
     if (!item || loadedFor === item.image_path) return
-    let cancelled = false
     const ac = new AbortController() // rapid arrow navigation: one detail request per item
-    imageUrl(item.image_path)
-      .then((u) => { if (!cancelled) { setSrc(u); setLoadedFor(item.image_path) } })
-      .catch(() => { if (!cancelled) { setLoadErrorFor(item.image_path); setLoadedFor(item.image_path) } })
+    attemptsRef.current = 0
+    const load = () => {
+      // retries bypass the blob cache (force): the cached URL may have been
+      // revoked by LRU eviction during rapid navigation, or hold bad bytes
+      imageUrl(item.image_path, undefined, attemptsRef.current > 0)
+        .then((u) => {
+          if (cancelledRef.current) return
+          blobUseStart('/image', item.image_path)
+          setSrc(u)
+          setLoadedFor(item.image_path)
+        })
+        .catch(() => { if (!cancelledRef.current) { setLoadErrorFor(item.image_path); setLoadedFor(item.image_path) } })
+    }
+    loadRef.current = load
+    load()
     getFile(item.image_path, ac.signal)
-      .then((d) => { if (!cancelled) setDetail({ path: item.image_path, data: d }) })
+      .then((d) => { if (!cancelledRef.current) setDetail({ path: item.image_path, data: d }) })
       .catch(() => { /* details are best-effort; the image itself matters more */ })
-    return () => { cancelled = true; ac.abort() }
+    return () => { cancelledRef.current = true; ac.abort() }
   }, [item, index, loadedFor])
 
   useEffect(() => {
@@ -180,7 +197,12 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
               draggable={false}
               className={zoomed ? 'zoomed' : undefined}
               onClick={() => setZoomedPath((p) => (p === item.image_path ? null : item.image_path))}
-              onError={() => setLoadErrorFor(item.image_path)}
+              onLoad={() => blobUseEnd('/image', item.image_path)}
+              onError={() => {
+                blobUseEnd('/image', item.image_path)
+                if (attemptsRef.current < 3) { attemptsRef.current += 1; loadRef.current() }
+                else setLoadErrorFor(item.image_path)
+              }}
             />
           )
           : loadError
