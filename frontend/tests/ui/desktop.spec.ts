@@ -205,6 +205,22 @@ test('dragstart on chrome is prevented (no native drag ghost)', async ({ page })
   expect(prevented).toBe(true)
 })
 
+test('About lists the keyboard shortcuts with the keys that are actually wired up', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'About', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  const card = dialog.getByRole('heading', { name: 'Keyboard shortcuts' })
+  await expect(card).toBeVisible()
+  const list = dialog.locator('.shortcuts-list')
+  await expect(list).toContainText('Focus the search field')
+  await expect(list).toContainText('Open the focused photo')
+  await expect(list).toContainText('Close the viewer, menu, or panel')
+  await expect(list.locator('kbd').first()).toHaveText('/')
+})
+
 test('in Tauri mode a license link opens via the opener plugin and the webview never navigates', async ({ page }) => {
   await installMock(page, { onboarded: true, tauri: true })
   await page.goto('/')

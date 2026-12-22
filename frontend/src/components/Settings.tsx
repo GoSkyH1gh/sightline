@@ -2,7 +2,7 @@ import { cloneElement, isValidElement, useEffect, useId, useRef, useState } from
 import type { ReactElement, ReactNode, RefObject } from 'react'
 
 import {
-  ChevronDown, Cpu, Database, Download, FolderOpen, HardDrive, Info, Loader2, Palette, RotateCcw, Scale, Search,
+  ChevronDown, Cpu, Database, Download, FolderOpen, HardDrive, Info, Keyboard, Loader2, Palette, RotateCcw, Scale, Search,
   Sparkles, Trash2, X,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -708,6 +708,18 @@ export default function Settings({
                 <Row label="Privacy" hint="Files and the search index stay on this device. Nothing is uploaded.">
                   <span className="setting-stat">On this device</span>
                 </Row>
+              </SectionCard>
+
+              <SectionCard icon={Keyboard} title="Keyboard shortcuts" description="">
+                <ul className="shortcuts-list">
+                  <li><span className="shortcut-keys"><kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>K</kbd></span><span>Focus the search field</span></li>
+                  <li><span className="shortcut-keys"><kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></span><span>Move through your photos; <kbd>Home</kbd> and <kbd>End</kbd> jump to the ends</span></li>
+                  <li><span className="shortcut-keys"><kbd>Enter</kbd></span><span>Open the focused photo</span></li>
+                  <li><span className="shortcut-keys"><kbd>Esc</kbd></span><span>Close the viewer, menu, or panel</span></li>
+                  <li><span className="shortcut-keys"><kbd>←</kbd> <kbd>→</kbd></span><span>Previous and next photo in the viewer</span></li>
+                  <li><span className="shortcut-keys"><kbd>Z</kbd></span><span>Zoom the open photo to 100%</span></li>
+                  <li><span className="shortcut-keys">Right-click or <kbd>Menu</kbd></span><span>Actions for a photo: find similar, copy path, reveal in folder, remove from index</span></li>
+                </ul>
               </SectionCard>
 
               <section className="settings-section" aria-labelledby="settings-licenses">
