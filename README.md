@@ -72,6 +72,12 @@ so an installer built without the staged runtime dies before `main()` with
 `scripts/check-release-staging.mjs` first and fails the build until
 `scripts/build-release.ps1` has staged `src-tauri/pyembed` + `src-tauri/backend`.
 
+The release script is CI-friendly: every step is scripted and non-interactive
+(`uv python install`, `uv pip install`, `pnpm build`, `cargo tauri build`), and
+github-hosted `windows-latest` runners already ship Rust, Node, makensis (NSIS)
+and WebView2, so a workflow can just run this script and upload the installer
+from `src-tauri/target/release/bundle/nsis/` as an artifact or release asset.
+
 There is no sidecar process: the shell embeds CPython (PyO3) and runs the
 FastAPI app with uvicorn on a thread inside the app itself. On every launch the
 OS assigns a free 127.0.0.1 port (uvicorn binds port 0; the shell learns the port

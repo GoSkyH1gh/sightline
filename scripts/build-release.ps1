@@ -61,7 +61,7 @@ try {
 # reported (NSIS has a practical ~2 GB ceiling as the ML deps grow)
 $bundleDir = Join-Path $root "src-tauri/target/release/bundle"
 $installer = Get-ChildItem (Join-Path $bundleDir "nsis") -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $installer) { throw "no NSIS installer under $bundleDir/nsis — tauri build produced nothing" }
+if (-not $installer) { throw "no NSIS installer under $bundleDir/nsis - tauri build produced nothing" }
 $mb = [math]::Round($installer.Length / 1MB, 1)
 Write-Host ("Installer: {0} ({1} MB)" -f $installer.FullName, $mb)
 if ($installer.Length -gt 1.5GB) { Write-Warning "payload ${mb} MB is approaching the ~2 GB NSIS installer ceiling" }
