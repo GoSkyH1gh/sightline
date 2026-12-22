@@ -78,6 +78,13 @@ github-hosted `windows-latest` runners already ship Rust, Node, makensis (NSIS)
 and WebView2, so a workflow can just run this script and upload the installer
 from `src-tauri/target/release/bundle/nsis/` as an artifact or release asset.
 
+The script prunes the staged runtime (`scripts/prune_pyembed.py`) before bundling,
+which cuts the installer from ~219 MB to ~197 MB and the installed size from
+~1.16 GB to ~1.0 GB. makensis compression is single-threaded (there is no parallel
+option); if build time matters more than installer size, set
+`bundle.windows.nsis.compression` to `zlib` in `src-tauri/tauri.bundle.json` -
+faster to pack, but a larger installer.
+
 There is no sidecar process: the shell embeds CPython (PyO3) and runs the
 FastAPI app with uvicorn on a thread inside the app itself. On every launch the
 OS assigns a free 127.0.0.1 port (uvicorn binds port 0; the shell learns the port
