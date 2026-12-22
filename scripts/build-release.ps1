@@ -30,7 +30,11 @@ if (Test-Path $pyHome) { Remove-Item -Recurse -Force $pyHome }
 # remove a stale _pythons too, or a failed earlier install can be picked up
 if (Test-Path (Join-Path $pyRoot "_pythons")) { Remove-Item -Recurse -Force (Join-Path $pyRoot "_pythons") }
 Assert-NativeExit { uv python install 3.10 --install-dir (Join-Path $pyRoot "_pythons") }
-$pbs = Get-ChildItem (Join-Path $pyRoot "_pythons") -Directory | Select-Object -First 1
+# uv also drops dot-dirs (.temp etc.) into _pythons, and those sort before the
+# runtime dir; pick the entry that actually contains python.exe instead of the first
+$pbs = Get-ChildItem (Join-Path $pyRoot "_pythons") -Directory -Force |
+  Where-Object { -not $_.Name.StartsWith(".") -and (Test-Path (Join-Path $_.FullName "python.exe")) } |
+  Select-Object -First 1
 if (-not $pbs) { throw "uv python install did not produce a runtime under $pyRoot/_pythons" }
 Move-Item $pbs.FullName $pyHome
 Remove-Item -Recurse -Force (Join-Path $pyRoot "_pythons")
@@ -38,7 +42,10 @@ Remove-Item -Recurse -Force (Join-Path $pyRoot "_pythons")
 Write-Host "== 2/4 backend deps into the runtime + backend source copy =="
 $reqTxt = Join-Path $env:TEMP "sightline-req.txt"
 Assert-NativeExit { uv export --project (Join-Path $root "backend") --no-dev --no-hashes --format requirements-txt -o $reqTxt }
-Assert-NativeExit { uv pip install --python (Join-Path $pyHome "python.exe") -r $reqTxt }
+# --break-system-packages: uv marks its own python-build-standalone runtimes as
+# externally managed; we deliberately install into the runtime's site-packages
+# (that site-packages IS the bundled payload), so the guard must be bypassed
+Assert-NativeExit { uv pip install --python (Join-Path $pyHome "python.exe") --break-system-packages -r $reqTxt }
 
 if (Test-Path $backendCopy) { Remove-Item -Recurse -Force $backendCopy }
 robocopy (Join-Path $root "backend") $backendCopy /E /XD .venv __pycache__ .pytest_cache .pytest-tmp index_data build-pyinstaller tests /XF *.pyc *.log nul > $null

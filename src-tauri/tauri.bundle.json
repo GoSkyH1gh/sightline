@@ -2,13 +2,13 @@
   "$schema": "https://schema.tauri.org/config/2",
   "bundle": {
     "resources": {
-      "pyembed/python/**": "pyembed/python",
-      "backend/**": "backend",
-      "pyembed/python/python310.dll": ".",
-      "pyembed/python/python3.dll": ".",
-      "pyembed/python/vcruntime140.dll": ".",
-      "pyembed/python/vcruntime140_1.dll": ".",
-      "pyembed/python/vcruntime140_threads.dll": "."
+      "pyembed/python": "pyembed/python",
+      "backend": "backend",
+      "pyembed/python/python310.dll": "python310.dll",
+      "pyembed/python/python3.dll": "python3.dll",
+      "pyembed/python/vcruntime140.dll": "vcruntime140.dll",
+      "pyembed/python/vcruntime140_1.dll": "vcruntime140_1.dll",
+      "pyembed/python/vcruntime140_threads.dll": "vcruntime140_threads.dll"
     }
   }
 }
