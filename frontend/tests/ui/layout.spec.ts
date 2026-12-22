@@ -112,3 +112,24 @@ test('a 250-char emoji filename renders without overflow at 640 px and keeps its
   expect(label!.length, 'full ~250-byte name, not truncated').toBeGreaterThan(130)
   expect(label).toContain('photo.jpg')
 })
+
+test.describe('settings storage tab', () => {
+  test.use({ viewport: { width: 800, height: 600 } })
+  test('the index-size breakdown wraps inside the card instead of overflowing on one line', async ({ page }) => {
+    await installMock(page, { onboarded: true })
+    await page.goto('/')
+    await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('button', { name: 'Storage & privacy', exact: true }).click()
+    const sub = page.locator('.storage-stat-sub')
+    await expect(sub).toBeVisible()
+    await expect(sub).toContainText(/library data/)
+    await expect(sub).toContainText(/models/)
+    // the breakdown stays inside the section card and the page never scrolls sideways
+    const subBox = (await sub.boundingBox())!
+    const cardBox = (await page.locator('.settings-section').first().boundingBox())!
+    expect(subBox.x + subBox.width, `breakdown right edge ${subBox.x + subBox.width} inside card right ${cardBox.x + cardBox.width}`).toBeLessThanOrEqual(cardBox.x + cardBox.width + 0.5)
+    await expectNoPageHScroll(page)
+    await expectNoHorizontalOverflow(page)
+  })
+})

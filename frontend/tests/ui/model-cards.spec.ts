@@ -120,3 +120,21 @@ test('no card ever shows Active together with Download', async ({ page }) => {
   await expect(c.locator('.model-chip.active')).toHaveCount(0)
   await expect(c.getByRole('button', { name: 'Download' })).toHaveCount(0)
 })
+
+test('each card names its model repo as a detail line with a tooltip, and the section says downloads come from Hugging Face', async ({ page }) => {
+  await openSettingsWithModels(page, [
+    modelInfo('clip-ViT-B-32'),
+    modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }),
+  ])
+  const c = card(page, 'clip-ViT-B-32')
+  const repo = c.locator('.model-card-repo')
+  await expect(repo).toHaveText('sentence-transformers/clip-ViT-B-32')
+  await expect(repo).toHaveAttribute('title', /sentence-transformers\/clip-ViT-B-32/)
+  const section = page.locator('.settings-section', { hasText: 'Search quality' }).first()
+  await expect(section).toContainText(/Hugging Face/)
+  // cards sit in a grid panel, not stretched edge to edge across the section
+  const mgr = page.locator('.model-manager')
+  const cardBox = (await c.boundingBox())!
+  const mgrBox = (await mgr.boundingBox())!
+  expect(cardBox.width, 'card is narrower than the full section width').toBeLessThan(mgrBox.width - 8)
+})

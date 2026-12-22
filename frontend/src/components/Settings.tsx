@@ -359,7 +359,7 @@ export default function Settings({
             <SectionCard
               icon={Cpu}
               title="Search quality"
-              description="Models are downloaded once on first use and run fully locally. Switching the active model re-indexes your folders."
+              description="Models are downloaded once from Hugging Face (huggingface.co) and then run fully locally on this device; nothing else is sent anywhere. Switching the active model re-indexes your folders."
             >
               <Row label="Running on" hint="Where search runs right now.">
                 <span className="setting-stat">{status?.device_label ?? '…'}</span>
@@ -401,6 +401,7 @@ export default function Settings({
                         {state === 'ready' && <span className="model-chip">Ready ({fmtBytes(m.bytes)} on disk)</span>}
                         {state === 'not-downloaded' && <span className="model-chip">Not downloaded</span>}
                       </div>
+                      <span className="model-card-repo mono" title={m.hint ? `${m.repo} — ${m.hint}` : m.repo}>{m.repo}</span>
                                             {activeJob && (
                         <div className="model-card-progress">
                           <div
@@ -636,12 +637,16 @@ export default function Settings({
               </Row>
               {storage && (
                 <Row label="Index size on disk" hint={`${storage.num_files.toLocaleString()} indexed files in ${storage.num_folders} folder${storage.num_folders === 1 ? '' : 's'}${storage.num_tombstones ? `, ${storage.num_tombstones.toLocaleString()} pending removal` : ''}`}>
-                  <span className="setting-stat">
-                    <strong>{fmtBytes(storage.total_bytes)} total</strong> on this device
-                    ({([['library data', storage.db_bytes], ['search data', storage.vector_bytes], ['thumbnails', storage.thumbs_bytes], ['models', storage.models_bytes ?? 0]] as [string, number][]).filter(([, b]) => b > 0).map(([l, b]) => `${fmtBytes(b)} ${l}`).join(', ')}){' '}
-                    <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
-                      <RotateCcw size={13} />
-                    </button>
+                  <span className="setting-stat storage-stat">
+                    <span className="storage-stat-main">
+                      <span><strong>{fmtBytes(storage.total_bytes)} total</strong> on this device</span>
+                      <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
+                        <RotateCcw size={13} />
+                      </button>
+                    </span>
+                    <span className="storage-stat-sub">
+                      {([['library data', storage.db_bytes], ['search data', storage.vector_bytes], ['thumbnails', storage.thumbs_bytes], ['models', storage.models_bytes ?? 0]] as [string, number][]).filter(([, b]) => b > 0).map(([l, b]) => `${fmtBytes(b)} ${l}`).join(', ')}
+                    </span>
                   </span>
                 </Row>
               )}
