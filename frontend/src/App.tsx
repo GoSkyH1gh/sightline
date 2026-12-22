@@ -1381,14 +1381,13 @@ export default function App() {
             <button
               type="button"
               className="btn btn-sm"
-              title="Search by image: pick a photo to find similar ones"
               onClick={() => fileInputRef.current?.click()}
               disabled={!indexed}
             >
               <ImagePlus size={13} />
               Search by image
             </button>
-            <label className="switch" title="Also match text found inside images">
+            <label className="switch">
               <input
                 type="checkbox"
                 aria-describedby="hybrid-hint"

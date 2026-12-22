@@ -5,6 +5,8 @@ import { Search, Pause, Play, Square, RotateCcw, Settings as SettingsIcon } from
 
 import type { Job } from '../api'
 
+import Tooltip from './Tooltip'
+
 interface IndexStatusProps {
   jobs: Job[] | null
   text: string
@@ -53,7 +55,6 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
         aria-haspopup="dialog"
         aria-controls={open ? popId : undefined}
         aria-label={`Indexing status: ${text}`}
-        title="Indexing status"
         onClick={() => setOpen((o) => !o)}
       >
         {text}
@@ -80,7 +81,9 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                   return (
                     <li key={j.id} className="index-pop-job">
                       <div className="index-pop-job-head">
-                        <span className="index-pop-folder" title={folder}>{folderName || 'Job'}</span>
+                        <Tooltip content={folder}>
+                          <span className="index-pop-folder">{folderName || 'Job'}</span>
+                        </Tooltip>
                         <span className="index-pop-phase">{paused ? 'Paused' : phaseLabel(j.phase, j.phase_args)}{j.total > 0 ? `, ${j.processed} of ${j.total}` : ''}</span>
                       </div>
                       <div
@@ -172,9 +175,11 @@ export default function Titlebar({ statusText, statusActive, jobs, onPause, onRe
           onStopAll={onStopAll}
           onRetry={onRetry}
         />
-        <button type="button" className="icon-btn" aria-label="Settings" title="Settings" onClick={onOpenSettings}>
+        <Tooltip content="Settings" side="left">
+        <button type="button" className="icon-btn" aria-label="Settings" onClick={onOpenSettings}>
           <SettingsIcon size={16} />
         </button>
+        </Tooltip>
       </div>
     </header>
   )

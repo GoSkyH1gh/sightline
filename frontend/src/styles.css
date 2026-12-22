@@ -1178,13 +1178,36 @@ input, select { font: inherit; color: inherit; }
 .model-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .model-card-label { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .model-card-size { color: var(--text-3); font-size: 11px; font-weight: 400; }
+.model-card-repo-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .model-card-repo {
+  flex: 1;
+  min-width: 0;
   font-size: 11px;
   color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.model-info { width: 20px; height: 20px; flex: none; border-radius: 50%; }
+
+/* ------------------------------------------------------------- tooltip */
+/* Portaled to <body>, position:fixed, placed so it never covers its anchor,
+   pointer-events:none so it can never intercept a click. Inverted theme
+   colors read as a tooltip in both themes. */
+.tooltip {
+  position: fixed;
+  z-index: 140;
+  max-width: 280px;
+  padding: 6px 9px;
+  background: var(--text);
+  color: var(--bg);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+}
+.tooltip .tooltip-sub { display: block; opacity: 0.75; font-size: 11px; margin-top: 2px; }
 .model-chip {
   font-size: 11px;
   color: var(--text-3);

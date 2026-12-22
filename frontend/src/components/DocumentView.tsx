@@ -6,6 +6,7 @@ import { getFile, renderUrl, thumbUrl, blobUseStartKey, blobUseEndKey } from '..
 import { extOf } from '../format'
 import type { FileRow } from '../api'
 import type { ItemHandler } from './PhotoGrid'
+import Tooltip from './Tooltip'
 
 /** A document item may carry OCR text (or not, if it came from a list payload). */
 export type DocumentItem = FileRow & { ocr_text?: string | null }
@@ -153,14 +154,20 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
     >
       <div className="lightbox-top" onClick={(e) => e.stopPropagation()}>
         <span className="doc-ext">{ext}</span>
-        <span className="path" title={item.image_path}>{item.image_path}</span>
-        <button type="button" className="icon-btn" aria-label="Open in folder" title="Open in folder"
+        <Tooltip content={item.image_path} side="bottom">
+          <span className="path">{item.image_path}</span>
+        </Tooltip>
+        <Tooltip content="Open in folder" side="bottom">
+        <button type="button" className="icon-btn" aria-label="Open in folder"
           onClick={() => onReveal?.(item)}>
           <FolderOpen size={15} />
         </button>
+        </Tooltip>
+        <Tooltip content="Close viewer (Esc)" side="bottom">
         <button type="button" className="icon-btn" ref={closeRef} aria-label="Close viewer" onClick={onClose}>
           <X size={16} />
         </button>
+        </Tooltip>
       </div>
 
       <div className="doc-body" onClick={(e) => e.stopPropagation()}>

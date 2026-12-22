@@ -3,6 +3,8 @@ import type { RefObject } from 'react'
 
 import { Folder, FolderPlus, RotateCcw, X, Copy } from 'lucide-react'
 
+import Tooltip from './Tooltip'
+
 interface LibrarySectionProps {
   folders: string[]
   onAddFolder: (path: string, ocr: boolean) => void
@@ -58,10 +60,10 @@ export default function LibrarySection({
         >
           Index folder
         </button>
-        <button type="button" className="btn" onClick={onAddClick} title="Pick a folder with the system dialog">
+        <button type="button" className="btn" onClick={onAddClick}>
           <FolderPlus size={14} /> Browse folders
         </button>
-        <label className="ocr-toggle" title="Extract text inside images. Slower on big folders; turn off if you only need visual search.">
+        <label className="ocr-toggle">
           <input type="checkbox" checked={ocrOnIndex} onChange={(e) => setOcrOnIndex(e.target.checked)} />
           Read text inside images
         </label>
@@ -76,17 +78,19 @@ export default function LibrarySection({
           {folders.map((f) => (
             <li key={f} className="library-folder-row">
               <Folder size={14} className="nav-icon" aria-hidden="true" />
-              <span className="folder-path" title={f}>{f}</span>
+              <Tooltip content={f}>
+                <span className="folder-path">{f}</span>
+              </Tooltip>
               <span className="library-folder-actions">
-                <button type="button" className="btn btn-sm" onClick={() => onReindexFolder(f)} title={`Re-index ${folderName(f)}`} aria-label={`Re-index folder: ${folderName(f)}`}>
+                <button type="button" className="btn btn-sm" onClick={() => onReindexFolder(f)} aria-label={`Re-index folder: ${folderName(f)}`}>
                   <RotateCcw size={12} aria-hidden="true" /> Re-index folder
                 </button>
+                <Tooltip content={armedFolder === f ? 'Click again to confirm' : 'Remove from the index (files are not deleted)'}>
                 <button
                   type="button"
                   className="icon-btn"
                   aria-live="polite"
                   aria-label={armedFolder === f ? `Confirm: remove ${folderName(f)} from the index` : `Remove ${folderName(f)} from the index`}
-                  title={armedFolder === f ? 'Click again to confirm' : 'Remove from the index (files are not deleted)'}
                   onClick={() => {
                     if (armedFolder !== f) {
                       setArmedFolder(f)
@@ -103,6 +107,7 @@ export default function LibrarySection({
                 >
                   <X size={13} />
                 </button>
+                </Tooltip>
               </span>
             </li>
           ))}

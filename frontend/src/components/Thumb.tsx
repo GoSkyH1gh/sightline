@@ -6,6 +6,7 @@ import { FolderOpen, ScanSearch } from 'lucide-react'
 import { thumbUrl, blobUseStartKey, blobUseEndKey } from '../api'
 import { baseName, extOf } from '../format'
 import type { FileRow } from '../api'
+import Tooltip from './Tooltip'
 
 interface ThumbProps {
   item: FileRow
@@ -104,6 +105,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
 
   return (
     <div className="thumb-wrap" ref={wrapRef}>
+      <Tooltip content={item.image_path} side="bottom">
       <button
         type="button"
         className="thumb"
@@ -112,7 +114,6 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
         onClick={() => onOpen?.(item)}
         onContextMenu={onContextMenu}
         aria-label={`Open ${kind === 'image' ? 'image' : 'document'} ${baseName(item.image_path)}`}
-        title={item.image_path}
       >
         {ready && src && !decodeFailed && (
           <img
@@ -141,31 +142,34 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
         {badge != null && !failed && <span className="thumb-badge">{badge}</span>}
         {kind !== 'image' && <span className="thumb-kind">{ext}</span>}
       </button>
+      </Tooltip>
       {(onSimilar || onReveal) && (
         <span className="thumb-actions">
           {onSimilar && kind === 'image' && (
+            <Tooltip content="Find similar images" side="bottom">
             <button
               type="button"
               className="icon-btn"
               aria-label={`Find similar images for ${baseName(item.image_path)}`}
-              title="Find similar images"
               tabIndex={tabIndex ?? 0}
               onClick={() => onSimilar(item)}
             >
               <ScanSearch size={14} />
             </button>
+            </Tooltip>
           )}
           {onReveal && (
+            <Tooltip content="Open in folder" side="bottom">
             <button
               type="button"
               className="icon-btn"
               aria-label={`Open ${baseName(item.image_path)} in folder`}
-              title="Open in folder"
               tabIndex={tabIndex ?? 0}
               onClick={() => onReveal(item)}
             >
               <FolderOpen size={14} />
             </button>
+            </Tooltip>
           )}
         </span>
       )}

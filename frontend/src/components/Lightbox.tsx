@@ -8,6 +8,8 @@ import type { FileRow, FileDetail } from '../api'
 
 import type { ItemHandler } from './PhotoGrid'
 
+import Tooltip from './Tooltip'
+
 import { fmtBytes } from '../format'
 
 /** A lightbox item is a file row; search results additionally carry a score. */
@@ -166,36 +168,49 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
       onClick={onClose}
     >
       <div className="lightbox-top" onClick={(e) => e.stopPropagation()}>
-        <span className="path" title={item.image_path}>{item.image_path}</span>
+        <Tooltip content={item.image_path} side="bottom">
+          <span className="path">{item.image_path}</span>
+        </Tooltip>
+        <Tooltip content={zoomed ? 'Zoom to fit (Z)' : 'Zoom to 100% (Z)'} side="bottom">
         <button
           type="button"
           className={`icon-btn${zoomed ? ' active' : ''}`}
           aria-label={zoomed ? 'Zoom to fit' : 'Zoom to 100%'}
-          title={zoomed ? 'Zoom to fit (Z)' : 'Zoom to 100% (Z)'}
           aria-pressed={zoomed}
           onClick={() => setZoomedPath((p) => (p === item.image_path ? null : item.image_path))}
         >
           <ZoomIn size={15} />
         </button>
-        <button type="button" className="icon-btn" aria-label="Copy picture" title="Copy picture to the clipboard"
+        </Tooltip>
+        <Tooltip content="Copy picture to the clipboard" side="bottom">
+        <button type="button" className="icon-btn" aria-label="Copy picture"
           onClick={() => onCopyImage?.(item, src)}>
           <Copy size={15} />
         </button>
-        <button type="button" className="icon-btn" aria-label="Find similar images" title="Find similar images"
+        </Tooltip>
+        <Tooltip content="Find similar images" side="bottom">
+        <button type="button" className="icon-btn" aria-label="Find similar images"
           onClick={() => onSimilar?.(item)}>
           <ScanSearch size={15} />
         </button>
-        <button type="button" className="icon-btn" aria-label="Open in folder" title="Open in folder"
+        </Tooltip>
+        <Tooltip content="Open in folder" side="bottom">
+        <button type="button" className="icon-btn" aria-label="Open in folder"
           onClick={() => onReveal?.(item)}>
           <FolderOpen size={15} />
         </button>
-        <button type="button" className="icon-btn danger" aria-label="Remove from index" title="Remove from index (the file itself is kept)"
+        </Tooltip>
+        <Tooltip content="Remove from index (the file itself is kept)" side="bottom">
+        <button type="button" className="icon-btn danger" aria-label="Remove from index"
           onClick={() => onRemoveFromIndex?.(item)}>
           <Trash2 size={15} />
         </button>
+        </Tooltip>
+        <Tooltip content="Close viewer (Esc)" side="bottom">
         <button type="button" className="icon-btn" ref={closeRef} aria-label="Close viewer" onClick={onClose}>
           <X size={16} />
         </button>
+        </Tooltip>
       </div>
       <div
         ref={stageRef}

@@ -9,6 +9,7 @@ import type { LucideIcon } from 'lucide-react'
 
 import { ErrorBanner } from './States'
 import Select from './Select'
+import Tooltip from './Tooltip'
 import LibrarySection from './LibrarySection'
 
 import { openExternalUrl } from '../api'
@@ -401,7 +402,16 @@ export default function Settings({
                         {state === 'ready' && <span className="model-chip">Ready ({fmtBytes(m.bytes)} on disk)</span>}
                         {state === 'not-downloaded' && <span className="model-chip">Not downloaded</span>}
                       </div>
-                      <span className="model-card-repo mono">{m.repo.split('/').pop() ?? m.repo}</span>
+                      <span className="model-card-repo-row">
+                        <span className="model-card-repo mono">{m.repo.split('/').pop() ?? m.repo}</span>
+                        <Tooltip
+                          content={<span>{m.repo}{m.hint && <span className="tooltip-sub">{m.hint}</span>}</span>}
+                        >
+                          <button type="button" className="icon-btn model-info" aria-label={`About the ${m.label} model`}>
+                            <Info size={12} aria-hidden="true" />
+                          </button>
+                        </Tooltip>
+                      </span>
                                             {activeJob && (
                         <div className="model-card-progress">
                           <div
@@ -640,9 +650,11 @@ export default function Settings({
                   <span className="setting-stat storage-stat">
                     <span className="storage-stat-main">
                       <span><strong>{fmtBytes(storage.total_bytes)} total</strong> on this device</span>
-                      <button type="button" className="icon-btn" aria-label="Refresh storage stats" title="Refresh" onClick={onRefreshStorage}>
-                        <RotateCcw size={13} />
-                      </button>
+                      <Tooltip content="Refresh storage stats">
+                        <button type="button" className="icon-btn" aria-label="Refresh storage stats" onClick={onRefreshStorage}>
+                          <RotateCcw size={13} />
+                        </button>
+                      </Tooltip>
                     </span>
                     <span className="storage-stat-sub">
                       {([['library data', storage.db_bytes], ['search data', storage.vector_bytes], ['thumbnails', storage.thumbs_bytes], ['models', storage.models_bytes ?? 0]] as [string, number][]).filter(([, b]) => b > 0).map(([l, b]) => `${fmtBytes(b)} ${l}`).join(', ')}

@@ -130,6 +130,21 @@ test('each card names its model with the short repo name as a detail line, and t
   // the detail line is the short model name (clip-ViT-B-32), not the full repo
   const repo = c.locator('.model-card-repo')
   await expect(repo).toHaveText('clip-ViT-B-32')
+  // the full repo id + hint live in the info icon's tooltip, which must not
+  // cover the icon
+  const info = c.locator('.model-info')
+  await info.hover()
+  const tip = page.locator('.tooltip[role="tooltip"]')
+  await expect(tip).toBeVisible({ timeout: 5_000 })
+  await expect(tip).toContainText('sentence-transformers/clip-ViT-B-32')
+  await expect(tip).toContainText('Good quality and quick on any machine')
+  await expect(info).toHaveAttribute('aria-describedby', (await tip.getAttribute('id'))!)
+  const ib = await info.boundingBox()
+  const tb = await tip.boundingBox()
+  const overlap = ib!.x < tb!.x + tb!.width && tb!.x < ib!.x + ib!.width && ib!.y < tb!.y + tb!.height && tb!.y < ib!.y + ib!.height
+  expect(overlap, 'info tooltip must not cover the info icon').toBe(false)
+  await page.mouse.move(5, 5)
+  await expect(tip).toHaveCount(0)
   const section = page.locator('.settings-section', { hasText: 'Search quality' }).first()
   await expect(section).toContainText(/Hugging Face/)
   // cards sit in a grid panel, not stretched edge to edge across the section
