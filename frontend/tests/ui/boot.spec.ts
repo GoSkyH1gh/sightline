@@ -79,22 +79,27 @@ test('setup accordion progresses model -> ocr -> folders; finish saves the choic
   })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
-  // one focused screen: the first section header has focus, not <body>
-  await expect(page.locator('#setup-model-header')).toBeFocused()
+  // the card itself takes focus on mount — no stray ring on a random control
+  await expect(page.locator('.onboard-card')).toBeFocused()
+  await expect(page.locator('#setup-model-header')).not.toBeFocused()
   // unreadable hardware still shows the fallback note
   await expect(page.getByText(/couldn't read this machine's hardware/i)).toBeVisible()
   const finish = page.getByRole('button', { name: 'Finish setup' })
   await expect(finish).toBeDisabled()
-  // choosing a model collapses section 1 (checkmark + summary) and opens the ocr section
+  // choosing a model does not yank the screen away; Next moves on
   await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await expect(page.locator('#setup-model-header')).toHaveAttribute('aria-expanded', 'true')
+  await page.getByRole('button', { name: 'Next' }).click()
   await expect(page.locator('#setup-model-header')).toHaveAttribute('aria-expanded', 'false')
   await expect(page.locator('#setup-model-header .setup-summary')).toHaveText('Balanced · ~630 MB')
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
   // the ocr section quotes the per-image cost the backend measured on this machine
   await expect(page.getByText(/measured on this machine/i)).toBeVisible()
-  // flipping the ocr toggle collapses section 2 and opens the folders section
-  // (the switch input itself is visually hidden; click its label)
+  // flipping the ocr toggle does not auto-advance either (the switch input
+  // itself is visually hidden; click its label)
   await page.locator('.setup-ocr-row label.switch').click()
+  await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
+  await page.getByRole('button', { name: 'Next' }).click()
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'false')
   await expect(page.locator('#setup-ocr-header .setup-summary')).toHaveText('Off')
   await expect(page.locator('#setup-folders-header')).toHaveAttribute('aria-expanded', 'true')
@@ -105,7 +110,7 @@ test('setup accordion progresses model -> ocr -> folders; finish saves the choic
   await page.locator('#setup-folders-header').click()
   // add a folder by typing, then finish
   await page.getByLabel('Folder path').fill('/photos/summer')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'Add folder', exact: true }).click()
   await expect(page.getByText('/photos/summer')).toBeVisible()
   await expect(finish).toBeEnabled()
   await finish.click()
@@ -149,7 +154,7 @@ test('skip setup installs no model, queues no indexing, and lands on the no-mode
   // nothing is indexed, so the search box stays disabled; the empty state
   // points at Settings, where a model can be picked
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeDisabled()
-  await page.getByRole('button', { name: 'Open Settings' }).click()
+  await page.getByRole('button', { name: 'Choose a model' }).click()
   await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
 })
 
@@ -180,6 +185,27 @@ test('tauri boot: base URL is polled until the backend answers; no API request h
   expect(defaultHits, 'no request may go to the default :8000 port (the bearer token must not leak there)').toBe(0)
 })
 
+test('no model but a folder is registered: empty state sends the user to the Search quality tab, and adding a folder says nothing is indexing', async ({ page }) => {
+  await installMock(page, { onboarded: true, empty: true, noModel: true, registeredFolders: ['/photos/summer'] })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'No search model yet' })).toBeVisible()
+  await expect(page.getByText(/1 folder added, but indexing needs a model/)).toBeVisible()
+  const box = page.getByRole('searchbox', { name: 'Search your files' })
+  await expect(box).toBeDisabled()
+  await expect(box).toHaveAttribute('placeholder', 'Choose a model in Settings first')
+  await page.getByRole('button', { name: 'Choose a model' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await expect(dialog).toBeVisible()
+  // lands on the Search quality (model) tab, not Library
+  await expect(dialog.getByRole('button', { name: 'Search quality', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(dialog.getByText(/downloaded once from Hugging Face/i)).toBeVisible()
+  // adding another folder without a model says so instead of "indexing started"
+  await dialog.getByRole('button', { name: 'Library', exact: true }).click()
+  await dialog.getByLabel('Folder path').fill('/photos/winter')
+  await dialog.getByRole('button', { name: 'Index folder', exact: true }).click()
+  await expect(page.getByText('Folder added. Choose a search model in Settings to start indexing it.')).toBeVisible({ timeout: 10_000 })
+})
+
 test('setup in the desktop shell: Browse folders multi-picks and finish indexes each folder', async ({ page }) => {
   const backend = await installMock(page, {
     onboarded: false, noModel: true, empty: true, tauri: true,
@@ -188,6 +214,7 @@ test('setup in the desktop shell: Browse folders multi-picks and finish indexes 
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible({ timeout: 15_000 })
   await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await page.getByRole('button', { name: 'Next' }).click()
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
   await page.locator('#setup-folders-header').click()
   await page.getByRole('button', { name: 'Browse folders' }).click()

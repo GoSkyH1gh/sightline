@@ -6,13 +6,15 @@ import { Search, X } from 'lucide-react'
 interface SearchBarProps {
   initialQuery?: string
   disabled?: boolean
+  /** Shown instead of "Index a folder first" when disabled for another reason (e.g. no model). */
+  disabledPlaceholder?: string
   onSearch: (query: string) => void
   onClear?: () => void
   inputRef?: RefObject<HTMLInputElement | null>
 }
 
 /** Search field with 300 ms debounce; '/' and Ctrl+K focus it from anywhere. */
-export default function SearchBar({ initialQuery = '', disabled, onSearch, onClear, inputRef: externalRef }: SearchBarProps) {
+export default function SearchBar({ initialQuery = '', disabled, disabledPlaceholder, onSearch, onClear, inputRef: externalRef }: SearchBarProps) {
   const [value, setValue] = useState(initialQuery)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const localRef = useRef<HTMLInputElement>(null)
@@ -61,7 +63,7 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch, onCle
           className="search-input"
           value={value}
           onChange={onChange}
-          placeholder={disabled ? 'Index a folder first' : 'Describe what you are looking for\u2026'}
+          placeholder={disabled ? (disabledPlaceholder ?? 'Index a folder first') : 'Describe what you are looking for\u2026'}
           aria-label="Search your files"
           disabled={disabled}
         />

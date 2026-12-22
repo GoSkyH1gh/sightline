@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
-import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus, Check, ChevronDown, Folder, FolderPlus, X } from 'lucide-react'
+import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus, Check, ChevronDown, ChevronRight, Folder, FolderPlus, X } from 'lucide-react'
 
 import Select from './Select'
 import Tooltip from './Tooltip'
@@ -148,7 +148,7 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
   )
 }
 
-export function OnboardingEmpty({ onChooseFolders, noModel, onOpenSettings }: { onChooseFolders: () => void; noModel?: boolean; onOpenSettings?: () => void }) {
+export function OnboardingEmpty({ onChooseFolders, noModel, foldersCount = 0, onOpenSettings }: { onChooseFolders: () => void; noModel?: boolean; foldersCount?: number; onOpenSettings?: () => void }) {
   if (noModel) {
     return (
       <EmptyState
@@ -156,12 +156,13 @@ export function OnboardingEmpty({ onChooseFolders, noModel, onOpenSettings }: { 
         title="No search model yet"
         action={onOpenSettings && (
           <button type="button" className="btn btn-primary" onClick={onOpenSettings}>
-            Open Settings
+            Choose a model
           </button>
         )}
       >
-        Setup was skipped, so no model is downloaded and search is off. Pick one in Settings
-        under Search quality — it downloads once, then runs fully on this machine.
+        {foldersCount > 0
+          ? `${foldersCount} folder${foldersCount === 1 ? '' : 's'} added, but indexing needs a model. Pick one in Settings under Search quality — it downloads once, then runs on this machine.`
+          : 'Setup was skipped, so no model is downloaded and search is off. Pick one in Settings under Search quality — it downloads once, then runs on this machine.'}
       </EmptyState>
     )
   }
@@ -215,12 +216,13 @@ interface SetupSectionProps {
   summary: string | null
   open: number
   onToggle: (i: number) => void
-  headerRef?: React.Ref<HTMLButtonElement>
   children: ReactNode
 }
 
-/** One expandable step of the setup accordion; only one section is open at a time. */
-function SetupSection({ id, index, title, summary, open, onToggle, headerRef, children }: SetupSectionProps) {
+/** One expandable step of the setup accordion; only one section is open at a
+ * time. The body stays mounted and animates open/closed via grid rows, so a
+ * closed section is visibility:hidden (out of the tab order and a11y tree). */
+function SetupSection({ id, index, title, summary, open, onToggle, children }: SetupSectionProps) {
   const isOpen = open === index
   const done = summary !== null
   return (
@@ -229,7 +231,6 @@ function SetupSection({ id, index, title, summary, open, onToggle, headerRef, ch
         type="button"
         className="setup-header"
         id={`${id}-header`}
-        ref={headerRef}
         aria-expanded={isOpen}
         aria-controls={`${id}-body`}
         onClick={() => onToggle(index)}
@@ -241,19 +242,22 @@ function SetupSection({ id, index, title, summary, open, onToggle, headerRef, ch
         {done && <span className="setup-summary">{summary}</span>}
         <ChevronDown size={15} className={`setup-chevron${isOpen ? ' up' : ''}`} aria-hidden="true" />
       </button>
-      <div className="setup-body" id={`${id}-body`} role="region" aria-labelledby={`${id}-header`} hidden={!isOpen}>
-        {children}
+      <div className="setup-body" id={`${id}-body`} role="region" aria-labelledby={`${id}-header`}>
+        <div className="setup-body-clip">
+          <div className="setup-body-pad">{children}</div>
+        </div>
       </div>
     </section>
   )
 }
 
 /**
- * First-run setup, one screen with three expandable sections that progress as
- * you choose: search model (recommended one preselected from the detected
- * hardware) -> OCR toggle (with a per-image cost measured on this machine) ->
- * folders to index. "Finish setup" enables once a model and at least one folder
- * are chosen; "Skip setup" installs no model at all.
+ * First-run setup, one screen with three expandable sections: search model
+ * (recommended one preselected from the detected hardware) -> OCR toggle (with
+ * a per-image cost measured on this machine) -> folders to index. Each
+ * section has a Next button, so exploring options never yanks the screen
+ * away. "Finish setup" enables once a model and at least one folder are
+ * chosen; "Skip setup" installs no model at all.
  */
 export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: OnboardingFlowProps) {
   const recommended = hardware?.recommended
@@ -265,8 +269,10 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
   const [folderInput, setFolderInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [ocrEst, setOcrEst] = useState<{ ms_per_image: number | null; provider: string | null } | null>(null)
-  const firstHeaderRef = useRef<HTMLButtonElement | null>(null)
-  useEffect(() => { firstHeaderRef.current?.focus() }, []) // one focused screen, not <body>
+  // focus the card itself on mount: a focused screen (not <body>) for
+  // keyboard users, without a focus ring around a random control
+  const cardRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => { cardRef.current?.focus() }, [])
   // hardware often arrives after first render: adopt its recommendation then,
   // but never override a model the user already picked by hand
   const chosenRef = useRef(false)
@@ -323,13 +329,13 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
 
   return (
     <div className="onboard">
-      <div className="onboard-card">
+      <div className="onboard-card" tabIndex={-1} ref={cardRef}>
         <div className="empty-icon"><Sparkles size={26} aria-hidden="true" /></div>
         <h1>Set up Sightline</h1>
         <p>
-          Three quick choices and you're searching your own files. The recommendation is based on
-          your hardware{hwLine && <span className="onboard-hw mono"> ({hwLine})</span>}. Everything
-          runs locally; nothing is uploaded anywhere.
+          Choose a search model and the folders to index. The recommendation is based on your
+          hardware{hwLine && <span className="onboard-hw mono"> ({hwLine})</span>}. Everything
+          runs on this machine; nothing is uploaded.
         </p>
 
         <div className="setup-sections">
@@ -340,7 +346,6 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
             summary={selectedOption ? `${selectedOption.label} · ${selectedOption.size}` : null}
             open={open}
             onToggle={setOpen}
-            headerRef={firstHeaderRef}
           >
             <fieldset className="model-options">
               <legend className="visually-hidden">Search model</legend>
@@ -353,7 +358,7 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
                       name="onboard-model"
                       value={o.id}
                       checked={selectedModel === o.id}
-                      onChange={() => { chosenRef.current = true; setModel(o.id); setOpen(1) }}
+                      onChange={() => { chosenRef.current = true; setModel(o.id) }}
                     />
                     <span className="model-option-main">
                       <span className="model-option-label">
@@ -371,7 +376,7 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
               <p className="onboard-reason"><Cpu size={13} aria-hidden="true" /> {recommended.reason}</p>
             )}
             {!hwLine && (
-              <p className="onboard-reason">We couldn't read this machine's hardware details, so the default model is selected. You can change it in Settings later.</p>
+              <p className="onboard-reason">We couldn't read this machine's hardware, so the default model is selected. You can change it later.</p>
             )}
 
             <div className="onboard-device">
@@ -382,6 +387,12 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
                 onChange={(v) => { chosenRef.current = true; setDevice(v as DeviceId) }}
                 options={Object.entries(DEVICE_LABELS).map(([v, l]) => ({ value: v, label: l }))}
               />
+            </div>
+
+            <div className="setup-next">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setOpen(1)}>
+                Next <ChevronRight size={14} aria-hidden="true" />
+              </button>
             </div>
           </SetupSection>
 
@@ -399,17 +410,21 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
                   type="checkbox"
                   checked={ocr}
                   aria-label="Read text in images (OCR)"
-                  onChange={(e) => { setOcr(e.target.checked); setOpen(2) }}
+                  onChange={(e) => setOcr(e.target.checked)}
                 />
                 <span className="switch-track" aria-hidden="true" />
               </label>
               <p className="setup-ocr-hint">
-                Also matches words visible in screenshots, scans and documents, not just visual
-                similarity. It adds indexing time per image
+                Matches words in screenshots, scans and documents, not just how things look.
                 {ocrEst?.ms_per_image != null
-                  ? <> — measured on this machine, about {Math.round(ocrEst.ms_per_image)} ms per image{ocrEst.provider === 'cpu' ? ' on CPU' : ''}, so 1,000 images add {fmtSpan(ocrEst.ms_per_image * 1000)}</>
-                  : <> — roughly a second per image on CPU</>}.
+                  ? <> Measured on this machine: about {Math.round(ocrEst.ms_per_image)} ms per image{ocrEst.provider === 'cpu' ? ' on CPU' : ''}, so 1,000 images add {fmtSpan(ocrEst.ms_per_image * 1000)} of indexing.</>
+                  : <> Expect roughly a second per image on CPU.</>}
               </p>
+            </div>
+            <div className="setup-next">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setOpen(2)}>
+                Next <ChevronRight size={14} aria-hidden="true" />
+              </button>
             </div>
           </SetupSection>
 
@@ -452,7 +467,7 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
                 aria-label="Folder path"
               />
               <button type="button" className="btn" onClick={addTyped} disabled={!folderInput.trim()}>
-                Add
+                Add folder
               </button>
               {isTauri() && (
                 <button type="button" className="btn" onClick={() => void onPickFolders().then(addFolders)}>
@@ -461,8 +476,7 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
               )}
             </div>
             <p className="setup-hint">
-              Chosen folders are indexed in the background when you finish. You can add more later
-              in Settings, under Library.
+              Indexed in the background once you finish. Add more later in Settings under Library.
             </p>
           </SetupSection>
         </div>
@@ -482,8 +496,8 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
           </button>
         </div>
         <p className="onboard-note">
-          Finishing downloads the chosen model to this machine and starts indexing the folders above.
-          Skip setup installs no model — you can pick one later in Settings, under Search quality.
+          Finish downloads the chosen model to this machine, then indexes the folders above.
+          Skip setup installs no model; you can pick one later in Settings under Search quality.
         </p>
       </div>
     </div>

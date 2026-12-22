@@ -21,15 +21,18 @@ test('screenshots', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
   await page.waitForTimeout(400)
   await shot(page, '01-onboarding-model')
-  // model chosen -> ocr section opens, with the measured per-image cost
+  // model chosen + Next -> ocr section opens, with the measured per-image cost
   await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await page.getByRole('button', { name: 'Next' }).click()
   await expect(page.getByText(/measured on this machine/i)).toBeVisible()
-  await page.waitForTimeout(200)
+  await page.waitForTimeout(450) // let the accordion animation settle
   await shot(page, '01b-onboarding-ocr')
-  // ocr answered -> folders section opens; finish enables once a folder is added
+  // ocr answered + Next -> folders section; finish enables once a folder is added
   await page.locator('.setup-ocr-row label.switch').click()
+  await page.getByRole('button', { name: 'Next' }).click()
+  await page.waitForTimeout(450)
   await page.getByLabel('Folder path').fill('/fixtures/photos')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'Add folder', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Finish setup' })).toBeEnabled()
   await page.waitForTimeout(200)
   await shot(page, '01c-onboarding-folders')

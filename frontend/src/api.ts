@@ -510,8 +510,10 @@ export const searchImageFile = (file: File, { topK = 100, signal }: { topK?: num
   })
 }
 
+// status "registered" (job_id null) means no model is installed yet: the folder
+// is only registered and gets indexed once a model is chosen
 export const indexFolder = (folderPath: string, ocr = true) =>
-  api<{ status: string; job_id: number }>('/index', { method: 'POST', body: { folder_path: folderPath, ocr } })
+  api<{ status: string; job_id: number | null }>('/index', { method: 'POST', body: { folder_path: folderPath, ocr } })
 
 export const removeFolder = (folderPath: string) => api<{ status: string; job_id?: number }>('/api/remove-folder', { method: 'POST', body: { folder_path: folderPath } })
 

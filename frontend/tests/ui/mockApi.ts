@@ -70,6 +70,7 @@ export interface MockOptions {
   pickFoldersResult?: string[] | null // what the multi-select picker returns (setup screen)
   ocrEstimateMs?: number | null // what /api/ocr-estimate reports (null = unmeasurable)
   noModel?: boolean // setup was skipped: model="" and nothing is loaded
+  registeredFolders?: string[] // folders registered but not indexed (no model): only meaningful with empty:true
   settingsPutFail?: number // first N PUT /api/settings fail with a 500
   weirdName?: boolean // rename the first row to a ~250-char emoji filename
 }
@@ -225,7 +226,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     gpu: { name: 'Fixture GPU 9070', vram_gb: 16 },
     cpu_cores: 20,
     ram_gb: 32,
-    indexed_folders: opts.empty ? [] : folders,
+    indexed_folders: opts.empty ? (opts.registeredFolders ?? []) : folders,
     dev_mode: true,
     boot_id: 'ui-test-boot',
     python_version: '3.12.10',

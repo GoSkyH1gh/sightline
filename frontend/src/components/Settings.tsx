@@ -117,6 +117,7 @@ interface SettingsProps {
   settings: SettingsData | null
   settingsError: { message: string } | null
   onRetrySettings: () => void
+  initialSection?: string
   hardware: OnboardingHardware | null
   onSave: (patch: SettingsPatch, opts?: { silent?: boolean }) => void
   onSwitchModel: (patch: { model: string; device: DeviceId }) => Promise<unknown>
@@ -151,12 +152,13 @@ interface SettingsProps {
 }
 
 export default function Settings({
-  settings, settingsError, onRetrySettings, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onFactoryReset, onCompact, onOpenDataDir,
+  settings, settingsError, onRetrySettings, initialSection, hardware, onSave, onSwitchModel, storage, storageError, onRefreshStorage, onReset, onFactoryReset, onCompact, onOpenDataDir,
   theme, onThemeChange, status, models, jobs, onDownloadModel, onDeleteModel, onCancelJob, onRetryJob,
   onClose, folders, onAddFolder, onRemoveFolder, onReindexFolder, folderInput, setFolderInput, folderInputRef,
   ocrOnIndex, setOcrOnIndex, onAddClick, onFindDuplicates,
 }: SettingsProps) {
-  const [section, setSection] = useState('library')
+  // remounts on every open, so initialSection applies per open
+  const [section, setSection] = useState(initialSection ?? 'library')
   const [busy, setBusy] = useState<BusyAction | null>(null)
   const [armed, setArmed] = useState(false)
   const [armedAll, setArmedAll] = useState(false)

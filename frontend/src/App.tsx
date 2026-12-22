@@ -194,6 +194,13 @@ export default function App() {
   const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number; src: 'results' | 'library' | 'other' } | null>(null)
   const [dupLive, setDupLive] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<string | null>(null)
+  // open Settings, optionally landing on a specific tab (e.g. 'model' when no
+  // search model is installed yet and the empty state sends the user there)
+  const openSettings = useCallback((section?: string) => {
+    setSettingsSection(section ?? null)
+    setSettingsOpen(true)
+  }, [])
   const [dupsOpen, setDupsOpen] = useState(false)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; item: FileRow } | null>(null)
   const [isDragging, setIsDragging] = useState(false)
@@ -621,9 +628,14 @@ export default function App() {
     if (folderBusyRef.current.has(path)) return
     folderBusyRef.current.add(path)
     try {
-      await api.indexFolder(path, ocr)
+      const r = await api.indexFolder(path, ocr)
       setFolderInput('')
-      toast.success('Indexing started in the background.')
+      if (r.status === 'registered') {
+        // no model installed yet: the folder is registered but nothing can index it
+        toast.info('Folder added. Choose a search model in Settings to start indexing it.')
+      } else {
+        toast.success('Indexing started in the background.')
+      }
       api.updateSettings({ onboarded: true }).then(setSettings).catch(() => {})
     } catch (e) {
       // the backend says why (e.g. can't index its own data folder) — show it
@@ -656,8 +668,12 @@ export default function App() {
     if (folderBusyRef.current.has(folder)) return
     folderBusyRef.current.add(folder)
     try {
-      await api.indexFolder(folder, ocrOnIndex)
-      toast.success('Re-indexing queued for this folder.')
+      const r = await api.indexFolder(folder, ocrOnIndex)
+      if (r.status === 'registered') {
+        toast.info('Choose a search model in Settings to start indexing this folder.')
+      } else {
+        toast.success('Re-indexing queued for this folder.')
+      }
     } catch {
       toast.error(`Couldn't re-index that folder. Check it's still there and try again.`)
     } finally {
@@ -689,10 +705,10 @@ export default function App() {
     if (api.isTauri()) void handlePickFolder()
     else {
       // no native picker in the browser: land on the Library section instead
-      setSettingsOpen(true)
+      openSettings('library')
       setTimeout(() => folderInputRef.current?.focus(), 60)
     }
-  }, [handlePickFolder])
+  }, [handlePickFolder, openSettings])
 
   const refreshJobs = useCallback(async () => {
     try {
@@ -1263,7 +1279,7 @@ export default function App() {
           </EmptyState>
         )
       }
-      return <OnboardingEmpty onChooseFolders={handleAddClick} noModel={!status?.model_loaded} onOpenSettings={() => setSettingsOpen(true)} />
+      return <OnboardingEmpty onChooseFolders={handleAddClick} noModel={!status?.model_loaded} foldersCount={folders.length} onOpenSettings={() => openSettings('model')} />
     }
     return (
       <>
@@ -1382,13 +1398,14 @@ export default function App() {
         onCancel={handleCancelJob}
         onStopAll={handleStopAll}
         onRetry={handleRetryJob}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettings()}
       />
 
       <div className="searchrow">
         <SearchBar
           initialQuery={search.query}
           disabled={!ready || !indexed}
+          disabledPlaceholder={!status?.model_loaded ? 'Choose a model in Settings first' : undefined}
           onSearch={runSearch}
           onClear={clearSearch}
           inputRef={searchInputRef}
@@ -1503,6 +1520,7 @@ export default function App() {
             settings={settings}
             settingsError={settingsError}
             onRetrySettings={() => setSettingsRetry((x) => x + 1)}
+            initialSection={settingsSection ?? 'library'}
             hardware={onboardHw}
             onSave={handleSaveSettings}
             onSwitchModel={handleSwitchModel}

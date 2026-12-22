@@ -1118,6 +1118,7 @@ input, select { font: inherit; color: inherit; }
 .boot-progress-hint { margin: 0; font-size: 12px; color: var(--text-3); }
 
 .onboard { display: grid; place-items: center; padding: 40px 16px; }
+@keyframes card-in { from { opacity: 0; transform: translateY(10px); } }
 .onboard-card {
   max-width: 560px;
   background: var(--bg-panel);
@@ -1125,7 +1126,11 @@ input, select { font: inherit; color: inherit; }
   border-radius: 12px;
   padding: 26px 28px;
   text-align: left;
+  animation: card-in 320ms ease both;
 }
+/* the card takes programmatic focus on mount so keyboard users land on the
+   screen, not <body> — no focus ring around the whole card for that */
+.onboard-card:focus { outline: none; }
 .onboard-card .empty-icon { margin-bottom: 10px; }
 .onboard-card h2 { margin: 0 0 6px; font-size: 18px; font-weight: 650; }
 .onboard-card > p { margin: 0 0 16px; color: var(--text-2); font-size: 13.5px; }
@@ -1275,6 +1280,7 @@ input, select { font: inherit; color: inherit; }
   font-size: 13.5px;
   font-weight: 600;
   text-align: left;
+  transition: background var(--dur) ease;
 }
 .setup-header:hover { background: var(--bg-panel); }
 .setup-badge {
@@ -1307,10 +1313,27 @@ input, select { font: inherit; color: inherit; }
 }
 .setup-chevron { flex: none; color: var(--text-3); transition: transform var(--dur) ease; }
 .setup-chevron.up { transform: rotate(180deg); }
-.setup-body { padding: 2px 14px 16px; background: var(--bg-panel); border-top: 1px solid var(--border); }
-.setup-body[hidden] { display: none; }
-.setup-body .model-options { margin-bottom: 10px; }
-.setup-body .onboard-device { margin-bottom: 2px; }
+/* Animated accordion body: grid-rows 0fr -> 1fr. A closed section is
+   visibility:hidden, so it leaves the tab order and the a11y tree; the global
+   prefers-reduced-motion rule collapses these transitions. */
+.setup-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows 260ms ease, opacity 180ms ease, visibility 0s linear 260ms;
+}
+.setup-section.open .setup-body {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition: grid-template-rows 260ms ease, opacity 220ms ease 40ms, visibility 0s;
+}
+.setup-body-clip { overflow: hidden; min-height: 0; }
+.setup-body-pad { padding: 2px 14px 16px; background: var(--bg-panel); border-top: 1px solid var(--border); }
+.setup-body-pad .model-options { margin-bottom: 10px; }
+.setup-body-pad .onboard-device { margin-bottom: 2px; }
+.setup-next { display: flex; justify-content: flex-end; margin-top: 12px; }
 
 .setup-ocr-row { display: flex; gap: 12px; align-items: flex-start; }
 .setup-ocr-hint { margin: 2px 0 0; font-size: 12.5px; color: var(--text-2); line-height: 1.5; }

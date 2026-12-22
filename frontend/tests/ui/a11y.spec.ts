@@ -270,7 +270,7 @@ test('primary button text contrast is >= 4.5:1 in both themes, including hover (
   // the setup screen's primary button is enabled once a folder is added
   await page.locator('#setup-folders-header').click()
   await page.getByLabel('Folder path').fill('/photos/x')
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('button', { name: 'Add folder', exact: true }).click()
   const btn = page.getByRole('button', { name: 'Finish setup' })
   await expect(btn).toBeEnabled()
   const ratio = () => btn.evaluate((el) => {
