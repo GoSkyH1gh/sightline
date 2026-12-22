@@ -26,7 +26,7 @@ import ContextMenu from './components/ContextMenu'
 
 import Select from './components/Select'
 
-import { monthLabel } from './format'
+import { jobStatusText, monthLabel } from './format'
 
 import { OnboardingEmpty, OnboardingFlow, NoResults, NoSimilarResults, SearchIdle, BackendDown, BootScreen, ErrorBanner, EmptyState } from './components/States'
 
@@ -624,6 +624,12 @@ export default function App() {
 
   const folderBusyRef = useRef<Set<string>>(new Set())
 
+  const refreshJobs = useCallback(async () => {
+    try {
+      setJobs(await api.getJobs())
+    } catch { /* next poll retries */ }
+  }, [])
+
   const handleAddFolder = useCallback(async (path: string, ocr = true) => {
     if (folderBusyRef.current.has(path)) return
     folderBusyRef.current.add(path)
@@ -637,6 +643,7 @@ export default function App() {
         toast.success('Indexing started in the background.')
       }
       api.updateSettings({ onboarded: true }).then(setSettings).catch(() => {})
+      void refreshJobs() // status pill must not sit on "Idle" until the next poll
     } catch (e) {
       // the backend says why (e.g. can't index its own data folder) — show it
       const msg = (e as Error)?.message
@@ -646,7 +653,7 @@ export default function App() {
     } finally {
       folderBusyRef.current.delete(path)
     }
-  }, [])
+  }, [refreshJobs])
 
   const handleRemoveFolder = useCallback(async (folder: string) => {
     if (folderBusyRef.current.has(folder)) return
@@ -710,12 +717,6 @@ export default function App() {
     }
   }, [handlePickFolder, openSettings])
 
-  const refreshJobs = useCallback(async () => {
-    try {
-      setJobs(await api.getJobs())
-    } catch { /* next poll retries */ }
-  }, [])
-
   // ------------------------------------------------------------------ model & onboarding
 
   const switchBusyRef = useRef(false)
@@ -728,13 +729,14 @@ export default function App() {
       setSettings(r.settings)
       setModels((m) => (m ? { ...m, active: r.settings.model, models: m.models.map((x) => ({ ...x, active: x.id === r.settings.model })) } : m))
       toast.success('Model switch queued. Your folders will be re-indexed with the new model.')
+      void refreshJobs() // show the download/switch on the status pill right away
     } catch (e) {
       toast.error(`Couldn't switch the model. Try again in a moment.`)
       throw e
     } finally {
       switchBusyRef.current = false
     }
-  }, [])
+  }, [refreshJobs])
 
   const handlePickFolders = useCallback(async (): Promise<string[]> => {
     try {
@@ -766,12 +768,13 @@ export default function App() {
       } else {
         setSettings(await api.updateSettings({ onboarded: true }))
       }
+      void refreshJobs() // status pill reflects the queued model/index jobs immediately
       return true
     } catch (e) {
       toast.error(`Could not save setup: ${(e as Error).message}`)
       return false
     }
-  }, [settings])
+  }, [settings, refreshJobs])
 
   const jobBusyRef = useRef<Set<string>>(new Set())
   // same job + same action within a second = a double-click, not two commands
@@ -1249,11 +1252,8 @@ export default function App() {
   const runningJob = activeJobs.find((j) => j.status === 'running')
   let statusText = 'Idle'
   if (runningJob) {
-    statusText = runningJob.phase === 'paused'
-      ? 'Paused'
-      : runningJob.total > 0
-        ? `Indexing ${runningJob.processed} of ${runningJob.total}`
-        : 'Indexing'
+    // phase-aware: a model download/load says so instead of "Indexing 1 of 1"
+    statusText = jobStatusText(runningJob)
   } else if (activeJobs.length > 0) {
     statusText = `${activeJobs.length} job${activeJobs.length === 1 ? '' : 's'} queued`
   } else if (failedJobs.length > 0) {

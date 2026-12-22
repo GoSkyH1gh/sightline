@@ -50,6 +50,7 @@ export interface MockOptions {
   onboarded?: boolean
   empty?: boolean // no folders indexed at all (first run after skip)
   indexing?: { phase?: string; processed?: number; total?: number } | null
+  modelJob?: { phase?: string; label?: string; processed?: number; total?: number; status?: 'pending' | 'running' } | null // a switch_model/download_model job in flight
   jobs?: unknown[]
   models?: unknown[] // ModelInfo[] overrides
   hardwareFail?: boolean
@@ -237,8 +238,17 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
   if (opts.indexing) {
     jobs.push({
       id: 1, type: 'index_folder', payload: { folder_path: folders[0] ?? '/fixtures/photos' },
-      status: 'running', phase: opts.indexing.phase ?? 'Indexing', total: opts.indexing.total ?? 23,
+      status: 'running', phase: opts.indexing.phase ?? 'Indexing', phase_args: null, total: opts.indexing.total ?? 23,
       processed: opts.indexing.processed ?? 5, error: null, created_at: '2026-12-21T10:00:00', updated_at: '2026-12-21T10:01:00',
+    })
+  }
+  if (opts.modelJob) {
+    jobs.push({
+      id: 2, type: 'switch_model', payload: { model: 'clip-ViT-L-14', device: 'auto' },
+      status: opts.modelJob.status ?? 'running', phase: opts.modelJob.phase ?? 'downloading',
+      phase_args: JSON.stringify({ label: opts.modelJob.label ?? 'Highest quality' }),
+      total: opts.modelJob.total ?? 1_700_000_000, processed: opts.modelJob.processed ?? 120_000_000,
+      error: null, created_at: '2026-12-21T10:00:00', updated_at: '2026-12-21T10:01:00',
     })
   }
   const models = {
@@ -449,7 +459,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       const nextJobId = 90 + state.jobs.length
       if (body.model) state.settings.model = body.model
       if (body.device) state.settings.device = body.device
-      state.jobs.push({ id: nextJobId, type: 'switch_model', payload: body, status: 'pending', phase: 'Queued', total: 0, processed: 0, error: null, created_at: '', updated_at: '' })
+      state.jobs.push({ id: nextJobId, type: 'switch_model', payload: body, status: 'pending', phase: 'Queued', phase_args: null, total: 0, processed: 0, error: null, created_at: '', updated_at: '' })
       return json(route, { status: 'queued', job_id: nextJobId, settings: state.settings })
     }
     if (p === '/api/ocr-estimate' && method === 'POST') {
@@ -486,7 +496,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
         return json(route, { status: 'registered', job_id: null })
       }
       const id = state.jobs.length + 1
-      state.jobs.push({ id, type: 'index_folder', payload: body, status: 'running', phase: 'Scanning', total: 23, processed: 0, error: null, created_at: '', updated_at: '' })
+      state.jobs.push({ id, type: 'index_folder', payload: body, status: 'running', phase: 'Scanning', phase_args: null, total: 23, processed: 0, error: null, created_at: '', updated_at: '' })
       const f = state.status.indexed_folders as string[]
       if (!f.includes(folderPath)) f.push(folderPath)
       state.status.indexed = true
@@ -513,7 +523,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       if (action === 'cancel' && job) job.status = 'cancelled'
       if (action === 'retry') {
         const nid = 100 + state.jobs.length
-        state.jobs.push({ id: nid, type: job?.type ?? 'index_folder', payload: job?.payload ?? {}, status: 'pending', phase: 'Queued', total: 0, processed: 0, error: null, created_at: '', updated_at: '' })
+        state.jobs.push({ id: nid, type: job?.type ?? 'index_folder', payload: job?.payload ?? {}, status: 'pending', phase: 'Queued', phase_args: null, total: 0, processed: 0, error: null, created_at: '', updated_at: '' })
         return json(route, { status: 'queued', job_id: nid })
       }
       return json(route, { status: 'ok', job_id: id })

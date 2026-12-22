@@ -243,6 +243,26 @@ test('no model but a folder is registered: empty state sends the user to the Sea
   await expect(page.getByText('Folder added. Choose a search model in Settings to start indexing it.')).toBeVisible({ timeout: 10_000 })
 })
 
+test('status pill shows a model download with byte progress, not "indexing"', async ({ page }) => {
+  await installMock(page, { onboarded: true, modelJob: { phase: 'downloading', label: 'Highest quality', processed: 120_000_000, total: 1_700_000_000 } })
+  await page.goto('/')
+  const pill = page.locator('.index-status')
+  await expect(pill).toBeVisible({ timeout: 15_000 })
+  await expect(pill).toHaveText('Downloading model Highest quality: 120.0 MB of 1.7 GB')
+})
+
+test('status pill says Loading model while the model loads into memory', async ({ page }) => {
+  await installMock(page, { onboarded: true, modelJob: { phase: 'loading-model' } })
+  await page.goto('/')
+  await expect(page.locator('.index-status')).toHaveText('Loading model', { timeout: 15_000 })
+})
+
+test('status pill shows queued jobs instead of sitting on Idle', async ({ page }) => {
+  await installMock(page, { onboarded: true, modelJob: { status: 'pending' } })
+  await page.goto('/')
+  await expect(page.locator('.index-status')).toHaveText('1 job queued', { timeout: 15_000 })
+})
+
 test('setup in the desktop shell: Browse folders multi-picks and finish indexes each folder', async ({ page }) => {
   const backend = await installMock(page, {
     onboarded: false, noModel: true, empty: true, tauri: true,
@@ -268,6 +288,8 @@ test('setup in the desktop shell: Browse folders multi-picks and finish indexes 
   await page.locator('#setup-folders-header').click()
   await page.getByRole('button', { name: 'Finish setup' }).click()
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible({ timeout: 15_000 })
+  // the status pill reflects the queued work right away, not "Idle"
+  await expect(page.locator('.index-status')).toContainText('0 of 23')
   // indexing is kicked off after the settings save, so poll for both posts
   await expect.poll(
     () => (backend.state.jobs as { type: string; payload: { folder_path?: string } }[])

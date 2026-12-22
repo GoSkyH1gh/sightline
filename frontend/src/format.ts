@@ -20,6 +20,9 @@ export const PHASE_LABELS: Record<string, string> = {
   processing: 'Processing files',
   saving: 'Saving the index',
   ocr: 'Reading text in images',
+  downloading: 'Downloading model',
+  Downloaded: 'Model downloaded',
+  'loading-model': 'Loading model',
   paused: 'Paused',
   done: 'Done',
   failed: 'Failed',
@@ -40,6 +43,27 @@ export const phaseLabel = (phase: string, phaseArgs?: string | null): string => 
     return `Downloading ${args.label}…`
   }
   return PHASE_LABELS[phase] ?? phase
+}
+
+/** One-line status-pill text for a running job: what is actually happening
+ * right now (downloading/loading a model is not "indexing"). */
+export const jobStatusText = (j: { type: string; phase: string; phase_args: string | null; total: number; processed: number }): string => {
+  if (j.phase === 'paused') return 'Paused'
+  if (j.type === 'download_model' || j.type === 'switch_model') {
+    if (j.phase === 'downloading') {
+      let label = ''
+      try {
+        const a = JSON.parse(j.phase_args || 'null') as { label?: unknown } | null
+        if (a && typeof a.label === 'string') label = ` ${a.label}`
+      } catch { /* phase_args are best-effort */ }
+      return j.total > 0
+        ? `Downloading model${label}: ${fmtBytes(j.processed)} of ${fmtBytes(j.total)}`
+        : `Downloading model${label}…`
+    }
+    return phaseLabel(j.phase, j.phase_args)
+  }
+  const label = phaseLabel(j.phase, j.phase_args)
+  return j.total > 0 ? `${label} ${j.processed} of ${j.total}` : label
 }
 
 /** File extension of a path, lowercased; dotfiles ('.jpg') count as extensionless,

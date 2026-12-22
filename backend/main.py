@@ -492,6 +492,10 @@ async def startup_event():
         prev_device = payload.get("prev_device", "auto")
         try:
             _ensure_model_downloaded(name, q)  # downloads first if not cached, with progress
+            # loading a 1.7 GB model takes a while: say so instead of leaving
+            # the phase stuck on "downloading" with processed == total
+            job_id = q.snapshot().get("job_id")
+            q.progress(job_id, phase="loading-model", args={"label": settings_mod.label_for_id(name)})
             if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
                 from testing import FakeModel
                 new_model = FakeModel(name=name)
