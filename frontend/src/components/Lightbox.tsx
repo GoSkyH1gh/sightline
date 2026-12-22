@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch, Copy, Trash2, ZoomIn } from 'lucide-react'
+import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch, ImageDown, Trash2, ZoomIn } from 'lucide-react'
 
 import { imageUrl, blobUseStartKey, blobUseEndKey, getFile } from '../api'
 
@@ -20,7 +20,7 @@ interface LightboxProps {
   onNavigate: (index: number) => void
   onSimilar?: ItemHandler
   onReveal?: ItemHandler
-  onCopyPath?: ItemHandler
+  onCopyImage?: (item: LightboxItem, src: string | null) => void
   onRemoveFromIndex?: ItemHandler
 }
 
@@ -30,7 +30,7 @@ interface LightboxProps {
  * closes and focus returns to the thumbnail that opened it. The details bar
  * shows name (top), date, dimensions, folder and file size.
  */
-export default function Lightbox({ items, index, onClose, onNavigate, onSimilar, onReveal, onCopyPath, onRemoveFromIndex }: LightboxProps) {
+export default function Lightbox({ items, index, onClose, onNavigate, onSimilar, onReveal, onCopyImage, onRemoveFromIndex }: LightboxProps) {
   const [src, setSrc] = useState<string | null>(null)
   const [loadedFor, setLoadedFor] = useState<string | null>(null)
   const [loadErrorFor, setLoadErrorFor] = useState<string | null>(null)
@@ -177,9 +177,9 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
         >
           <ZoomIn size={15} />
         </button>
-        <button type="button" className="icon-btn" aria-label="Copy path" title="Copy path"
-          onClick={() => onCopyPath?.(item)}>
-          <Copy size={15} />
+        <button type="button" className="icon-btn" aria-label="Copy picture" title="Copy picture to the clipboard"
+          onClick={() => onCopyImage?.(item, src)}>
+          <ImageDown size={15} />
         </button>
         <button type="button" className="icon-btn" aria-label="Find similar images" title="Find similar images"
           onClick={() => onSimilar?.(item)}>

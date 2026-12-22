@@ -99,11 +99,21 @@ test.describe('viewer at 150% display scaling', () => {
 // Phase 3 viewer upgrade (VISION.md): full details (name, date, folder, size),
 // the four actions, and Z / click to toggle 100% zoom with panning contained.
 
-test('viewer shows folder and file size in the details and offers copy path + remove from index', async ({ page }) => {
+test('viewer shows folder and file size in the details and offers copy picture + remove from index', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await installMock(page, { onboarded: true })
   await page.goto('/')
   const dialog = await openViewerFromSearch(page, 'photo')
-  await expect(dialog.getByRole('button', { name: 'Copy path' })).toBeVisible()
+  await expect(dialog.locator('img')).toBeVisible()
+  // the viewer copies the image itself, not the path (path stays in the
+  // right-click menu on the grid and in the visible path bar)
+  await expect(dialog.getByRole('button', { name: 'Copy picture' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Copy path' })).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Copy picture' }).click()
+  await expect.poll(async () => await page.evaluate(async () => {
+    const items = await navigator.clipboard.read()
+    return items.some((i) => i.types.includes('image/png'))
+  }), 'clipboard holds a PNG image').toBe(true)
   await expect(dialog.getByRole('button', { name: 'Remove from index' })).toBeVisible()
   // meta bar carries date, dimensions, folder and size (from /api/file)
   const meta = dialog.locator('.lightbox-meta')

@@ -833,6 +833,34 @@ export default function App() {
     }
   }, [])
 
+  // Copy the image itself (as PNG) to the clipboard. If the webview refuses
+  // image writes, fall back to the file path so the action never dead-ends.
+  const handleCopyImage = useCallback(async (item: Pick<FileRow, 'image_path'>, src?: string | null) => {
+    try {
+      const url = src ?? await api.imageUrl(item.image_path)
+      const blob = await (await fetch(url)).blob()
+      const bmp = await createImageBitmap(blob)
+      const canvas = document.createElement('canvas')
+      canvas.width = bmp.width
+      canvas.height = bmp.height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('Canvas 2D is unavailable.')
+      ctx.drawImage(bmp, 0, 0)
+      bmp.close()
+      const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+      if (!png) throw new Error('Could not encode the image as PNG.')
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+      toast.success('Picture copied to the clipboard.')
+    } catch {
+      try {
+        await navigator.clipboard.writeText(item.image_path)
+        toast.info('Could not copy the image itself, so the file path was copied instead.')
+      } catch {
+        toast.error('Could not copy the picture.')
+      }
+    }
+  }, [])
+
   const handleRemoveFromIndex = useCallback(async (item: Pick<FileRow, 'image_path'>) => {
     if (removedPathsRef.current.has(item.image_path)) return // double-click sends one request
     removedPathsRef.current.add(item.image_path)
@@ -1523,7 +1551,7 @@ export default function App() {
           onNavigate={(i) => setLightbox((l) => (l ? { ...l, index: i } : l))}
           onSimilar={(item) => { setLightbox(null); handleSimilar(item) }}
           onReveal={handleReveal}
-          onCopyPath={handleCopyPath}
+          onCopyImage={handleCopyImage}
           onRemoveFromIndex={(item) => { setLightbox(null); void handleRemoveFromIndex(item) }}
         />
       )}
