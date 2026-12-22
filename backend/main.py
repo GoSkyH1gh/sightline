@@ -905,7 +905,7 @@ async def list_files(folder: Optional[str] = None,
     offset = max(0, offset)
     if kind is not None and kind not in ("image", "doc"):
         raise HTTPException(status_code=400, detail="Pick a file type from the Type filter.")
-    if month is not None and not re.match(r"^\d{4}-\d{2}$", month):
+    if month is not None and not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", month):
         raise HTTPException(status_code=400, detail="Choose a month from the Month filter.")
     if folder:
         folder = _norm_path(folder)

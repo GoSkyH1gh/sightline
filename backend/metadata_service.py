@@ -9,7 +9,12 @@ from typing import Optional
 def _gps_to_float(value, ref) -> Optional[float]:
     """Convert EXIF GPS rational triplets + reference to decimal degrees."""
     try:
-        d, m, s = [float(x) for x in value]
+        def _num(x):
+            # some writers hand rationals over as (numerator, denominator)
+            if isinstance(x, (tuple, list)) and len(x) == 2:
+                return float(x[0]) / float(x[1])
+            return float(x)
+        d, m, s = [_num(x) for x in value]
         deg = d + m / 60.0 + s / 3600.0
         if ref and str(ref).upper().startswith("S") or str(ref).upper().startswith("W"):
             deg = -deg

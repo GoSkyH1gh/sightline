@@ -63,6 +63,7 @@ export interface MockOptions {
   failOnce401?: string // path prefix that returns 401 exactly once (exercises token refresh+retry)
   burst401?: number // first request to each of the first N distinct paths gets a 401 once — a concurrent 401 burst
   thumbCorruptOnce?: boolean // first /api/thumb response is garbage bytes (img decode fails once)
+  trashFail?: number // first N trashed paths come back in `failed` (partial trash failure)
 }
 
 interface Row {
@@ -234,7 +235,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     })),
   }
 
-  const state = { settings, status, jobs, models, files, rows, down: false, fails: {} as Record<string, number>, tokenFetches: 0, burstPaths: new Set<string>(), thumbHits: 0 }
+  const state = { settings, status, jobs, models, files, rows, down: false, fails: {} as Record<string, number>, tokenFetches: 0, burstPaths: new Set<string>(), thumbHits: 0, requests: [] as string[] }
 
   const backend: MockBackend = {
     state,
@@ -290,6 +291,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     if (method === 'POST' || method === 'PUT') {
       try { body = JSON.parse(route.request().postData() || '{}') as Record<string, unknown> } catch { /* form data etc. */ }
     }
+    state.requests.push(`${method} ${p}${Object.keys(body).length ? ` ${JSON.stringify(body)}` : ''}`)
 
     if (p === '/dev/token') {
       state.tokenFetches += 1
@@ -491,11 +493,14 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     }
     if (p === '/api/trash' && method === 'POST') {
       const paths = Array.isArray(body.paths) ? (body.paths as string[]) : []
-      for (const pth of paths) {
+      const nFail = opts.trashFail ?? 0
+      const failed = paths.slice(0, nFail).map((fp) => ({ path: fp, error: "Couldn't move this file to the recycle bin" }))
+      const ok = paths.slice(nFail)
+      for (const pth of ok) {
         const i = state.rows.findIndex((r) => r.image_path === pth)
         if (i >= 0) state.rows.splice(i, 1)
       }
-      return json(route, { trashed: paths, deleted: [], failed: [] })
+      return json(route, { trashed: ok, deleted: [], failed })
     }
     if (p === '/api/show-in-folder' || p === '/api/reveal-data-dir') return json(route, { status: 'ok' })
     if (p === '/api/reset' || p === '/api/compact') return json(route, { status: 'queued' })
