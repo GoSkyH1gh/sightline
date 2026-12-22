@@ -773,3 +773,46 @@ def test_boot_reconciles_orphan_vectors(dev, photo_folder):
     orphans_left = remaining - rows_left - main.indexer.tombstones
     assert orphans_left == set(), orphans_left
     assert main.indexer.tombstones, "orphan vectors should be tombstoned"
+
+
+def test_transaction_nesting_and_early_commit_are_rejected(dev):
+    """db.transaction() must not nest, and execute(commit=True) inside an open tx
+    must refuse (it would commit the caller's transaction early)."""
+    c, main, _ = dev
+    db = main.db
+    with db.transaction():
+        db.execute("INSERT INTO settings (key, value) VALUES ('k21', '1')", commit=False)
+        raised = False
+        try:
+            db.execute("INSERT INTO settings (key, value) VALUES ('k22', '2')", commit=True)
+        except RuntimeError:
+            raised = True
+        assert raised, "commit=True inside a tx must raise"
+        raised = False
+        try:
+            with db.transaction():
+                pass
+        except RuntimeError:
+            raised = True
+        assert raised, "nested transaction() must raise"
+    db.execute("DELETE FROM settings WHERE key IN ('k21', 'k22')")
+
+
+def test_watcher_flush_after_remove_watch_never_enqueues(dev, tmp_path, monkeypatch):
+    """remove-watch racing a pending debounce flush must not resurrect the folder."""
+    c, main, _ = dev
+    h = _auth(main)
+    import watcher as watcher_mod
+    folder = tmp_path / "watched"
+    folder.mkdir()
+    make_image(folder / "a.jpg")
+    _index_folder(c, h, folder)
+    w = main.watcher
+    assert w is not None
+    w.add_watch(str(folder))
+    # simulate a pending debounce firing while the watch is removed mid-flush
+    w._schedule(str(folder))
+    w.remove_watch(str(folder))
+    w._flush(str(folder))  # must see the watch gone and enqueue nothing
+    jobs = [j for j in c.get("/api/jobs", headers=h).json() if j["type"] == "index_folder" and j["status"] in ("pending", "running")]
+    assert jobs == [], jobs

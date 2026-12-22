@@ -158,26 +158,29 @@ class FolderWatcher:
             t.start()
 
     def _flush(self, folder_str: str):
+        # one critical section for cancel + check + enqueue: remove_watch takes
+        # the same lock, so a folder removed mid-flush can never be re-indexed
+        # (lock order _debounce_lock -> db.lock, consistent everywhere)
         with self._debounce_lock:
-            self._timers.pop(folder_str, None)
-            still_watched = folder_str in self.watches
-        if not still_watched:
-            # the watch was removed while this debounce timer was pending; the
-            # root must not be re-indexed (or resurrected) after removal
-            return
-        if self.queue is None:
-            print(f"[watcher] Change in {folder_str} (no queue attached, skipping)")
-            return
-        # enqueue first: the dedup is atomic under the db lock, so a change
-        # landing exactly as a job is claimed can't be dropped. If a job is
-        # already queued/running for this root, its scan may have happened
-        # before this change, so mark the root dirty and re-check when the job
-        # finishes instead.
-        _, created = self.queue.enqueue("index_folder", {"folder_path": folder_str})
-        if not created:
-            with self._debounce_lock:
+            popped = self._timers.pop(folder_str, None)
+            if popped is not None:
+                popped.cancel()  # don't leave a replacement timer armed (double flush)
+            if folder_str not in self.watches:
+                # the watch was removed while this debounce timer was pending; the
+                # root must not be re-indexed (or resurrected) after removal
+                return
+            if self.queue is None:
+                print(f"[watcher] Change in {folder_str} (no queue attached, skipping)")
+                return
+            # enqueue first: the dedup is atomic under the db lock, so a change
+            # landing exactly as a job is claimed can't be dropped. If a job is
+            # already queued/running for this root, its scan may have happened
+            # before this change, so mark the root dirty and re-check when the job
+            # finishes instead.
+            _, created = self.queue.enqueue("index_folder", {"folder_path": folder_str})
+            if not created:
                 self._dirty.add(folder_str)
-            return
+                return
         print(f"[watcher] Change detected in {folder_str}, enqueueing re-index")
 
     def flush_dirty(self):

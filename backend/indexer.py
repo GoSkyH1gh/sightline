@@ -497,9 +497,13 @@ class ImageIndexer:
             # vanished from disk (a move within the folder). A cross-folder duplicate
             # (same content in another folder) must keep the original row.
             if src["path"] in owned_by_path and src["path"] not in current_disk:
-                with self.db.transaction():
-                    self.remove_vector_ids([src_id], commit=False)
-                    self.db.delete_file_ids([src_id], commit=False)
+                # global lock order is indexer.lock -> db.lock (remove_vector_ids
+                # takes self.lock): acquiring db.lock first and self.lock inside
+                # deadlocks against any indexer.lock -> db.transaction() path
+                with self.lock:
+                    with self.db.transaction():
+                        self.remove_vector_ids([src_id], commit=False)
+                        self.db.delete_file_ids([src_id], commit=False)
 
         # unreadable files keep their rows — they still exist on disk
         for p in unreadable:

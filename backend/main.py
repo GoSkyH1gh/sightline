@@ -696,9 +696,8 @@ async def get_thumb(path: str):
                         headers={"Cache-Control": "public, max-age=86400, immutable"})
 
 
-@app.get("/status")
-async def get_status():
-    hw = await asyncio.to_thread(hardware.detect_cached)
+def _status_sync() -> dict:
+    hw = hardware.detect_cached()
     saved = settings_mod.load_all(db)
     resolved = hardware.resolve_device(saved.get("device", "auto"), hw)
     return {
@@ -718,10 +717,17 @@ async def get_status():
     }
 
 
+@app.get("/status")
+async def get_status():
+    # off the event loop: these read the shared write conn, which blocks while
+    # a write transaction holds db.lock — polling must never freeze the API
+    return await asyncio.to_thread(_status_sync)
+
+
 @app.get("/api/hardware")
 async def get_hardware(refresh: bool = False):
     hw = await asyncio.to_thread(hardware.detect_cached, refresh)
-    saved = settings_mod.load_all(db)
+    saved = await asyncio.to_thread(settings_mod.load_all, db)
     return {
         **hw,
         "recommended": hardware.recommend(hw),
@@ -823,14 +829,12 @@ async def delete_model_api(request: ModelPatch):
 
 @app.get("/progress")
 async def get_progress():
-    snap = queue.snapshot()
-    snap["num_images"] = indexer.num_images()
-    return snap
+    return await asyncio.to_thread(lambda: {**queue.snapshot(), "num_images": indexer.num_images()})
 
 
 @app.get("/api/jobs")
 async def get_jobs():
-    return queue.db.list_jobs(50)
+    return await asyncio.to_thread(queue.db.list_jobs, 50)
 
 
 @app.post("/api/jobs/{job_id}/pause")
@@ -921,7 +925,10 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, 
                           folder_paths: Optional[List[str]] = None):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="Nothing is indexed yet. Add a folder to start.")
-    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    # take the decode slot BEFORE buffering the body: N simultaneous uploads
+    # must not each buffer up to 25 MB while waiting for the semaphore
+    async with _decode_sem:
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Image too large (max 25 MB)")
     if not content:
@@ -929,8 +936,7 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, 
     try:
         # decode off the event loop: a 60 MP image allocates ~180 MB and would
         # freeze every other API call for seconds
-        async with _decode_sem:
-            image = await asyncio.to_thread(_decode_image, content)
+        image = await asyncio.to_thread(_decode_image, content)
     except Exception:
         raise HTTPException(status_code=400, detail="That file is not a readable image")
     try:
@@ -1076,13 +1082,18 @@ class SettingsPatch(BaseModel):
     settings: dict
 
 
-@app.get("/api/settings")
-async def get_settings():
+def _get_settings_sync() -> dict:
     # model/device options are static config; include them so the onboarding
     # screen can render even if /api/hardware (dxdiag etc.) is slow or fails
     return {**settings_mod.load_all(db),
             "model_options": settings_mod.MODEL_OPTIONS,
             "device_options": settings_mod.DEVICE_OPTIONS}
+
+
+@app.get("/api/settings")
+async def get_settings():
+    # off the event loop: load_all does one SELECT per key on the shared conn
+    return await asyncio.to_thread(_get_settings_sync)
 
 
 @app.put("/api/settings")

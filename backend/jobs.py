@@ -77,6 +77,7 @@ class JobQueue:
 
     def stop(self) -> None:
         self._stop = True
+        self._cancel_requested = True  # a running job aborts at its next checkpoint
         self._wake.set()
         self._resume.set()
         # unpause any running job so it doesn't block in wait_if_paused forever

@@ -64,6 +64,7 @@ export interface MockOptions {
   burst401?: number // first request to each of the first N distinct paths gets a 401 once — a concurrent 401 burst
   thumbCorruptOnce?: boolean // first /api/thumb response is garbage bytes (img decode fails once)
   imageCorruptOnce?: boolean // first /image response is garbage bytes (lightbox img decode fails once)
+  imageDelay?: number // ms to hold /image responses (exercises abort/inflight behaviour; use instead of page.route, which bypasses this mock)
   trashFail?: number // first N trashed paths come back in `failed` (partial trash failure)
   pickFolderResult?: string | null // what the native folder picker returns (null = user cancelled)
   settingsPutFail?: number // first N PUT /api/settings fail with a 500
@@ -98,6 +99,7 @@ export interface MockBackend {
     models: Record<string, unknown>
     files: FixtureEntry[]
     rows: Row[]
+    requests: string[]
   }
   setJobs(jobs: Record<string, unknown>[]): void
   setStatus(patch: Record<string, unknown>): void
@@ -529,6 +531,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     if (p === '/api/thumb' || p === '/image') {
       const corrupt = (p === '/api/thumb' && opts.thumbCorruptOnce === true && state.thumbHits++ === 0)
         || (p === '/image' && opts.imageCorruptOnce === true && state.imageHits++ === 0)
+      if (p === '/image' && opts.imageDelay) await new Promise((r) => setTimeout(r, opts.imageDelay))
       return serveMedia(route, url, corrupt)
     }
     if (p === '/api/render') return serveMedia(route, url)

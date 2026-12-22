@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { X, ChevronLeft, ChevronRight, FolderOpen, FileText } from 'lucide-react'
 
-import { getFile, renderUrl, thumbUrl, blobUseStart, blobUseEnd } from '../api'
+import { getFile, renderUrl, thumbUrl, blobUseStartKey, blobUseEndKey } from '../api'
 import { extOf } from '../format'
 import type { FileRow } from '../api'
 import type { ItemHandler } from './PhotoGrid'
@@ -30,7 +30,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
   const [loadErrorFor, setLoadErrorFor] = useState<string | null>(null)
   const attemptsRef = useRef(0)
   const loadRef = useRef<() => void>(() => {})
-  const cancelledRef = useRef(false)
+  const reloadRef = useRef<() => void>(() => {})
   const closeRef = useRef<HTMLButtonElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
 
@@ -44,27 +44,42 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
     }
   }, [])
 
+  const runRef = useRef(0)
+  const heldRef = useRef<string | null>(null)
+  const release = () => { if (heldRef.current) { blobUseEndKey(heldRef.current); heldRef.current = null } }
+  const loadedForRef = useRef<string | null>(loadedFor)
+  useEffect(() => { loadedForRef.current = loadedFor }) // declared before the load effect so it reads fresh
+  // one media controller per viewer, aborted only on unmount (see Lightbox)
+  const mediaAcRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const ac = new AbortController()
+    mediaAcRef.current = ac
+    return () => ac.abort()
+  }, [])
   useEffect(() => {
     closeRef.current?.focus()
     const key = `${item.image_path}|${page}`
-    cancelledRef.current = false
-    if (loadedFor === key) return
+    const run = ++runRef.current
+    if (loadedForRef.current === key) return
     attemptsRef.current = 0
+    // must match the blob-cache key exactly: /api/render|path|page|width
+    const blobKey = isPdf ? `/api/render|${item.image_path}|${page}|1400` : `/api/thumb|${item.image_path}`
     const load = () => {
       const force = attemptsRef.current > 0
-      const p = isPdf ? renderUrl(item.image_path, page, 1400, undefined, force) : thumbUrl(item.image_path, undefined, force)
-      const endpoint = isPdf ? '/api/render' : '/api/thumb'
+      const p = isPdf ? renderUrl(item.image_path, page, 1400, mediaAcRef.current?.signal, force) : thumbUrl(item.image_path, mediaAcRef.current?.signal, force)
       p.then((u) => {
-        if (cancelledRef.current) return
-        blobUseStart(endpoint, item.image_path)
+        if (run !== runRef.current) return
+        blobUseStartKey(blobKey)
+        heldRef.current = blobKey
         setSrc(u)
         setLoadedFor(key)
-      }).catch(() => { if (!cancelledRef.current) { setLoadErrorFor(key); setLoadedFor(key) } })
+      }).catch(() => { if (run === runRef.current) { setLoadErrorFor(key); setLoadedFor(key) } })
     }
     loadRef.current = load
+    reloadRef.current = () => { attemptsRef.current = 0; setLoadErrorFor(null); setSrc(null); setLoadedFor(null); load() }
     load()
-    return () => { cancelledRef.current = true }
-  }, [item, page, isPdf, loadedFor])
+    return () => { release() }
+  }, [item, page, isPdf])
 
   const loadError = loadErrorFor === `${item.image_path}|${page}`
 
@@ -152,17 +167,17 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
         <div className="lightbox-stage doc-stage">
           {loadedFor === `${item.image_path}|${page}` && src
             ? <img src={src} alt={`${item.image_path} page ${page}`} draggable={false}
-                onLoad={() => blobUseEnd(isPdf ? '/api/render' : '/api/thumb', item.image_path)}
+                onLoad={release}
                 onError={() => {
-                  blobUseEnd(isPdf ? '/api/render' : '/api/thumb', item.image_path)
+                  release()
                   if (attemptsRef.current < 3) { attemptsRef.current += 1; loadRef.current() }
-                  else setLoadErrorFor(`${item.image_path}|${page}`)
+                  else { setLoadErrorFor(`${item.image_path}|${page}`); setSrc(null) }
                 }} />
             : loadError
               ? (
                 <div className="lightbox-load-error" role="alert">
                   <p>Couldn't render this page.</p>
-                  <button type="button" className="btn btn-sm" onClick={() => { setLoadErrorFor(null); setLoadedFor(null); setSrc(null) }}>
+                  <button type="button" className="btn btn-sm" onClick={() => reloadRef.current()}>
                     Try again
                   </button>
                 </div>

@@ -3,7 +3,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 
 import { FolderOpen, ScanSearch } from 'lucide-react'
 
-import { thumbUrl, blobUseStart, blobUseEnd } from '../api'
+import { thumbUrl, blobUseStartKey, blobUseEndKey } from '../api'
 import { baseName, extOf } from '../format'
 import type { FileRow } from '../api'
 
@@ -52,26 +52,38 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
 
   const attemptsRef = useRef(0)
   const loadRef = useRef<() => void>(() => {})
-  // persists across effect re-runs (loadedFor changes re-run the effect), so
-  // the <img> onError retry path can still call load after the re-run
-  const cancelledRef = useRef(false)
+  const runRef = useRef(0) // per-run token: a StrictMode double-mount must not double-start
+  const heldRef = useRef<string | null>(null) // blob key we hold an in-use refcount for
+  const release = () => { if (heldRef.current) { blobUseEndKey(heldRef.current); heldRef.current = null } }
+  const loadedForRef = useRef<string | null>(loadedFor)
+  useEffect(() => { loadedForRef.current = loadedFor }) // declared before the load effect so it reads fresh
+  // one media controller per cell, aborted only on unmount: loadedFor leaves
+  // the effect deps, so a re-run must not abort the <img> onError retry fetch
+  const mediaAcRef = useRef<AbortController | null>(null)
   useEffect(() => {
-    cancelledRef.current = false
-    if (!visible || loadedFor === item.image_path) return
+    const ac = new AbortController()
+    mediaAcRef.current = ac
+    return () => ac.abort()
+  }, [])
+  useEffect(() => {
+    const run = ++runRef.current
+    if (!visible || loadedForRef.current === item.image_path) return
     let retryTimer: ReturnType<typeof setTimeout> | null = null
+    const key = `/api/thumb|${item.image_path}`
     const load = () => {
       setDecodeFailed(false)
       // retries bypass the blob cache: the cached URL may have been revoked by
       // eviction, or hold bytes that failed to decode
-      thumbUrl(item.image_path, undefined, attemptsRef.current > 0)
+      thumbUrl(item.image_path, mediaAcRef.current?.signal, attemptsRef.current > 0)
         .then((u) => {
-          if (cancelledRef.current) return
-          blobUseStart('/api/thumb', item.image_path) // eviction must not revoke a loading <img>
+          if (run !== runRef.current) return
+          blobUseStartKey(key) // eviction must not revoke a loading <img>
+          heldRef.current = key
           setSrc(u)
           setLoadedFor(item.image_path)
         })
         .catch(() => {
-          if (cancelledRef.current) return
+          if (run !== runRef.current) return
           attemptsRef.current += 1
           // transient failures (e.g. backend restarted mid-session) get a
           // couple of retries before we give up and show the error badge
@@ -82,8 +94,8 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
     attemptsRef.current = 0
     loadRef.current = load
     load()
-    return () => { cancelledRef.current = true; if (retryTimer) clearTimeout(retryTimer) }
-  }, [item.image_path, loadedFor, visible])
+    return () => { release(); if (retryTimer) clearTimeout(retryTimer) }
+  }, [item.image_path, visible])
 
   const ready = loadedFor === item.image_path
   const failed = (ready && !src) || (ready && decodeFailed)
@@ -110,9 +122,9 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
             decoding="async"
             className="loaded"
             draggable={false}
-            onLoad={() => blobUseEnd('/api/thumb', item.image_path)}
+            onLoad={release}
             onError={() => {
-              blobUseEnd('/api/thumb', item.image_path)
+              release()
               // the blob URL can be revoked by cache eviction before the <img>
               // loads, or the decode can fail transiently: refetch instead of
               // showing a permanent error badge

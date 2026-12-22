@@ -233,6 +233,7 @@ class Database:
     def close(self):
         with self.lock:
             self.conn.close()
+        with self.rlock:
             if self.rconn is not None:
                 self.rconn.close()
                 self.rconn = None
@@ -243,6 +244,9 @@ class Database:
         if not commit:
             self._pending_writes = True
         with self.lock:
+            if commit and self._tx_depth > 0:
+                # committing here would commit the CALLER's open transaction early
+                raise RuntimeError("execute(commit=True) inside an open transaction")
             cur = self.conn.execute(sql, params)
             if commit:
                 self.conn.commit()
@@ -255,6 +259,8 @@ class Database:
         if not commit:
             self._pending_writes = True
         with self.lock:
+            if commit and self._tx_depth > 0:
+                raise RuntimeError("executemany(commit=True) inside an open transaction")
             self.conn.executemany(sql, rows)
             if commit:
                 self.conn.commit()
@@ -264,6 +270,8 @@ class Database:
     def transaction(self):
         """Group many writes into one fsync'd commit (batch indexing hot path)."""
         with self.lock:
+            if self._tx_depth > 0:
+                raise RuntimeError("db.transaction() nested inside an open transaction")
             self._tx_depth += 1
             self.conn.execute("BEGIN")
             try:
@@ -288,23 +296,29 @@ class Database:
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         if self._read_replica_ok(sql):
             with self.rlock:
-                cur = self.rconn.execute(sql, params)
-                rows = cur.fetchall()
-                cur.close()  # release the read snapshot immediately
-                return rows
+                if self.rconn is None:
+                    pass  # closed at shutdown; fall through to the write conn
+                else:
+                    cur = self.rconn.execute(sql, params)
+                    rows = cur.fetchall()
+                    cur.close()  # release the read snapshot immediately
+                    return rows
         with self.lock:
             return self.conn.execute(sql, params).fetchall()
 
     def query_one(self, sql: str, params: tuple = ()) -> Optional[sqlite3.Row]:
         if self._read_replica_ok(sql):
             with self.rlock:
-                cur = self.rconn.execute(sql, params)
-                row = cur.fetchone()
-                # fetchone() alone leaves the statement active, which would
-                # freeze the WAL read snapshot and serve stale rows to every
-                # later read on this connection — close to reset it
-                cur.close()
-                return row
+                if self.rconn is None:
+                    pass
+                else:
+                    cur = self.rconn.execute(sql, params)
+                    row = cur.fetchone()
+                    # fetchone() alone leaves the statement active, which would
+                    # freeze the WAL read snapshot and serve stale rows to every
+                    # later read on this connection — close to reset it
+                    cur.close()
+                    return row
         with self.lock:
             return self.conn.execute(sql, params).fetchone()
 

@@ -191,7 +191,7 @@ export default function App() {
   const dragDepthRef = useRef(0)
   const [settingsError, setSettingsError] = useState<Error | null>(null)
   const [settingsRetry, setSettingsRetry] = useState(0)
-  const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number } | null>(null)
+  const [lightbox, setLightbox] = useState<{ items: LightboxItem[]; index: number; src: 'results' | 'library' | 'other' } | null>(null)
   const [dupLive, setDupLive] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [dupsOpen, setDupsOpen] = useState(false)
@@ -1086,15 +1086,25 @@ export default function App() {
 
   // ------------------------------------------------------------------ render
 
-  const openItem = (items: FileRow[], item: FileRow) => {
+  const openItem = (items: FileRow[], item: FileRow, src: 'results' | 'library' | 'other' = 'other') => {
     const kind = item.kind || 'image'
     if (kind === 'pdf' || kind === 'doc') {
       setDocViewer(item)
       return
     }
     const imgs = items.filter((x) => (x.kind || 'image') === 'image')
-    setLightbox({ items: imgs, index: Math.max(0, imgs.indexOf(item)) })
+    setLightbox({ items: imgs, index: Math.max(0, imgs.indexOf(item)), src })
   }
+
+  // if the list the viewer was opened from changes underneath it (e.g. the
+  // search was cleared via the URL hash) and the open item is gone, close
+  // the viewer instead of navigating a stale snapshot
+  useEffect(() => {
+    if (!lightbox || lightbox.src === 'other') return
+    const list = lightbox.src === 'results' ? (search.results ?? []) : library.files
+    const cur = lightbox.items[lightbox.index]
+    if (cur && !list.some((f) => f.image_path === cur.image_path)) setLightbox(null)
+  }, [lightbox, search.results, library.files])
 
   const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() || f
 
@@ -1107,8 +1117,8 @@ export default function App() {
       : library.files, // /api/files returns date-desc order; pages append in order
     [hasResults, search.results, library.files],
   )
-  const onOpenResults = useCallback((item: FileRow) => openItem(search.results ?? [], item), [search.results])
-  const onOpenLibrary = useCallback((item: FileRow) => openItem(library.files, item), [library.files])
+  const onOpenResults = useCallback((item: FileRow) => openItem(search.results ?? [], item, 'results'), [search.results])
+  const onOpenLibrary = useCallback((item: FileRow) => openItem(library.files, item, 'library'), [library.files])
   const onGridContext = useCallback((item: FileRow, x: number, y: number) => setCtxMenu({ x, y, item }), [])
 
   if (!ready && !fatal) {

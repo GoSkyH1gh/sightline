@@ -1,6 +1,7 @@
 import { test, expect } from 'playwright/test'
 
 import { installMock } from './mockApi'
+import { openViewerFromSearch } from './helpers'
 
 // Round-13 chaos/durability, UI side: concurrent 401 burst, storage-disabled
 // boot, debounced-save flush on unmount, thumb decode-failure retry.
@@ -72,4 +73,36 @@ test('lightbox recovers from a one-time corrupt /image without clicking Try agai
     return await img.evaluate((el) => (el as HTMLImageElement).naturalWidth)
   }, 'image must load after the automatic retry').toBeGreaterThan(0)
   await expect(page.getByText("Couldn't load the full image")).toHaveCount(0)
+})
+
+test('blob cache: refcounts balance to zero and aborts fire under rapid viewer navigation', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  // delay /image inside the mock itself: a page.route overlay would shadow it
+  // and route.continue() goes to the network, not back to the mock handler
+  const mock = await installMock(page, { onboarded: true, imageDelay: 250 })
+  await page.goto('/')
+  const dialog = await openViewerFromSearch(page, 'photo')
+  await expect(dialog.locator('img')).toBeVisible()
+  for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight') // stale fetches aborted
+  await page.keyboard.press('Escape') // close while loads may still be in flight
+  await expect(dialog).toHaveCount(0)
+  await page.waitForTimeout(1500)
+  const stats = await page.evaluate(() => (window as unknown as { __sightlineBlobStats: () => Record<string, number> }).__sightlineBlobStats())
+  expect(stats.inUse, 'no refcount leak after close-mid-load').toBe(0)
+  expect(stats.inflight).toBe(0)
+  expect(stats.pendingRevoke).toBe(0)
+  expect(errors, 'no unhandled errors during rapid navigation').toEqual([])
+  const imageReqs = mock.state.requests.filter((r) => r.startsWith('GET /image')).length
+  expect(imageReqs, 'one request per visited image; aborts cancel stale duplicates').toBeLessThanOrEqual(10)
+})
+
+test('viewer closes when its source result list no longer contains the open item', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  const dialog = await openViewerFromSearch(page, 'photo')
+  await expect(dialog).toBeVisible()
+  // clear the search via the URL hash (out-of-band change to the results list)
+  await page.evaluate(() => { window.location.hash = '#q=' })
+  await expect(dialog).toHaveCount(0)
 })
