@@ -121,3 +121,95 @@ def test_hardware_disk_cache(tmp_path, monkeypatch):
     hw4 = hardware.detect_cached(refresh=True)
     assert calls["n"] == 2
     assert hw4 == hw1
+
+
+# ---------------------------------------------------------------- round 17 perf pins
+
+def test_composite_indexes_exist_and_avoid_temp_btree(perf_db):
+    """Pagination ORDER BY sort_date DESC, id DESC and the timeline sample
+    query must use the composite indexes, not a per-page temp b-tree sort."""
+    names = {r["name"] for r in perf_db.query("SELECT name FROM sqlite_master WHERE type = 'index'")}
+    assert "idx_files_sort_id" in names
+    assert "idx_files_ym_sort" in names
+    _seed(perf_db, 50)
+    plan = " ".join(r["detail"] for r in perf_db.query(
+        "EXPLAIN QUERY PLAN SELECT id FROM files ORDER BY sort_date DESC, id DESC LIMIT 100 OFFSET 5000"))
+    assert "TEMP B-TREE" not in plan, plan
+    plan2 = " ".join(r["detail"] for r in perf_db.query(
+        "EXPLAIN QUERY PLAN SELECT id FROM files WHERE substr(sort_date, 1, 7) = '2026-01' "
+        "ORDER BY sort_date DESC, id DESC LIMIT 1"))
+    assert "TEMP B-TREE" not in plan2, plan2
+
+
+def test_read_replica_sees_committed_and_own_transaction_writes(perf_db):
+    """Reads via the replica see committed writes; inside a transaction they
+    fall back to the writer connection so they see uncommitted writes."""
+    db = perf_db
+    assert db.rconn is not None, "read replica should be available"
+    db.insert_file(_row("/f/a.jpg", "/f", "2026-01-02T10:00:00", 1))
+    assert db.query_one("SELECT id FROM files WHERE path = '/f/a.jpg'") is not None
+    assert db._read_replica_ok("SELECT 1") is True
+    with db.transaction():
+        db.insert_file(_row("/f/b.jpg", "/f", "2026-01-03T10:00:00", 2), commit=False)
+        assert db._read_replica_ok("SELECT 1") is False
+        # read-your-own-writes inside the tx
+        assert db.query_one("SELECT id FROM files WHERE path = '/f/b.jpg'") is not None
+    assert db._read_replica_ok("SELECT 1") is True
+    # and visible after commit too
+    assert db.query_one("SELECT id FROM files WHERE path = '/f/b.jpg'") is not None
+
+
+def test_read_replica_safe_under_concurrent_readers_and_writer(perf_db):
+    import threading
+    db = perf_db
+    _seed(db, 200)
+    errors = []
+    stop = {"v": False}
+
+    def reader():
+        while not stop["v"]:
+            try:
+                db.query("SELECT COUNT(*) AS c FROM files")
+                db.query_one("SELECT id FROM files WHERE path = '/f/000.jpg'")
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+    def writer():
+        for i in range(50):
+            with db.transaction():
+                db.insert_file(_row(f"/w/{i:03d}.jpg", "/w", "2026-02-01T10:00:00", 1000 + i), commit=False)
+
+    readers = [threading.Thread(target=reader) for _ in range(4)]
+    w = threading.Thread(target=writer)
+    for t in readers + [w]:
+        t.start()
+    w.join()
+    stop["v"] = True
+    for t in readers:
+        t.join()
+    assert errors == []
+    assert db.query_one("SELECT COUNT(*) AS c FROM files")["c"] == 250
+
+
+def test_removed_paths_map_matches_single_lookup(perf_db):
+    db = perf_db
+    db.add_removed_path("/f/x.jpg", 123.0)
+    db.add_removed_path("/f/y.jpg", 456.0)
+    m = db.removed_paths_map()
+    assert m == {"/f/x.jpg": 123.0, "/f/y.jpg": 456.0}
+    assert db.removed_path_mtime("/f/x.jpg") == 123.0
+
+
+def test_replica_query_one_does_not_freeze_wal_snapshot(perf_db):
+    """A query_one via the replica must not leave an open read transaction:
+    later reads on the replica have to observe commits made afterwards
+    (regression: job-cancel status read stale -> job finished as 'done')."""
+    db = perf_db
+    assert db.rconn is not None
+    db.insert_file(_row("/f/c.jpg", "/f", "2026-01-04T10:00:00", 3))
+    jid = db.enqueue_job("t", {})
+    assert db.query_one("SELECT status FROM jobs WHERE id = ?", (jid,))["status"] == "pending"
+    # this query_one used to pin the snapshot; the commit below must still be seen
+    db.update_job(jid, status="cancelled", phase="cancelled")
+    assert db.query_one("SELECT status FROM jobs WHERE id = ?", (jid,))["status"] == "cancelled"
+    assert db.query("SELECT status FROM jobs WHERE id = %d" % jid)[0]["status"] == "cancelled"

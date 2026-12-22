@@ -369,6 +369,9 @@ class ImageIndexer:
         skipped = 0
         self._progress(job_id, phase="hashing", total=len(current_disk), processed=0)
 
+        # one query for all removed paths instead of one per file (a boot
+        # rescan at 50k files spent ~14s in removed_path_mtime lookups)
+        removed_map = self.db.removed_paths_map()
         for path_str, mtime in current_disk.items():
             self._check_cancel(queue, job_id)
             self._check_epoch(epoch)
@@ -378,7 +381,7 @@ class ImageIndexer:
             try:
                 # explicitly removed from the index: keep it out while the file
                 # is unchanged on disk; if it changed, allow re-adding
-                removed_mtime = self.db.removed_path_mtime(path_str)
+                removed_mtime = removed_map.get(path_str)
                 if removed_mtime is not None:
                     if abs(mtime - removed_mtime) < 0.1:
                         continue

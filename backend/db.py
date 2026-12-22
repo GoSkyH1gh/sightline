@@ -123,6 +123,10 @@ class Database:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
+        self.rlock = threading.Lock()  # guards the read-replica connection
+        self._tx_depth = 0
+        self._pending_writes = False
+        self.rconn = None
         self.conn = self._connect()
         try:
             self._init_schema()
@@ -156,6 +160,19 @@ class Database:
         conn.row_factory = sqlite3.Row
         return conn
 
+    def _open_reader(self) -> None:
+        """Second, read-only connection for pure SELECTs outside any
+        transaction. WAL readers never block the writer, so pagination and
+        search stop serializing behind the indexer's batch commits."""
+        try:
+            r = sqlite3.connect(str(self.path), check_same_thread=False)
+            r.row_factory = sqlite3.Row
+            r.execute("PRAGMA busy_timeout=5000")
+            r.execute("PRAGMA query_only=ON")  # a misrouted write fails loudly
+            self.rconn = r
+        except sqlite3.Error:
+            self.rconn = None  # fall back to the single connection
+
     def _init_schema(self) -> None:
         with self.lock:
             self.conn.executescript(SCHEMA)
@@ -165,6 +182,7 @@ class Database:
             self.conn.execute("PRAGMA busy_timeout=5000")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.commit()
+            self._open_reader()
 
     def _migrate(self) -> None:
         """Add columns introduced after the initial schema (kind, pages for documents)."""
@@ -197,46 +215,92 @@ class Database:
         # path lookups are COLLATE NOCASE (Windows paths), which can't use the
         # default BINARY unique index; give NOCASE its own index
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_path_nocase ON files(path COLLATE NOCASE)")
+        # composite (sort_date, id): ORDER BY sort_date DESC, id DESC (keyset
+        # AND offset pagination) then walks the index directly instead of
+        # building a temp b-tree per page at 50k+ rows
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_files_sort_id ON files(sort_date DESC, id DESC)")
+        # composite month index: the per-bucket sample query in timeline_buckets
+        # becomes an index seek instead of sorting the whole month bucket
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_files_ym_sort ON files(substr(sort_date, 1, 7), sort_date DESC, id DESC)"
+        )
         self.conn.commit()
 
     def close(self):
         with self.lock:
             self.conn.close()
+            if self.rconn is not None:
+                self.rconn.close()
+                self.rconn = None
 
     def execute(self, sql: str, params: tuple = (), commit: bool = True) -> sqlite3.Cursor:
         if _TOUCHES_FILES_RE.search(sql):
             self._count_cache = None
+        if not commit:
+            self._pending_writes = True
         with self.lock:
             cur = self.conn.execute(sql, params)
             if commit:
                 self.conn.commit()
+                self._pending_writes = False
             return cur
 
     def executemany(self, sql: str, rows, commit: bool = True) -> None:
         if _TOUCHES_FILES_RE.search(sql):
             self._count_cache = None
+        if not commit:
+            self._pending_writes = True
         with self.lock:
             self.conn.executemany(sql, rows)
             if commit:
                 self.conn.commit()
+                self._pending_writes = False
 
     @contextmanager
     def transaction(self):
         """Group many writes into one fsync'd commit (batch indexing hot path)."""
         with self.lock:
+            self._tx_depth += 1
             self.conn.execute("BEGIN")
             try:
                 yield self.conn
                 self.conn.commit()
+                self._pending_writes = False
             except Exception:
                 self.conn.rollback()
+                self._pending_writes = False
                 raise
+            finally:
+                self._tx_depth -= 1
+
+    def _read_replica_ok(self, sql: str) -> bool:
+        # only pure SELECTs with no open transaction and no uncommitted
+        # writes go to the replica — inside a tx the writer connection must
+        # be used so reads see their own uncommitted writes
+        return (self.rconn is not None and self._tx_depth == 0
+                and not self._pending_writes
+                and sql.lstrip()[:6].upper() == "SELECT")
 
     def query(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+        if self._read_replica_ok(sql):
+            with self.rlock:
+                cur = self.rconn.execute(sql, params)
+                rows = cur.fetchall()
+                cur.close()  # release the read snapshot immediately
+                return rows
         with self.lock:
             return self.conn.execute(sql, params).fetchall()
 
     def query_one(self, sql: str, params: tuple = ()) -> Optional[sqlite3.Row]:
+        if self._read_replica_ok(sql):
+            with self.rlock:
+                cur = self.rconn.execute(sql, params)
+                row = cur.fetchone()
+                # fetchone() alone leaves the statement active, which would
+                # freeze the WAL read snapshot and serve stale rows to every
+                # later read on this connection — close to reset it
+                cur.close()
+                return row
         with self.lock:
             return self.conn.execute(sql, params).fetchone()
 
@@ -330,6 +394,11 @@ class Database:
     def removed_path_mtime(self, path: str) -> Optional[float]:
         r = self.query_one("SELECT mtime FROM removed_paths WHERE path = ? COLLATE NOCASE", (str(path),))
         return float(r["mtime"]) if r else None
+
+    def removed_paths_map(self) -> dict:
+        """All removed paths -> mtime in ONE query; the indexer's planning
+        pass loads this once instead of one lookup per file per rescan."""
+        return {r["path"]: float(r["mtime"]) for r in self.query("SELECT path, mtime FROM removed_paths")}
 
     def delete_removed_path(self, path: str, commit: bool = True) -> None:
         self.execute("DELETE FROM removed_paths WHERE path = ? COLLATE NOCASE", (str(path),), commit=commit)
@@ -605,6 +674,24 @@ class Database:
         # phase defaults to the status, but a handler may have left a richer
         # final phase (e.g. "done - 2 files skipped") that should be preserved.
         self.update_job(job_id, status=status, phase=phase if phase is not None else status, error=error)
+
+    def finish_job_if_running(self, job_id: int, status: str, error: Optional[str] = None, phase: Optional[str] = None) -> bool:
+        """finish_job, but only while the job is still 'running': a cancel that
+        landed between the handler returning and this call must not be
+        overwritten with 'done'/'failed'. Returns whether it finished."""
+        cols = ["status = ?", "updated_at = ?"]
+        vals: list = [status, utcnow()]
+        if phase is not None:
+            cols.append("phase = ?")
+            vals.append(phase)
+        if error is not None:
+            cols.append("error = ?")
+            vals.append(error)
+        cur = self.execute(
+            f"UPDATE jobs SET {', '.join(cols)} WHERE id = ? AND status = 'running'",
+            (*vals, job_id),
+        )
+        return cur.rowcount == 1
 
     def list_jobs(self, limit: int = 20) -> list[dict]:
         rows = self.query("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))

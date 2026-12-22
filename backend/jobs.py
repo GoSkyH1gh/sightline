@@ -87,13 +87,15 @@ class JobQueue:
 
     def request_cancel(self, job_id: Optional[int] = None) -> int:
         """Cancel the running job (and optionally a specific one)."""
+        # DB first: once _cancel_requested is visible the row must already be
+        # 'cancelled' — replica readers don't take the db lock, so flag-first
+        # would let the worker finish the job as 'done' over the cancel
+        n = self.db.cancel_pending_or_running(job_id)
         with self._lock:
             if job_id is None or job_id == self.current_job_id:
                 self._cancel_requested = True
         self._resume.set()  # wake any paused waiter so it sees the cancel
-        if job_id is None:
-            return self.db.cancel_pending_or_running(None)
-        return self.db.cancel_pending_or_running(job_id)
+        return n
 
     @property
     def cancel_requested(self) -> bool:
@@ -195,16 +197,14 @@ class JobQueue:
                 if fresh and fresh["status"] == "cancelled":
                     continue
                 handler(payload, self)
-                row = self.db.query_one("SELECT status FROM jobs WHERE id = ?", (job["id"],))
-                if row and row["status"] == "running":
-                    cur = self.db.query_one("SELECT phase FROM jobs WHERE id = ?", (job["id"],))
-                    self.db.finish_job(job["id"], "done", phase=(cur["phase"] if cur and cur["phase"] else None))
+                cur = self.db.query_one("SELECT phase FROM jobs WHERE id = ?", (job["id"],))
+                # conditional finish: a cancel landing between handler-return and
+                # here must not be overwritten with 'done'/'failed'
+                if self.db.finish_job_if_running(job["id"], "done", phase=(cur["phase"] if cur and cur["phase"] else None)):
                     print(f"[jobs] Job #{job['id']} done")
             except Exception as e:
                 traceback.print_exc()
-                row = self.db.query_one("SELECT status FROM jobs WHERE id = ?", (job["id"],))
-                if row and row["status"] == "running":
-                    self.db.finish_job(job["id"], "failed", error=str(e))
+                self.db.finish_job_if_running(job["id"], "failed", error=str(e))
                 print(f"[jobs] Job #{job['id']} failed: {e}")
             finally:
                 with self._lock:

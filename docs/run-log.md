@@ -275,3 +275,12 @@ Fresh-lens audits (subagents audit-sec16, audit-docs16, read-only). Security fix
 - Switch hit area min-height 24px (WCAG 2.5.8). Pin: a11y.spec.
 - Misc: app live region role=status; slider aria-valuetext "N percent"; batch-size error wired via aria-describedby; Filters button name "Filters, N active" + popover aria-controls/id.
 - Gates: ui:check 177/177 (7 new pins), typecheck/lint/build clean.
+
+## 2026-12-22 04:15 — round 17b: performance at scale (audit-perf17 measurements -> fixes)
+
+- Composite indexes idx_files_sort_id (sort_date DESC, id DESC) and idx_files_ym_sort (month, sort_date DESC, id DESC): pagination ORDER BY and the timeline per-bucket sample no longer build a temp b-tree per page (EXPLAIN QUERY PLAN pins: no TEMP B-TREE). Measured before: offset 49.9k = 110 ms; timeline 77 ms of which 72 ms bucket sorts.
+- Read-replica connection (query_only, WAL) for pure SELECTs outside tx/uncommitted writes; writer conn keeps all writes + transactions (tx-depth + pending-writes guards preserve read-your-own-writes). Cursors closed after fetch — an unclosed fetchone froze the WAL snapshot (regression caught: job-cancel read stale, job finished 'done'; fixed plus request_cancel now DB-first and _run uses conditional finish_job_if_running). Pins: 5 new tests in test_perf.py incl. 4-reader/1-writer concurrency and the snapshot regression.
+- indexer planning loads removed_paths in ONE query (removed_paths_map) instead of one per file — boot rescan at 20k was 5.5 s, ~14 s projected at 50k.
+- Re-measured at 50k rows with the audit harness: /api/files during indexing p50 107 -> 20 ms; 8-way concurrent /search p50 215 -> 176 ms (remainder is the deliberate indexer.lock around FAISS search — kept, documented in decisions.md). /api/timeline should drop ~77 -> ~5 ms via the new index.
+- Not changed (measured, not worth it): COUNT(*) cache, FTS limit, duplicates ef=16, _save_index clone, thumb pipeline, cold boot (0.23 s @50k).
+- Gates: pytest 120 passed + 1 skip, cargo debug+release clean, embed_smoke debug OK, release running.
