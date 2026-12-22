@@ -2,18 +2,19 @@ import { test, expect } from 'playwright/test'
 
 import { installMock, API, MODEL_OPTIONS } from './mockApi'
 
+
 // Boot / first-run transitions that the instant-token mock usually hides.
 // Note: page.route handlers here fulfill directly — route.continue() does not
 // chain back into installMock's handlers.
 
-const settingsBody = (onboarded: boolean) => JSON.stringify({
+const settingsBody = (onboarded: boolean, model = 'clip-ViT-L-14') => JSON.stringify({
   ocr_default: true,
   auto_watch: true,
   search_hybrid_default: true,
   search_top_k: 300,
   near_dup_threshold: 0.98,
   batch_size: 200,
-  model: 'clip-ViT-L-14',
+  model,
   device: 'auto',
   onboarded,
   model_options: MODEL_OPTIONS,
@@ -50,48 +51,119 @@ test('a settings failure on boot shows a retryable error and Try again recovers'
   await expect(page.getByRole('heading', { name: "Couldn't load your settings" })).toHaveCount(0)
 })
 
-test('onboarding with unreadable hardware shows the fallback note and still completes with a model choice', async ({ page }) => {
-  let modelPosts = 0
-  await installMock(page, { onboarded: false, hardwareFail: true })
+test('setup accordion progresses model -> ocr -> folders; finish saves the choices and indexes the folders', async ({ page }) => {
+  const modelPosts: unknown[] = []
+  const settingsPuts: unknown[] = []
+  const indexPosts: unknown[] = []
+  const saved = { onboarded: false }
+  await installMock(page, { onboarded: false, hardwareFail: true, noModel: true })
   await page.route(`${API}/api/model`, async (route) => {
-    modelPosts += 1
-    await route.fulfill({
+    modelPosts.push(JSON.parse(route.request().postData() || '{}'))
+    return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ status: 'queued', job_id: 90, settings: JSON.parse(settingsBody(false)) }),
+      body: JSON.stringify({ status: 'queued', job_id: 91, settings: JSON.parse(settingsBody(saved.onboarded, '')) }),
     })
+  })
+  await page.route(`${API}/api/settings`, async (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = JSON.parse(route.request().postData() || '{}')
+      settingsPuts.push(body)
+      if (body.settings?.onboarded) saved.onboarded = true
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: settingsBody(saved.onboarded, '') })
+  })
+  await page.route(`${API}/index`, async (route) => {
+    indexPosts.push(JSON.parse(route.request().postData() || '{}'))
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'queued', job_id: 92 }) })
   })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
-  // one focused screen: the primary action has focus, not <body>
-  await expect(page.getByRole('button', { name: 'Choose folders to index' })).toBeFocused()
+  // one focused screen: the first section header has focus, not <body>
+  await expect(page.locator('#setup-model-header')).toBeFocused()
+  // unreadable hardware still shows the fallback note
   await expect(page.getByText(/couldn't read this machine's hardware/i)).toBeVisible()
-  await page.locator('input[type="radio"][value="clip-ViT-B-32"]').check()
-  await page.getByRole('button', { name: 'Finish without indexing' }).click()
+  const finish = page.getByRole('button', { name: 'Finish setup' })
+  await expect(finish).toBeDisabled()
+  // choosing a model collapses section 1 (checkmark + summary) and opens the ocr section
+  await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await expect(page.locator('#setup-model-header')).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('#setup-model-header .setup-summary')).toHaveText('Balanced · ~630 MB')
+  await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
+  // the ocr section quotes the per-image cost the backend measured on this machine
+  await expect(page.getByText(/measured on this machine/i)).toBeVisible()
+  // flipping the ocr toggle collapses section 2 and opens the folders section
+  // (the switch input itself is visually hidden; click its label)
+  await page.locator('.setup-ocr-row label.switch').click()
+  await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('#setup-ocr-header .setup-summary')).toHaveText('Off')
+  await expect(page.locator('#setup-folders-header')).toHaveAttribute('aria-expanded', 'true')
+  // only one section open at a time: going back to the model section closes folders
+  await page.locator('#setup-model-header').click()
+  await expect(page.locator('#setup-model-header')).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('#setup-folders-header')).toHaveAttribute('aria-expanded', 'false')
+  await page.locator('#setup-folders-header').click()
+  // add a folder by typing, then finish
+  await page.getByLabel('Folder path').fill('/photos/summer')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(page.getByText('/photos/summer')).toBeVisible()
+  await expect(finish).toBeEnabled()
+  await finish.click()
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible({ timeout: 15_000 })
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toHaveCount(0)
-  expect(modelPosts, 'changing the model during setup posts /api/model').toBe(1)
+  expect(modelPosts).toEqual([{ model: 'clip-ViT-B-16', device: 'auto' }])
+  expect(settingsPuts).toEqual([{ settings: { onboarded: true, ocr_default: false } }])
+  expect(indexPosts).toEqual([{ folder_path: '/photos/summer', ocr: false }])
 })
 
-test('finishing setup without changing the model skips /api/model and marks onboarded', async ({ page }) => {
+test('skip setup installs no model, queues no indexing, and lands on the no-model empty state', async ({ page }) => {
   let modelPosts = 0
-  // hardwareFail too, so no recommended device/model differs from the saved ones
-  await installMock(page, { onboarded: false, hardwareFail: true })
+  let indexPosts = 0
+  const settingsPuts: unknown[] = []
+  const saved = { onboarded: false }
+  await installMock(page, { onboarded: false, noModel: true, empty: true, hardwareFail: true })
   await page.route(`${API}/api/model`, async (route) => {
     modelPosts += 1
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ status: 'queued', job_id: 90, settings: JSON.parse(settingsBody(false)) }),
-    })
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'queued', job_id: 90, settings: JSON.parse(settingsBody(false, '')) }) })
+  })
+  await page.route(`${API}/index`, async (route) => {
+    indexPosts += 1
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'queued', job_id: 93 }) })
+  })
+  await page.route(`${API}/api/settings`, async (route) => {
+    if (route.request().method() === 'PUT') {
+      const body = JSON.parse(route.request().postData() || '{}')
+      settingsPuts.push(body)
+      if (body.settings?.onboarded) saved.onboarded = true
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: settingsBody(saved.onboarded, '') })
   })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
-  await page.getByRole('button', { name: 'Finish without indexing' }).click()
-  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible({ timeout: 15_000 })
+  await page.getByRole('button', { name: 'Skip setup' }).click()
+  // no model installed: the empty state says so and points at Settings
+  await expect(page.getByRole('heading', { name: 'No search model yet' })).toBeVisible({ timeout: 15_000 })
   expect(modelPosts).toBe(0)
+  expect(indexPosts).toBe(0)
+  expect(settingsPuts).toEqual([{ settings: { onboarded: true } }])
+  // nothing is indexed, so the search box stays disabled; the empty state
+  // points at Settings, where a model can be picked
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Open Settings' }).click()
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
 })
 
+test('setup finish failure keeps the setup screen and shows an error toast, retry recovers', async ({ page }) => {
+  await installMock(page, { onboarded: false, noModel: true, empty: true, hardwareFail: true, settingsPutFail: 1 })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  await page.getByRole('button', { name: 'Skip setup' }).click()
+  await expect(page.getByText(/Could not save setup/i)).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  // retry succeeds
+  await page.getByRole('button', { name: 'Skip setup' }).click()
+  await expect(page.getByRole('heading', { name: 'No search model yet' })).toBeVisible({ timeout: 15_000 })
+})
 
 test('tauri boot: base URL is polled until the backend answers; no API request hits the default port', async ({ page }) => {
   await installMock(page, { onboarded: true, tauri: true, tauriBaseDelay: 1500, bootDelay: 2500 })
@@ -108,63 +180,32 @@ test('tauri boot: base URL is polled until the backend answers; no API request h
   expect(defaultHits, 'no request may go to the default :8000 port (the bearer token must not leak there)').toBe(0)
 })
 
-
-test('onboarding primary path: "Choose folders to index" saves model+device, marks onboarded, lands on Library with the folder input focused', async ({ page }) => {
-  const modelPosts: unknown[] = []
-  const settingsPuts: unknown[] = []
-  let onboarded = false
-  await installMock(page, { onboarded: false, hardwareFail: true })
-  await page.route(`${API}/api/model`, async (route) => {
-    modelPosts.push(JSON.parse(route.request().postData() || '{}'))
-    await route.fulfill({
-      status: 200, contentType: 'application/json',
-      body: JSON.stringify({ status: 'queued', job_id: 91, settings: JSON.parse(settingsBody(onboarded)) }),
-    })
-  })
-  await page.route(`${API}/api/settings`, async (route) => {
-    if (route.request().method() === 'PUT') {
-      const body = JSON.parse(route.request().postData() || '{}')
-      settingsPuts.push(body)
-      if (body.settings?.onboarded) onboarded = true
-      return route.fulfill({ status: 200, contentType: 'application/json', body: settingsBody(onboarded) })
-    }
-    return route.fulfill({ status: 200, contentType: 'application/json', body: settingsBody(onboarded) })
+test('setup in the desktop shell: Browse folders multi-picks and finish indexes each folder', async ({ page }) => {
+  const backend = await installMock(page, {
+    onboarded: false, noModel: true, empty: true, tauri: true,
+    pickFoldersResult: ['C:\\photos\\a', 'C:\\photos\\b'],
   })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
-  await page.locator('input[type="radio"][value="clip-ViT-B-32"]').check()
-  await page.getByRole('button', { name: /^Run on/ }).click()
-  await page.getByRole('option', { name: 'CPU', exact: true }).click()
-  await page.getByRole('button', { name: 'Choose folders to index' }).click()
-  // model + device were posted once, onboarded persisted, and browser mode lands
-  // on Settings > Library with the folder input focused
-  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible({ timeout: 15_000 })
-  expect(modelPosts).toEqual([{ model: 'clip-ViT-B-32', device: 'cpu' }])
-  expect(settingsPuts.some((p) => (p as { settings?: { onboarded?: boolean } }).settings?.onboarded === true)).toBe(true)
-  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toHaveCount(0)
-  await expect(page.getByLabel('Folder path')).toBeFocused()
-})
-
-test('onboarding finish failure keeps the setup screen and shows an error toast', async ({ page }) => {
-  await installMock(page, { onboarded: false, hardwareFail: true })
-  let fail = true
-  let onboarded = false
-  await page.route(`${API}/api/settings`, async (route) => {
-    if (route.request().method() === 'PUT') {
-      if (fail) {
-        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'boom' }) })
-      }
-      onboarded = true
-    }
-    return route.fulfill({ status: 200, contentType: 'application/json', body: settingsBody(onboarded) })
-  })
-  await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
-  await page.getByRole('button', { name: 'Finish without indexing' }).click()
-  await expect(page.getByText(/Could not save setup/i)).toBeVisible({ timeout: 10_000 })
-  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
-  // retry succeeds
-  fail = false
-  await page.getByRole('button', { name: 'Finish without indexing' }).click()
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible({ timeout: 15_000 })
+  await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
+  await page.locator('#setup-folders-header').click()
+  await page.getByRole('button', { name: 'Browse folders' }).click()
+  await expect(page.getByText('C:\\photos\\a')).toBeVisible()
+  await expect(page.getByText('C:\\photos\\b')).toBeVisible()
+  // the collapsed folders section summarizes the pick
+  await page.locator('#setup-ocr-header').click()
+  await expect(page.locator('#setup-folders-header .setup-summary')).toHaveText('2 folders')
+  await page.locator('#setup-folders-header').click()
+  await page.getByRole('button', { name: 'Finish setup' }).click()
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible({ timeout: 15_000 })
+  // indexing is kicked off after the settings save, so poll for both posts
+  await expect.poll(
+    () => (backend.state.jobs as { type: string; payload: { folder_path?: string } }[])
+      .filter((j) => j.type === 'index_folder').length,
+    'both picked folders queued for indexing',
+  ).toBe(2)
+  const indexJobs = (backend.state.jobs as { type: string; payload: { folder_path?: string } }[])
+    .filter((j) => j.type === 'index_folder')
+  expect(indexJobs.map((j) => j.payload.folder_path).sort()).toEqual(['C:\\photos\\a', 'C:\\photos\\b'])
 })

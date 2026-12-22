@@ -398,13 +398,26 @@ async def startup_event():
 
     # model/device come from persisted settings; env vars override (dev/testing)
     saved = settings_mod.load_all(db)
-    model_name = os.environ.get("SIGHTLINE_MODEL") or saved.get("model", ACTIVE_MODEL)
+    env_model = os.environ.get("SIGHTLINE_MODEL")
+    model_name = env_model or saved.get("model", ACTIVE_MODEL)
+    if env_model and env_model != saved.get("model"):
+        # keep the persisted setting in sync with the boot override, so
+        # /api/models and /status agree on which model is active
+        try:
+            settings_mod.save(db, {"model": env_model})
+        except ValueError as e:
+            print(f"[model] Ignoring SIGHTLINE_MODEL override: {e}")
     device_pref = os.environ.get("SIGHTLINE_DEVICE") or saved.get("device", "auto")
     # detect() can shell out to dxdiag (tens of seconds on some machines);
     # keep it off the event loop so the API answers immediately at boot
     boot_progress("hardware", -1, "Checking this machine's hardware")
     resolved_device = await asyncio.to_thread(hardware.resolve_device, device_pref)
-    if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
+    if not model_name:
+        # setup was skipped: boot model-less (nothing is downloaded). Search and
+        # index endpoints answer 409 until a model is chosen in Settings.
+        model = None
+        model_name = settings_mod.NO_MODEL
+    elif os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
         from testing import FakeModel
         model = FakeModel(name=model_name)
     else:
@@ -417,9 +430,16 @@ async def startup_event():
                            queue=queue)
 
     # Job handlers: the indexer runs inside the persistent queue
-    queue.register("index_folder", lambda payload, q: indexer.index_folder(
-        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id"),
-        use_ocr=payload.get("ocr")))  # None -> indexer falls back to the ocr_default setting
+    def _index_folder_job(payload, q):
+        if model is None:
+            # watcher-triggered rescan while no model is installed yet; the folder
+            # is re-enqueued when a model is chosen, so just skip here
+            print(f"[index] Skipped (no search model set): {payload['folder_path']}")
+            return
+        indexer.index_folder(
+            payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id"),
+            use_ocr=payload.get("ocr"))  # None -> indexer falls back to the ocr_default setting
+    queue.register("index_folder", _index_folder_job)
     queue.register("remove_folder", lambda payload, q: indexer.remove_folder(
         payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
     queue.register("compact", lambda payload, q: indexer.compact())
@@ -519,7 +539,7 @@ async def startup_event():
     watcher.start()
     boot_progress("ready", 100, "Ready")
 
-    print(f"[+] Model '{model.model_name}' loaded")
+    print(f"[+] Model '{model.model_name}' loaded" if model else "[+] No search model set (setup skipped)")
     print(f"[+] {db.count_files()} files in index, {len(indexer.indexed_folders)} folders watched")
     if EMBEDDED:
         print("[+] Backend listening on an OS-assigned 127.0.0.1 port (token kept in memory)")
@@ -569,6 +589,10 @@ async def index_folder(request: IndexRequest):
     # and without this an add-then-instantly-remove would 404 while the index
     # job is still queued (and the folder would then get indexed anyway)
     db.add_folder(str(folder))
+    if model is None:
+        # no embedding model yet (setup skipped): keep the folder registered —
+        # choosing a model later re-enqueues every registered folder
+        return {"status": "registered", "job_id": None}
     payload = {"folder_path": str(folder)}
     if request.ocr is not None:
         payload["ocr"] = request.ocr
@@ -645,8 +669,15 @@ async def remove_folder_api(request: IndexRequest):
     return {"status": "accepted", "job_id": job_id}
 
 
+def _require_model() -> None:
+    """409 when setup was skipped and no embedding model is installed yet."""
+    if model is None:
+        raise HTTPException(status_code=409, detail="Choose a search model in Settings first.")
+
+
 @app.post("/search")
 async def search_images(request: SearchRequest):
+    _require_model()
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="Nothing is indexed yet. Add a folder to start.")
     if not request.query.strip():
@@ -746,6 +777,24 @@ async def get_hardware(refresh: bool = False):
         "current": {"model": saved["model"], "device": saved["device"]},
         "resolved_device": hardware.resolve_device(saved["device"], hw),
     }
+
+
+@app.post("/api/ocr-estimate")
+async def ocr_estimate(device: Optional[str] = None):
+    """Measure one OCR pass on a synthetic page on this machine, so the setup
+    screen can quote a real per-image cost. Null when it can't be measured."""
+    if os.environ.get("SIGHTLINE_FAKE_MODEL") == "1":
+        return {"ms_per_image": None, "provider": None}
+    saved = await asyncio.to_thread(settings_mod.load_all, db)
+    pref = device or saved.get("device", "auto")
+    hw = await asyncio.to_thread(hardware.detect_cached)
+    resolved = hardware.resolve_device(pref, hw)
+    try:
+        ms = await asyncio.to_thread(indexer.estimate_ocr_ms, resolved)
+    except Exception as e:
+        print(f"[!] ocr estimate failed: {e}")
+        ms = None
+    return {"ms_per_image": ms, "provider": resolved}
 
 
 class ModelPatch(BaseModel):
@@ -933,6 +982,7 @@ async def show_in_folder(request: ShowInFolderRequest):
 @app.post("/api/search-image")
 async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, ge=1, le=1000),
                           folder_paths: Optional[List[str]] = None):
+    _require_model()
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="Nothing is indexed yet. Add a folder to start.")
     # take the decode slot BEFORE buffering the body: N simultaneous uploads
@@ -960,6 +1010,7 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, 
 
 @app.post("/api/search-similar")
 async def search_similar(request: SimilarSearchRequest):
+    _require_model()
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="Nothing is indexed yet. Add a folder to start.")
     # only indexed files: no embedding arbitrary files from disk

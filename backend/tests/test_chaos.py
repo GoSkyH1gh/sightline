@@ -78,6 +78,7 @@ def test_batch_commit_skips_file_removed_mid_index(indexer, db, photo_folder, mo
 def test_remove_folder_api_cancels_pending_index_and_404s_unknown(
         db, queue, indexer, photo_folder, monkeypatch, tmp_path):
     monkeypatch.setenv("SIGHTLINE_FAKE_MODEL", "1")
+    monkeypatch.setenv("SIGHTLINE_MODEL", "clip-ViT-L-14")  # fresh data dir defaults to no model now; tests boot with one
     monkeypatch.setenv("SIGHTLINE_DEV", "1")
     monkeypatch.setenv("SIGHTLINE_DATA_DIR", str(tmp_path / "index_data"))
     monkeypatch.setenv("SIGHTLINE_OCR", "0")
@@ -135,6 +136,7 @@ def test_index_registers_folder_row_immediately(dev, tmp_path):
 
 def _boot_main(monkeypatch, tmp_path):
     monkeypatch.setenv("SIGHTLINE_FAKE_MODEL", "1")
+    monkeypatch.setenv("SIGHTLINE_MODEL", "clip-ViT-L-14")  # fresh data dir defaults to no model now; tests boot with one
     monkeypatch.setenv("SIGHTLINE_DEV", "1")
     monkeypatch.setenv("SIGHTLINE_DATA_DIR", str(tmp_path / "index_data"))
     monkeypatch.setenv("SIGHTLINE_OCR", "0")
@@ -219,6 +221,7 @@ def test_faiss_search_restores_efsearch(indexer, db, tmp_path):
 
 def _boot_main18(monkeypatch, tmp_path, db, queue, indexer):
     monkeypatch.setenv("SIGHTLINE_FAKE_MODEL", "1")
+    monkeypatch.setenv("SIGHTLINE_MODEL", "clip-ViT-L-14")  # fresh data dir defaults to no model now; tests boot with one
     monkeypatch.setenv("SIGHTLINE_DEV", "1")
     monkeypatch.setenv("SIGHTLINE_DATA_DIR", str(tmp_path / "index_data"))
     monkeypatch.setenv("SIGHTLINE_OCR", "0")

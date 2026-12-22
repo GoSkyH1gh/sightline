@@ -10,6 +10,7 @@
 
 import hashlib
 import os
+import random
 import re
 import threading
 import time
@@ -89,6 +90,7 @@ class ImageIndexer:
 
         self.use_ocr = use_ocr
         self.ocr_reader = None
+        self._ocr_estimate_cache: dict[str, float] = {}  # provider key -> measured ms per image
 
         self.index = None  # faiss.IndexIDMap2 wrapping IndexHNSWFlat
         from collections import OrderedDict
@@ -183,7 +185,7 @@ class ImageIndexer:
                 "INSERT OR IGNORE INTO vector_tombstones(id) VALUES (?)",
                 [(i,) for i in ids], commit=commit,
             )
-            if len(self.tombstones) > max(1000, self.index.ntotal // 5):
+            if self.index is not None and len(self.tombstones) > max(1000, self.index.ntotal // 5):
                 if not commit:
                     pass  # inside a caller's tx: enqueue would commit it early; leave for next boot
                 elif self.queue is not None:
@@ -220,9 +222,11 @@ class ImageIndexer:
             print(f"[index] Compacted vector index: {new_index.ntotal} live vectors")
 
     def _load_index(self):
-        dim = self.model.embedding_dim
+        # model=None means setup was skipped: no embeddings can be made, so the
+        # index stays empty until a model is chosen (set_model + reset_index)
+        dim = self.model.embedding_dim if self.model is not None else None
         saved_model = self.db.get_setting("model_name")
-        if saved_model and saved_model != self.model.model_name:
+        if self.model is not None and saved_model and saved_model != self.model.model_name:
             print(f"[!] Model changed ({saved_model} -> {self.model.model_name}); wiping index")
             # tombstones must go too: without AUTOINCREMENT-history the new rows
             # would reuse ids that sit in the stale tombstone set and become
@@ -240,7 +244,7 @@ class ImageIndexer:
         if self.index_path.exists():
             try:
                 idx = faiss.read_index(str(self.index_path))
-                if idx.d != dim:
+                if dim is not None and idx.d != dim:
                     raise ValueError(f"index dim {idx.d} != model dim {dim}")
                 self.index = idx
                 print(f"[+] Loaded FAISS index with {idx.ntotal} vectors")
@@ -258,7 +262,7 @@ class ImageIndexer:
 
         self.tombstones = {r["id"] for r in self.db.query("SELECT id FROM vector_tombstones")}
 
-        if self.index is None:
+        if self.index is None and dim is not None:
             self.index = self._new_index(dim)
             self.db.set_setting("model_name", self.model.model_name)
             # no blanket DELETE FROM files here: rows without a vector are
@@ -348,6 +352,11 @@ class ImageIndexer:
         huge folder can be indexed without OCR and backfilled later."""
         queue = queue or self.queue
         epoch = self.epoch
+        if self.model is None:
+            # setup was skipped and no model is installed yet; the folder stays
+            # registered and gets indexed when a model is chosen (switch_model
+            # re-enqueues every registered folder)
+            raise ValueError("No search model is set yet. Choose one in Settings first.")
         if use_ocr is None:
             # fall back to the persisted ocr_default setting (env var is the boot default)
             use_ocr = bool(self.db.get_setting("ocr_default", self.use_ocr))
@@ -706,6 +715,8 @@ class ImageIndexer:
         """Swap the embedding model at runtime (used by the switch_model job)."""
         with self.lock:
             self.model = model
+            if self.index is None and model is not None:
+                self.index = self._new_index(model.embedding_dim)
 
     def _cleanup_thumbs(self, hashes: list) -> None:
         """Delete thumbnail files whose content hash is no longer referenced."""
@@ -773,6 +784,45 @@ class ImageIndexer:
                 self.ocr_reader = RapidOCR()
             print("[+] RapidOCR loaded")
         return self.ocr_reader
+
+    def estimate_ocr_ms(self, device: str = "directml") -> Optional[float]:
+        """Time one OCR pass over a synthetic page of text so the setup screen can
+        quote a per-image cost measured on this machine. Cached per provider."""
+        from PIL import ImageDraw, ImageFont
+        from rapidocr_onnxruntime import RapidOCR
+        key = "dml" if device == "directml" else "cpu"
+        if key in self._ocr_estimate_cache:
+            return self._ocr_estimate_cache[key]
+        try:
+            reader = (RapidOCR(det_use_dml=True, cls_use_dml=True, rec_use_dml=True)
+                      if key == "dml" else RapidOCR())
+        except Exception:
+            reader = RapidOCR()
+            key = "cpu"
+            if key in self._ocr_estimate_cache:
+                return self._ocr_estimate_cache[key]
+        # a representative photo-sized page: long edge capped like _extract_text
+        img = Image.new("RGB", (self.OCR_MAX_EDGE, self.OCR_MAX_EDGE * 9 // 16), "white")
+        draw = ImageDraw.Draw(img)
+        try:
+            font = ImageFont.load_default(size=28)
+        except TypeError:
+            font = ImageFont.load_default()
+        words = ("the quick brown fox jumps over the lazy dog while indexing photos "
+                 "from a summer holiday in the mountains near the lake").split()
+        rng = random.Random(7)  # deterministic page so measurements are comparable
+        y = 24
+        while y < img.height - 40:
+            line = " ".join(rng.choice(words) for _ in range(9))
+            draw.text((32, y), line, fill="black", font=font)
+            y += 38
+        arr = np.asarray(img)
+        reader(arr)  # warmup: first call pays model/session init
+        start = time.perf_counter()
+        reader(arr)
+        ms = (time.perf_counter() - start) * 1000.0
+        self._ocr_estimate_cache[key] = ms
+        return ms
 
     # OCR does not need full resolution; screens/photos are often 4K+, which
     # makes RapidOCR take seconds per image. Capping the long edge keeps text
@@ -953,6 +1003,8 @@ class ImageIndexer:
         q = np.asarray(query_vec, dtype=np.float32).reshape(1, -1)
         faiss.normalize_L2(q)
         with self.lock:
+            if self.index is None:
+                return np.asarray([], dtype=np.float32), np.asarray([], dtype=np.int64)
             ntotal = self.index.ntotal
             if ntotal == 0:
                 return np.asarray([], dtype=np.float32), np.asarray([], dtype=np.int64)
@@ -1039,7 +1091,7 @@ class ImageIndexer:
         }
 
     def _search_ids(self, query_vec, top_k, folder_filters, use_hybrid, query_text="") -> list[dict]:
-        if self.index.ntotal == 0:
+        if self.index is None or self.index.ntotal == 0:
             return []
         resolved = self._resolve_filters(folder_filters)
 

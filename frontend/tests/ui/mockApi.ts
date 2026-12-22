@@ -67,6 +67,9 @@ export interface MockOptions {
   imageDelay?: number // ms to hold /image responses (exercises abort/inflight behaviour; use instead of page.route, which bypasses this mock)
   trashFail?: number // first N trashed paths come back in `failed` (partial trash failure)
   pickFolderResult?: string | null // what the native folder picker returns (null = user cancelled)
+  pickFoldersResult?: string[] | null // what the multi-select picker returns (setup screen)
+  ocrEstimateMs?: number | null // what /api/ocr-estimate reports (null = unmeasurable)
+  noModel?: boolean // setup was skipped: model="" and nothing is loaded
   settingsPutFail?: number // first N PUT /api/settings fail with a 500
   weirdName?: boolean // rename the first row to a ~250-char emoji filename
 }
@@ -197,6 +200,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
   }
 
   const folders = [...new Set(rows.map((r) => r.folder).filter(Boolean))] as string[]
+  // outside the handler: "first N PUTs fail" must count across requests
+  let settingsPutFailsLeft = opts.settingsPutFail ?? 0
   const settings: Record<string, unknown> = {
     ocr_default: true,
     auto_watch: true,
@@ -204,17 +209,17 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     search_top_k: 300,
     near_dup_threshold: 0.98,
     batch_size: 200,
-    model: 'clip-ViT-L-14',
+    model: opts.noModel ? '' : 'clip-ViT-L-14',
     device: 'auto',
     onboarded: opts.onboarded ?? true,
     model_options: MODEL_OPTIONS,
     device_options: ['auto', 'directml', 'cpu'],
   }
   const status: Record<string, unknown> = {
-    model_loaded: true,
+    model_loaded: !opts.noModel,
     indexed: !opts.empty,
     num_images: opts.empty ? 0 : rows.length,
-    model_name: settings.model,
+    model_name: opts.noModel ? null : settings.model,
     device: 'directml',
     device_label: 'GPU',
     gpu: { name: 'Fixture GPU 9070', vram_gb: 16 },
@@ -326,6 +331,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     if (p === '/progress') return json(route, progress())
     if (p === '/api/jobs' && method === 'GET') return json(route, state.jobs)
     if (p === '/search' && method === 'POST') {
+      if (!state.settings.model) return json(route, { detail: 'Choose a search model in Settings first.' }, 409)
       const folders = Array.isArray(body.folder_paths) ? (body.folder_paths as string[]) : null
       const topK = Number(body.top_k || 300)
       const rows = searchRows(String(body.query ?? ''), folders).slice(0, Math.max(1, topK))
@@ -413,7 +419,6 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       const exact = [...byHash.values()].filter((g) => g.length > 1).map((g) => ({ kind: 'exact', hash: g[0].hash, count: g.length, files: g.map(lite) }))
       return json(route, { exact, near: [], scanned_files: state.rows.length, capped: false })
     }
-    let settingsPutFailsLeft = opts.settingsPutFail ?? 0
     if (p === '/api/settings' && method === 'GET') {
       if (opts.settingsFail) return json(route, { detail: 'settings unavailable' }, 500)
       return json(route, state.settings)
@@ -444,6 +449,9 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       state.jobs.push({ id: nextJobId, type: 'switch_model', payload: body, status: 'pending', phase: 'Queued', total: 0, processed: 0, error: null, created_at: '', updated_at: '' })
       return json(route, { status: 'queued', job_id: nextJobId, settings: state.settings })
     }
+    if (p === '/api/ocr-estimate' && method === 'POST') {
+      return json(route, { ms_per_image: opts.ocrEstimateMs === null ? null : (opts.ocrEstimateMs ?? 120), provider: 'directml' })
+    }
     if (p === '/api/models' && method === 'GET') return json(route, state.models)
     if (p === '/api/models/download' && method === 'POST') {
       const id = String(body.model)
@@ -466,6 +474,12 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     }
     if (p === '/index' && method === 'POST') {
       const folderPath = String(body.folder_path ?? '')
+      if (!state.settings.model) {
+        // setup skipped: no model installed, the folder is only registered
+        const f0 = state.status.indexed_folders as string[]
+        if (!f0.includes(folderPath)) f0.push(folderPath)
+        return json(route, { status: 'registered', job_id: null })
+      }
       const id = state.jobs.length + 1
       state.jobs.push({ id, type: 'index_folder', payload: body, status: 'running', phase: 'Scanning', total: 23, processed: 0, error: null, created_at: '', updated_at: '' })
       const f = state.status.indexed_folders as string[]
@@ -549,7 +563,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
   if (tauriBase) {
     await page.route(`${tauriBase}/**`, handler)
     await page.addInitScript(
-      (cfg: { base: string; baseDelay: number; tokenDelay: number; pickFolderResult: string | null }) => {
+      (cfg: { base: string; baseDelay: number; tokenDelay: number; pickFolderResult: string | null; pickFoldersResult?: string[] | null }) => {
         const started = Date.now()
         interface TauriInternals { invoke: (cmd: string, args?: unknown) => Promise<unknown> }
         const w = window as unknown as { __TAURI_INTERNALS__?: TauriInternals }
@@ -574,6 +588,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
               case 'plugin:opener|reveal_item_in_dir':
                 return Promise.resolve(null)
               case 'plugin:dialog|open':
+                if (cfg.pickFoldersResult !== undefined) return Promise.resolve(cfg.pickFoldersResult)
                 return Promise.resolve(cfg.pickFolderResult ?? null)
               default:
                 return Promise.reject(new Error('unexpected invoke: ' + cmd))
@@ -581,7 +596,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
           },
         }
       },
-      { base: tauriBase, baseDelay: opts.tauriBaseDelay ?? 1500, tokenDelay: opts.bootDelay ?? 0, pickFolderResult: opts.pickFolderResult ?? null },
+      { base: tauriBase, baseDelay: opts.tauriBaseDelay ?? 1500, tokenDelay: opts.bootDelay ?? 0, pickFolderResult: opts.pickFolderResult ?? null, pickFoldersResult: opts.pickFoldersResult },
     )
   }
   return backend

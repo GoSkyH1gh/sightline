@@ -23,8 +23,15 @@ MODEL_OPTIONS: list[dict] = [
 ]
 
 
+# Persisted when the first-run setup was skipped: no embedding model is
+# installed and search/index endpoints answer 409 until one is chosen.
+NO_MODEL = ""
+
+
 def label_for_id(model_id: str) -> str:
     """Human label for a model id (boot progress copy shows labels, not ids)."""
+    if model_id == NO_MODEL:
+        return "No model"
     for o in MODEL_OPTIONS:
         if o["id"] == model_id:
             return o["label"]
@@ -35,7 +42,7 @@ def repo_for_id(model_id: str) -> str:
     for o in MODEL_OPTIONS:
         if o["id"] == model_id:
             return o["repo"]
-    raise ValueError(f"Unknown model: {model_id}")
+    raise ValueError("No model selected" if model_id == NO_MODEL else f"Unknown model: {model_id}")
 
 DEVICE_OPTIONS = ["auto", "directml", "cpu"]
 
@@ -46,7 +53,7 @@ DEFAULTS: dict[str, Any] = {
     "search_top_k": 300,            # default number of search results
     "near_dup_threshold": 0.97,     # cosine threshold for near-duplicate grouping
     "batch_size": 200,              # files per index batch (memory vs. checkpoint frequency)
-    "model": "clip-ViT-L-14",       # active embedding model (switching re-indexes everything); kept stable across option reshuffles
+    "model": NO_MODEL,              # active embedding model ("" = setup skipped, nothing installed yet); switching re-indexes everything; kept stable across option reshuffles
     "device": "auto",               # auto | directml (GPU) | cpu
     "onboarded": False,             # whether the first-run setup flow was completed
 }
@@ -59,7 +66,7 @@ SPEC: dict[str, tuple[str, Any]] = {
     "search_top_k": ("int", (20, 1000)),
     "near_dup_threshold": ("float", (0.5, 0.999)),
     "batch_size": ("int", (16, 1000)),
-    "model": ("enum", [o["id"] for o in MODEL_OPTIONS]),
+    "model": ("enum", [NO_MODEL] + [o["id"] for o in MODEL_OPTIONS]),
     "device": ("enum", DEVICE_OPTIONS),
     "onboarded": ("bool", None),
 }
@@ -87,7 +94,8 @@ def validate(key: str, value: Any) -> Any:
         return value
     if typ == "enum":
         if value not in rng:
-            raise ValueError(f"{label} must be one of: {', '.join(map(str, rng))}")
+            choices = ", ".join("no model" if v == NO_MODEL else str(v) for v in rng)
+            raise ValueError(f"{label} must be one of: {choices}")
         return value
     if typ == "int":
         if isinstance(value, bool) or not isinstance(value, int):

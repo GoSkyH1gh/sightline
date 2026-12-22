@@ -132,6 +132,7 @@ def test_index_tmp_files_are_cleaned_on_boot(indexer, data_dir):
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("SIGHTLINE_FAKE_MODEL", "1")
+    monkeypatch.setenv("SIGHTLINE_MODEL", "clip-ViT-L-14")  # fresh data dir defaults to no model now; tests boot with one
     monkeypatch.setenv("SIGHTLINE_DEV", "1")
     monkeypatch.setenv("SIGHTLINE_DATA_DIR", str(tmp_path / "index_data"))
     monkeypatch.setenv("SIGHTLINE_OCR", "0")

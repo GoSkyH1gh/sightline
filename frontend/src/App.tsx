@@ -720,13 +720,36 @@ export default function App() {
     }
   }, [])
 
-  const handleFinishOnboarding = useCallback(async (choice: OnboardingChoice | null) => {
+  const handlePickFolders = useCallback(async (): Promise<string[]> => {
     try {
-      if (choice && (choice.model !== settings?.model || choice.device !== settings?.device)) {
-        const r = await api.setModel(choice)
-        setSettings(r.settings)
+      return await api.pickFolders()
+    } catch (e) {
+      toast.error(`Folder picker failed: ${(e as Error).message}`)
+      return []
+    }
+  }, [])
+
+  // choice=null means "Skip setup": no model is installed and nothing is
+  // indexed; search stays disabled until a model is chosen in Settings
+  const handleFinishOnboarding = useCallback(async (choice: OnboardingChoice | null, folders: string[]) => {
+    try {
+      if (choice) {
+        if (choice.model !== settings?.model || choice.device !== settings?.device) {
+          const r = await api.setModel({ model: choice.model, device: choice.device })
+          setSettings(r.settings)
+        }
+        setSettings(await api.updateSettings({ onboarded: true, ocr_default: choice.ocr }))
+        for (const folder of folders) {
+          try {
+            await api.indexFolder(folder, choice.ocr)
+          } catch (e) {
+            toast.error(`Couldn't index that folder. ${(e as Error).message}`)
+          }
+        }
+        if (folders.length > 0) toast.success('Indexing started in the background.')
+      } else {
+        setSettings(await api.updateSettings({ onboarded: true }))
       }
-      setSettings(await api.updateSettings({ onboarded: true }))
       return true
     } catch (e) {
       toast.error(`Could not save setup: ${(e as Error).message}`)
@@ -1194,8 +1217,8 @@ export default function App() {
       <div className="onboard-full">
         <OnboardingFlow
           hardware={onboardHw}
-          current={{ model: settings.model, device: settings.device }}
-          onChooseFolders={handleAddClick}
+          current={{ model: settings.model, device: settings.device, ocr_default: settings.ocr_default }}
+          onPickFolders={handlePickFolders}
           onFinish={handleFinishOnboarding}
         />
         <Toaster theme={resolveTheme(themePref)} richColors closeButton position="top-right" offset={56} />
@@ -1240,7 +1263,7 @@ export default function App() {
           </EmptyState>
         )
       }
-      return <OnboardingEmpty onChooseFolders={handleAddClick} />
+      return <OnboardingEmpty onChooseFolders={handleAddClick} noModel={!status?.model_loaded} onOpenSettings={() => setSettingsOpen(true)} />
     }
     return (
       <>

@@ -15,12 +15,24 @@ test('screenshots', async ({ page }) => {
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1440, height: 900 })
 
-  // 1. onboarding (first run)
-  await installMock(page, { onboarded: false })
+  // 1. onboarding (first run): the three accordion states
+  await installMock(page, { onboarded: false, noModel: true })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
   await page.waitForTimeout(400)
-  await shot(page, '01-onboarding')
+  await shot(page, '01-onboarding-model')
+  // model chosen -> ocr section opens, with the measured per-image cost
+  await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await expect(page.getByText(/measured on this machine/i)).toBeVisible()
+  await page.waitForTimeout(200)
+  await shot(page, '01b-onboarding-ocr')
+  // ocr answered -> folders section opens; finish enables once a folder is added
+  await page.locator('.setup-ocr-row label.switch').click()
+  await page.getByLabel('Folder path').fill('/fixtures/photos')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Finish setup' })).toBeEnabled()
+  await page.waitForTimeout(200)
+  await shot(page, '01c-onboarding-folders')
 
   // 2. library date view
   await installMock(page, { onboarded: true })
@@ -82,6 +94,12 @@ test('screenshots', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Index a folder to get started' })).toBeVisible()
   await shot(page, '10-empty-library')
+
+  // 10b. empty library after skipping setup (no model installed)
+  await installMock(page, { onboarded: true, empty: true, noModel: true })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'No search model yet' })).toBeVisible()
+  await shot(page, '10b-no-model-empty')
 
   // 11. no results
   await installMock(page, { onboarded: true })

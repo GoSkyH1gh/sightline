@@ -267,8 +267,12 @@ test('document viewer: extracted-text panel is keyboard-focusable and scrollable
 test('primary button text contrast is >= 4.5:1 in both themes, including hover (light theme)', async ({ page }) => {
   await installMock(page, { onboarded: false })
   await page.goto('/')
-  const btn = page.getByRole('button', { name: /Choose folders to index/ })
-  await expect(btn).toBeVisible()
+  // the setup screen's primary button is enabled once a folder is added
+  await page.locator('#setup-folders-header').click()
+  await page.getByLabel('Folder path').fill('/photos/x')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  const btn = page.getByRole('button', { name: 'Finish setup' })
+  await expect(btn).toBeEnabled()
   const ratio = () => btn.evaluate((el) => {
     const cs = getComputedStyle(el)
     const parse = (v: string) => v.match(/[\d.]+/g)!.slice(0, 3).map(Number)

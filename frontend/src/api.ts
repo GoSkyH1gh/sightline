@@ -555,6 +555,10 @@ export const setModel = (patch: { model: string; device?: DeviceId }) => api<{ s
 
 export const updateSettings = (patch: SettingsPatch) => api<Settings>('/api/settings', { method: 'PUT', body: { settings: patch } })
 
+// Measured OCR cost on this machine (null when the backend can't measure it)
+export const ocrEstimate = (device?: DeviceId, signal?: AbortSignal) =>
+  api<{ ms_per_image: number | null; provider: string | null }>('/api/ocr-estimate', { method: 'POST', params: { device }, signal })
+
 export const getStorage = (signal?: AbortSignal) => api<Storage>('/api/storage', { signal })
 
 export const resetIndex = () => api<unknown>('/api/reset', { method: 'POST' })
@@ -771,6 +775,17 @@ export async function pickFolder(): Promise<string | null> {
     return selected || null
   }
   return null // browser dev fallback: text input in the UI
+}
+
+/** Multi-select folder picker for the setup screen; empty outside the Tauri shell. */
+export async function pickFolders(): Promise<string[]> {
+  if (isTauri()) {
+    const { open } = await import('@tauri-apps/plugin-dialog')
+    const selected = await open({ directory: true, multiple: true })
+    if (!selected) return []
+    return Array.isArray(selected) ? selected : [selected]
+  }
+  return []
 }
 
 export async function revealInFolder(path: string): Promise<void> {

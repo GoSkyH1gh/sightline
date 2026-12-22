@@ -190,25 +190,30 @@ test('remove-folder button is two-step: a fast double-click sends no request, a 
 })
 
 test('native folder picker: cancelling sends no request and shows no error', async ({ page }) => {
-  const backend = await installMock(page, { onboarded: false, tauri: true, tauriBaseDelay: 200, bootDelay: 100, pickFolderResult: null })
+  const backend = await installMock(page, { onboarded: false, tauri: true, tauriBaseDelay: 200, bootDelay: 100, pickFoldersResult: null })
   await page.goto('/')
-  const choose = page.getByRole('button', { name: 'Choose folders to index' })
-  await expect(choose).toBeVisible({ timeout: 20_000 })
-  await choose.click()
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible({ timeout: 20_000 })
+  await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await page.locator('#setup-folders-header').click()
+  await page.getByRole('button', { name: 'Browse folders' }).click()
   await page.waitForTimeout(600)
   expect(sent(backend, 'POST /index'), 'cancel must not index anything').toBe(false)
   await expect(page.getByText(/Folder picker failed/)).toHaveCount(0)
-  // choosing a model completes setup even if the picker is cancelled — the
-  // main view (with its empty-state guidance) takes over from there
-  await expect(page.getByRole('heading', { name: 'Your photos' })).toBeVisible({ timeout: 10_000 })
+  // skipping setup afterwards completes without indexing anything
+  await page.getByRole('button', { name: 'Skip setup' }).click()
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible({ timeout: 15_000 })
+  expect(sent(backend, 'POST /index'), 'skip must not index anything').toBe(false)
 })
 
-test('native folder picker: picking a folder posts /index with that exact path', async ({ page }) => {
-  const backend = await installMock(page, { onboarded: false, tauri: true, tauriBaseDelay: 200, bootDelay: 100, pickFolderResult: '/fixtures/picked' })
+test('native folder picker: picking folders in setup posts /index with the exact paths', async ({ page }) => {
+  const backend = await installMock(page, { onboarded: false, tauri: true, tauriBaseDelay: 200, bootDelay: 100, pickFoldersResult: ['/fixtures/picked'] })
   await page.goto('/')
-  const choose = page.getByRole('button', { name: 'Choose folders to index' })
-  await expect(choose).toBeVisible({ timeout: 20_000 })
-  await choose.click()
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible({ timeout: 20_000 })
+  await page.locator('input[type="radio"][value="clip-ViT-B-16"]').check()
+  await page.locator('#setup-folders-header').click()
+  await page.getByRole('button', { name: 'Browse folders' }).click()
+  await expect(page.getByText('/fixtures/picked')).toBeVisible()
+  await page.getByRole('button', { name: 'Finish setup' }).click()
   await expect.poll(() => sent(backend, 'POST /index'), 'index posted for the picked folder').toBe(true)
   expect(backend.state.requests.find((r) => r.startsWith('POST /index'))).toContain('/fixtures/picked')
 })

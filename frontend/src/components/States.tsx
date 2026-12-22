@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
-import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus } from 'lucide-react'
+import { FolderOpen, SearchX, AlertTriangle, Images, Copy, CheckCircle2, Loader2, Cpu, Sparkles, ImagePlus, Check, ChevronDown, Folder, FolderPlus, X } from 'lucide-react'
 
 import Select from './Select'
-import { bootProgress } from '../api'
+import Tooltip from './Tooltip'
+import { bootProgress, isTauri, ocrEstimate } from '../api'
 import type { BootProgress, DeviceId, Hardware, ModelOption } from '../api'
 
 /** Hardware info as onboarding needs it; a settings-only fallback provides just the options. */
@@ -147,7 +148,23 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
   )
 }
 
-export function OnboardingEmpty({ onChooseFolders }: { onChooseFolders: () => void }) {
+export function OnboardingEmpty({ onChooseFolders, noModel, onOpenSettings }: { onChooseFolders: () => void; noModel?: boolean; onOpenSettings?: () => void }) {
+  if (noModel) {
+    return (
+      <EmptyState
+        icon={<Cpu size={26} aria-hidden="true" />}
+        title="No search model yet"
+        action={onOpenSettings && (
+          <button type="button" className="btn btn-primary" onClick={onOpenSettings}>
+            Open Settings
+          </button>
+        )}
+      >
+        Setup was skipped, so no model is downloaded and search is off. Pick one in Settings
+        under Search quality — it downloads once, then runs fully on this machine.
+      </EmptyState>
+    )
+  }
   return (
     <EmptyState
       icon={<Images size={26} aria-hidden="true" />}
@@ -169,26 +186,87 @@ const DEVICE_LABELS: Record<DeviceId, string> = { auto: 'Automatic', directml: '
 export interface OnboardingChoice {
   model: string
   device: DeviceId
+  ocr: boolean
 }
 
 interface OnboardingFlowProps {
   hardware: OnboardingHardware | null
-  current: { model: string; device: DeviceId } | null
-  onChooseFolders: () => void
-  onFinish: (choice: OnboardingChoice | null) => Promise<boolean>
+  current: { model: string; device: DeviceId; ocr_default: boolean } | null
+  onPickFolders: () => Promise<string[]>
+  onFinish: (choice: OnboardingChoice | null, folders: string[]) => Promise<boolean>
+}
+
+/** Human duration for a millisecond span ("about 90 seconds", "about 1.5 minutes"). */
+const fmtSpan = (ms: number): string => {
+  const s = ms / 1000
+  if (s < 90) return `about ${Math.max(1, Math.round(s))} seconds`
+  const m = s / 60
+  if (m < 90) return `about ${Math.round(m * 10) / 10} minutes`
+  return `about ${Math.round(m / 60)} hours`
+}
+
+const folderName = (f: string) => f.split(/[\\/]/).filter(Boolean).pop() || f
+
+interface SetupSectionProps {
+  id: string
+  index: number
+  title: string
+  /** Set once the section is answered: shows a checkmark + summary when collapsed. */
+  summary: string | null
+  open: number
+  onToggle: (i: number) => void
+  headerRef?: React.Ref<HTMLButtonElement>
+  children: ReactNode
+}
+
+/** One expandable step of the setup accordion; only one section is open at a time. */
+function SetupSection({ id, index, title, summary, open, onToggle, headerRef, children }: SetupSectionProps) {
+  const isOpen = open === index
+  const done = summary !== null
+  return (
+    <section className={`setup-section${isOpen ? ' open' : ''}${done ? ' done' : ''}`}>
+      <button
+        type="button"
+        className="setup-header"
+        id={`${id}-header`}
+        ref={headerRef}
+        aria-expanded={isOpen}
+        aria-controls={`${id}-body`}
+        onClick={() => onToggle(index)}
+      >
+        {done
+          ? <Check size={14} className="setup-badge setup-check" aria-hidden="true" />
+          : <span className="setup-badge setup-step" aria-hidden="true">{index + 1}</span>}
+        <span className="setup-title">{title}</span>
+        {done && <span className="setup-summary">{summary}</span>}
+        <ChevronDown size={15} className={`setup-chevron${isOpen ? ' up' : ''}`} aria-hidden="true" />
+      </button>
+      <div className="setup-body" id={`${id}-body`} role="region" aria-labelledby={`${id}-header`} hidden={!isOpen}>
+        {children}
+      </div>
+    </section>
+  )
 }
 
 /**
- * First-run setup: pick an embedding model (recommended one preselected from
- * the detected hardware) and where it runs, then choose folders to index.
+ * First-run setup, one screen with three expandable sections that progress as
+ * you choose: search model (recommended one preselected from the detected
+ * hardware) -> OCR toggle (with a per-image cost measured on this machine) ->
+ * folders to index. "Finish setup" enables once a model and at least one folder
+ * are chosen; "Skip setup" installs no model at all.
  */
-export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }: OnboardingFlowProps) {
+export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: OnboardingFlowProps) {
   const recommended = hardware?.recommended
-  const [model, setModel] = useState<string | undefined>(recommended?.model ?? current?.model)
+  const [model, setModel] = useState<string | undefined>(recommended?.model ?? (current?.model || undefined))
   const [device, setDevice] = useState<DeviceId>(recommended?.device ?? current?.device ?? 'auto')
+  const [ocr, setOcr] = useState<boolean>(current?.ocr_default ?? true)
+  const [open, setOpen] = useState(0)
+  const [folders, setFolders] = useState<string[]>([])
+  const [folderInput, setFolderInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const primaryRef = useRef<HTMLButtonElement | null>(null)
-  useEffect(() => { primaryRef.current?.focus() }, []) // one focused screen, not <body>
+  const [ocrEst, setOcrEst] = useState<{ ms_per_image: number | null; provider: string | null } | null>(null)
+  const firstHeaderRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => { firstHeaderRef.current?.focus() }, []) // one focused screen, not <body>
   // hardware often arrives after first render: adopt its recommendation then,
   // but never override a model the user already picked by hand
   const chosenRef = useRef(false)
@@ -196,10 +274,23 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
     if (recommended?.model && !chosenRef.current) setModel(recommended.model)
     if (recommended?.device && !chosenRef.current) setDevice(recommended.device)
   }, [recommended?.model, recommended?.device])
+
+  // measure the OCR cost on this machine when the OCR section is opened (and
+  // re-measure if the device choice changes while it is open)
+  useEffect(() => {
+    if (open !== 1) return
+    let cancelled = false
+    void ocrEstimate(device)
+      .then((r) => { if (!cancelled) setOcrEst(r) })
+      .catch(() => { if (!cancelled) setOcrEst({ ms_per_image: null, provider: null }) })
+    return () => { cancelled = true }
+  }, [open, device])
+
   const options = hardware?.model_options ?? []
   // if neither the recommendation nor the saved settings named a model, fall
   // back to the first option so the primary action is never disabled
   const selectedModel = model ?? options[0]?.id
+  const selectedOption = options.find((o) => o.id === selectedModel)
 
   const gpuName = hardware?.gpu?.name
   // cpu_cores is only present when the real detect() succeeded; a fallback
@@ -211,11 +302,24 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
   const finish = async (choice: OnboardingChoice | null): Promise<boolean> => {
     setBusy(true)
     try {
-      return await onFinish(choice)
+      return await onFinish(choice, folders)
     } finally {
       setBusy(false)
     }
   }
+
+  const addFolders = (paths: string[]) => {
+    const fresh = paths.map((p) => p.trim()).filter((p) => p && !folders.includes(p))
+    if (fresh.length) setFolders((f) => [...f, ...fresh])
+  }
+  const addTyped = () => {
+    if (folderInput.trim()) {
+      addFolders([folderInput.trim()])
+      setFolderInput('')
+    }
+  }
+
+  const canFinish = !!selectedModel && folders.length > 0 && !busy
 
   return (
     <div className="onboard">
@@ -223,72 +327,163 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
         <div className="empty-icon"><Sparkles size={26} aria-hidden="true" /></div>
         <h1>Set up Sightline</h1>
         <p>
-          Choose a model for this machine. The recommendation is based on your hardware
-          {hwLine && <span className="onboard-hw mono"> ({hwLine})</span>}. Everything runs
-          locally; nothing is uploaded anywhere.
+          Three quick choices and you're searching your own files. The recommendation is based on
+          your hardware{hwLine && <span className="onboard-hw mono"> ({hwLine})</span>}. Everything
+          runs locally; nothing is uploaded anywhere.
         </p>
 
-        <fieldset className="model-options">
-          <legend className="visually-hidden">Search model</legend>
-          {options.map((o) => {
-            const isRec = recommended?.model === o.id
-            return (
-              <label key={o.id} className={`model-option ${selectedModel === o.id ? 'selected' : ''}`}>
+        <div className="setup-sections">
+          <SetupSection
+            id="setup-model"
+            index={0}
+            title="Search model"
+            summary={selectedOption ? `${selectedOption.label} · ${selectedOption.size}` : null}
+            open={open}
+            onToggle={setOpen}
+            headerRef={firstHeaderRef}
+          >
+            <fieldset className="model-options">
+              <legend className="visually-hidden">Search model</legend>
+              {options.map((o) => {
+                const isRec = recommended?.model === o.id
+                return (
+                  <label key={o.id} className={`model-option ${selectedModel === o.id ? 'selected' : ''}`}>
+                    <input
+                      type="radio"
+                      name="onboard-model"
+                      value={o.id}
+                      checked={selectedModel === o.id}
+                      onChange={() => { chosenRef.current = true; setModel(o.id); setOpen(1) }}
+                    />
+                    <span className="model-option-main">
+                      <span className="model-option-label">
+                        {o.label} <span className="model-option-size mono">{o.size}</span>
+                        {isRec && <span className="recommended-chip">Recommended</span>}
+                      </span>
+                      <span className="model-option-hint">{o.hint}</span>
+                    </span>
+                  </label>
+                )
+              })}
+            </fieldset>
+
+            {recommended?.reason && (
+              <p className="onboard-reason"><Cpu size={13} aria-hidden="true" /> {recommended.reason}</p>
+            )}
+            {!hwLine && (
+              <p className="onboard-reason">We couldn't read this machine's hardware details, so the default model is selected. You can change it in Settings later.</p>
+            )}
+
+            <div className="onboard-device">
+              <span className="onboard-device-label">Run on</span>
+              <Select
+                ariaLabel="Run on"
+                value={device}
+                onChange={(v) => { chosenRef.current = true; setDevice(v as DeviceId) }}
+                options={Object.entries(DEVICE_LABELS).map(([v, l]) => ({ value: v, label: l }))}
+              />
+            </div>
+          </SetupSection>
+
+          <SetupSection
+            id="setup-ocr"
+            index={1}
+            title="Read text in images"
+            summary={ocr ? 'On' : 'Off'}
+            open={open}
+            onToggle={setOpen}
+          >
+            <div className="setup-ocr-row">
+              <label className="switch">
                 <input
-                  type="radio"
-                  name="onboard-model"
-                  value={o.id}
-                  checked={selectedModel === o.id}
-                  onChange={() => { chosenRef.current = true; setModel(o.id) }}
+                  type="checkbox"
+                  checked={ocr}
+                  aria-label="Read text in images (OCR)"
+                  onChange={(e) => { setOcr(e.target.checked); setOpen(2) }}
                 />
-                <span className="model-option-main">
-                  <span className="model-option-label">
-                    {o.label} <span className="model-option-size mono">{o.size}</span>
-                    {isRec && <span className="recommended-chip">Recommended</span>}
-                  </span>
-                  <span className="model-option-hint">{o.hint}</span>
-                </span>
+                <span className="switch-track" aria-hidden="true" />
               </label>
-            )
-          })}
-        </fieldset>
+              <p className="setup-ocr-hint">
+                Also matches words visible in screenshots, scans and documents, not just visual
+                similarity. It adds indexing time per image
+                {ocrEst?.ms_per_image != null
+                  ? <> — measured on this machine, about {Math.round(ocrEst.ms_per_image)} ms per image{ocrEst.provider === 'cpu' ? ' on CPU' : ''}, so 1,000 images add {fmtSpan(ocrEst.ms_per_image * 1000)}</>
+                  : <> — roughly a second per image on CPU</>}.
+              </p>
+            </div>
+          </SetupSection>
 
-        {recommended?.reason && (
-          <p className="onboard-reason"><Cpu size={13} aria-hidden="true" /> {recommended.reason}</p>
-        )}
-        {!hwLine && (
-          <p className="onboard-reason">We couldn't read this machine's hardware details, so the default model is selected. You can change it in Settings later.</p>
-        )}
-
-        <div className="onboard-device">
-          <span className="onboard-device-label">Run on</span>
-          <Select
-            ariaLabel="Run on"
-            value={device}
-            onChange={(v) => { chosenRef.current = true; setDevice(v as DeviceId) }}
-            options={Object.entries(DEVICE_LABELS).map(([v, l]) => ({ value: v, label: l }))}
-          />
+          <SetupSection
+            id="setup-folders"
+            index={2}
+            title="Folders to index"
+            summary={folders.length > 0 ? `${folders.length} folder${folders.length === 1 ? '' : 's'}` : null}
+            open={open}
+            onToggle={setOpen}
+          >
+            {folders.length > 0 && (
+              <ul className="library-folder-list setup-folder-list">
+                {folders.map((f) => (
+                  <li key={f} className="library-folder-row">
+                    <Folder size={14} className="nav-icon" aria-hidden="true" />
+                    <Tooltip content={f}>
+                      <span className="folder-path">{f}</span>
+                    </Tooltip>
+                    <span className="library-folder-actions">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Remove ${folderName(f)}`}
+                        onClick={() => setFolders((fs) => fs.filter((x) => x !== f))}
+                      >
+                        <X size={14} />
+                      </button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="folder-add-row setup-folder-add">
+              <input
+                value={folderInput}
+                onChange={(e) => setFolderInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addTyped() } }}
+                placeholder="Folder path, e.g. C:\Users\You\Pictures"
+                aria-label="Folder path"
+              />
+              <button type="button" className="btn" onClick={addTyped} disabled={!folderInput.trim()}>
+                Add
+              </button>
+              {isTauri() && (
+                <button type="button" className="btn" onClick={() => void onPickFolders().then(addFolders)}>
+                  <FolderPlus size={14} /> Browse folders
+                </button>
+              )}
+            </div>
+            <p className="setup-hint">
+              Chosen folders are indexed in the background when you finish. You can add more later
+              in Settings, under Library.
+            </p>
+          </SetupSection>
         </div>
 
         <div className="onboard-actions">
           <button
             type="button"
             className="btn btn-primary"
-            ref={primaryRef}
-            disabled={busy || !selectedModel}
-            onClick={async () => { const ok = await finish({ model: selectedModel, device }); if (ok) onChooseFolders() }}
+            disabled={!canFinish}
+            onClick={() => void finish({ model: selectedModel as string, device, ocr })}
           >
-            {busy ? <Loader2 size={14} className="spin" /> : <FolderOpen size={15} />}
-            Choose folders to index
+            {busy ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={15} />}
+            Finish setup
           </button>
-          <button type="button" className="btn" disabled={busy} onClick={() => finish({ model: selectedModel, device })}>
-            Finish without indexing
+          <button type="button" className="btn" disabled={busy} onClick={() => void finish(null)}>
+            Skip setup
           </button>
         </div>
         <p className="onboard-note">
-          Choose folders to index and start right away, or finish now and add folders later from Settings,
-          under Library. The model you pick is downloaded to this machine on first use. You can change it
-          in Settings; switching re-indexes your folders.
+          Finishing downloads the chosen model to this machine and starts indexing the folders above.
+          Skip setup installs no model — you can pick one later in Settings, under Search quality.
         </p>
       </div>
     </div>

@@ -18,6 +18,7 @@ from conftest import make_image
 
 def _boot_main(monkeypatch, tmp_path):
     monkeypatch.setenv("SIGHTLINE_FAKE_MODEL", "1")
+    monkeypatch.setenv("SIGHTLINE_MODEL", "clip-ViT-L-14")  # fresh data dir defaults to no model now; tests boot with one
     monkeypatch.setenv("SIGHTLINE_DEV", "1")
     monkeypatch.setenv("SIGHTLINE_DATA_DIR", str(tmp_path / "index_data"))
     monkeypatch.setenv("SIGHTLINE_OCR", "0")
