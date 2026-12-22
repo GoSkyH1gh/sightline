@@ -240,7 +240,7 @@ export class ApiError extends Error {
   fatalBackend = false
 
   constructor(status: number, detail: unknown) {
-    super(typeof detail === 'string' ? detail : `Something went wrong (error ${status})`)
+    super(typeof detail === 'string' ? detail : 'Something went wrong. Try again.')
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
@@ -472,11 +472,11 @@ export async function api<T>(path: string, { method = 'GET', body, params, signa
   }
   const res = await authedFetch(url.pathname + url.search, { method, body, signal })
   if (!res.ok) {
-    let detail: unknown = res.statusText
+    let detail: unknown = 'Something went wrong. Try again.'
     try {
       const j = (await res.json()) as { detail?: unknown }
       detail = j.detail ?? detail
-    } catch { /* keep statusText */ }
+    } catch { /* keep fallback */ }
     throw new ApiError(res.status, detail)
   }
   return (await res.json()) as T
@@ -503,7 +503,7 @@ export const searchImageFile = (file: File, { topK = 100, signal }: { topK?: num
     signal,
     rawBody: () => { const fd = new FormData(); fd.append('file', file); return fd },
   }).then(async (res) => {
-    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as { detail?: string }).detail || res.statusText)
+    if (!res.ok) throw new ApiError(res.status, ((await res.json().catch(() => ({}))) as { detail?: string }).detail || 'Something went wrong. Try again.')
     return (await res.json()) as SearchResult[]
   })
 }

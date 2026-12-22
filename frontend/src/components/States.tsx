@@ -301,7 +301,7 @@ export function NoResults({ query, onClear }: { query: string; onClear: () => vo
         <button type="button" className="btn" onClick={onClear}>Clear search and show all photos</button>
       }
     >
-      Try fewer or different words, or turn off text matching to search by meaning only.
+      Try fewer or different words, or turn off Match text in images to search by appearance only.
     </EmptyState>
   )
 }

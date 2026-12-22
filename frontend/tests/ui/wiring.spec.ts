@@ -103,11 +103,11 @@ test('partial trash failure shows a human error, not a silent success', async ({
   await page.getByRole('button', { name: 'Review duplicates' }).click()
   const dups = page.getByRole('dialog', { name: 'Find duplicates' })
   await expect(dups.getByText('Exact', { exact: true })).toBeVisible({ timeout: 20_000 })
-  const trash = dups.getByRole('button', { name: /all but the first/i }).first()
+  const trash = dups.getByRole('button', { name: /Move duplicates to the recycle bin/i }).first()
   await trash.click()
   await page.waitForTimeout(500)
   await trash.click()
-  await expect(page.getByText(/could not trash 1 file/i)).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByText(/couldn't be moved/i)).toBeVisible({ timeout: 10_000 })
 })
 
 test('search + folder filter round-trip through the URL hash on reload', async ({ page }) => {
@@ -164,7 +164,7 @@ test('storage actions post the right endpoints: rebuild -> /api/compact, clear -
   const factory = dialog.getByRole('button', { name: 'Reset everything' })
   await factory.click()
   expect(sent(backend, 'POST /api/factory-reset')).toBe(false)
-  await expect(factory).toHaveAttribute('aria-label', 'Confirm: reset everything')
+  await expect(factory).toHaveAttribute('aria-label', 'Reset everything — click again to confirm')
   await page.waitForTimeout(500)
   await factory.click()
   await expect.poll(() => sent(backend, 'POST /api/factory-reset'), 'factory reset posted after confirm').toBe(true)

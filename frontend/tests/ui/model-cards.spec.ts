@@ -77,7 +77,7 @@ test('state: ready (on disk, not active) shows Set active and Delete, no Downloa
     modelInfo('clip-ViT-L-14', { installed: true, bytes: 1_700_000_000, active: true }),
   ])
   const c = card(page, 'clip-ViT-B-16')
-  await expect(c.locator('.model-chip')).toHaveText(/On disk, 630\.0 MB/)
+  await expect(c.locator('.model-chip')).toHaveText(/Ready [(]630[.]0 MB on disk[)]/)
   expect(await actionNames(page, 'clip-ViT-B-16')).toEqual(['Delete', 'Set active'])
 })
 

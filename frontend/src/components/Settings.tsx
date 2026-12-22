@@ -395,7 +395,7 @@ export default function Settings({
                         {state === 'active' && <span className="model-chip active">Active</span>}
                         {state === 'downloading' && <span className="model-chip">Downloading</span>}
                         {state === 'failed' && <span className="model-chip">Failed</span>}
-                        {state === 'ready' && <span className="model-chip">On disk, {fmtBytes(m.bytes)}</span>}
+                        {state === 'ready' && <span className="model-chip">Ready ({fmtBytes(m.bytes)} on disk)</span>}
                         {state === 'not-downloaded' && <span className="model-chip">Not downloaded</span>}
                       </div>
                                             {activeJob && (
@@ -450,7 +450,7 @@ export default function Settings({
                             type="button"
                             className="btn btn-danger btn-sm"
                             aria-live="polite"
-                            aria-label={armedDelete === m.id ? `Confirm: delete ${m.label}` : `Delete ${m.label}`}
+                            aria-label={armedDelete === m.id ? `Delete ${m.label} — click again to confirm` : `Delete ${m.label}`}
                             onClick={() => {
                               if (armedDelete === m.id) {
                                 if (confirmTooFast()) return
@@ -646,7 +646,7 @@ export default function Settings({
                 <ErrorBanner error={storageError} onDismiss={() => setStorageDismissed(true)} onRetry={onRefreshStorage} />
               )}
               <Row
-                label="Rebuild search index"
+                label="Rebuild the index"
                 hint="Removes deleted files from the search index. Safe to run anytime; large indexes take a moment."
               >
                 <button type="button" className="btn btn-sm" onClick={doCompact} disabled={busy === 'compact'}>
@@ -655,7 +655,7 @@ export default function Settings({
                 </button>
               </Row>
               <Row
-                label="Clear entire index"
+                label="Clear the index"
                 hint="Removes all indexed files from the search index. Your original files are never touched. Indexed folders stay registered; stop any running jobs first so they do not re-add files right after the wipe."
                 danger
               >
@@ -665,7 +665,7 @@ export default function Settings({
                   aria-live="polite"
                   onClick={doReset}
                   disabled={busy === 'reset'}
-                  aria-label={armed ? 'Confirm: clear the entire index' : 'Clear the entire index'}
+                  aria-label={armed ? 'Clear the index — click again to confirm' : 'Clear the index'}
                 >
                   <Trash2 size={13} /> {armed ? 'Click again to confirm' : busy === 'reset' ? 'Clearing…' : 'Clear the index'}
                 </button>
@@ -681,7 +681,7 @@ export default function Settings({
                   aria-live="polite"
                   onClick={doFactoryReset}
                   disabled={busy === 'factory'}
-                  aria-label={armedAll ? 'Confirm: reset everything' : 'Reset everything'}
+                  aria-label={armedAll ? 'Reset everything — click again to confirm' : 'Reset everything'}
                 >
                   <Trash2 size={13} /> {armedAll ? 'Click again to confirm' : busy === 'factory' ? 'Resetting…' : 'Reset everything'}
                 </button>
@@ -696,7 +696,7 @@ export default function Settings({
                 title="About"
                 description=""
               >
-                <Row label="Sightline" hint="Local-first visual search for your photos, screenshots and documents.">
+                <Row label="Sightline" hint="Searches the photos and documents on this computer. Nothing leaves this device.">
                   <span className="setting-stat">v{pkg.version}</span>
                 </Row>
                 <Row label="Search model" hint="Model used for visual search and similarity.">

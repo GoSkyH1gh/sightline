@@ -160,7 +160,7 @@ def test_search_error_paths(dev, tmp_path):
     h = _auth(main)
     # nothing indexed yet
     r = c.post("/search", json={"query": "cat"}, headers=h)
-    assert r.status_code == 400 and "No images indexed" in r.json()["detail"]
+    assert r.status_code == 400 and "Nothing is indexed yet" in r.json()["detail"]
     folder = tmp_path / "photos"
     folder.mkdir()
     make_image(folder / "a.jpg")
@@ -500,3 +500,42 @@ def test_switch_model_rollback_skipped_when_cancel_in_flight(dev, monkeypatch):
         handler({"model": "clip-ViT-L-14", "device": "cpu",
                  "prev_model": "clip-ViT-B-32", "prev_device": "auto"}, main.queue)
     assert main.db.get_setting("model") == "clip-ViT-B-32", "no cancel: rollback to prev model"
+
+
+def test_fmt_bytes_is_decimal_like_frontend(dev):
+    c, main, _ = dev
+    assert main.fmt_bytes(366.4 * 1000 * 1000) == "366.4 MB"
+    assert main.fmt_bytes(2 * 1000 * 1000 * 1000) == "2.0 GB"
+    assert main.fmt_bytes(500) == "500 B"
+
+
+def test_settings_validation_uses_ui_labels(dev):
+    c, main, _ = dev
+    h = _auth(main)
+    r = c.put("/api/settings", json={"settings": {"batch_size": "lots"}}, headers=h)
+    assert r.status_code == 400
+    assert "Files per batch" in r.json()["detail"], r.json()["detail"]
+    r = c.put("/api/settings", json={"settings": {"near_dup_threshold": 2.0}}, headers=h)
+    assert r.status_code == 400
+    assert "Near-duplicate sensitivity" in r.json()["detail"], r.json()["detail"]
+    r = c.put("/api/settings", json={"settings": {"nope": 1}}, headers=h)
+    assert r.status_code == 400
+    assert "nope" in r.json()["detail"]
+
+
+def test_failed_job_error_is_friendly_not_raw_exception(dev):
+    """Job errors land in the UI — they must be a friendly sentence, not a raw
+    exception with paths/traceback (the full traceback stays in the log)."""
+    c, main, _ = dev
+    h = _auth(main)
+
+    def boom(payload, q):
+        raise RuntimeError(f"secret internal detail {q.snapshot().get('job_id')} traceback-ish")
+
+    main.queue.register("boom", boom)
+    job_id, _ = main.queue.enqueue("boom", {})
+    job = _wait_job(c, h, job_id)
+    assert job["status"] == "failed", job
+    err = job["error"] or ""
+    assert "secret internal detail" not in err and "traceback" not in err.lower()
+    assert err.endswith("."), err

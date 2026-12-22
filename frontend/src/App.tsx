@@ -625,8 +625,12 @@ export default function App() {
       setFolderInput('')
       toast.success('Indexing started in the background.')
       api.updateSettings({ onboarded: true }).then(setSettings).catch(() => {})
-    } catch {
-      toast.error(`Couldn't index that folder. Check the path exists and try again.`)
+    } catch (e) {
+      // the backend says why (e.g. can't index its own data folder) — show it
+      const msg = (e as Error)?.message
+      toast.error(msg && msg !== 'Something went wrong. Try again.'
+        ? `Couldn't index that folder. ${msg}`
+        : `Couldn't index that folder. Check the path exists and try again.`)
     } finally {
       folderBusyRef.current.delete(path)
     }

@@ -85,7 +85,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
         // surface what could not be moved — set the error AFTER load(), which
         // clears it at its start
         await load()
-        setError(new Error(`Moved ${res.trashed.length}, but could not trash ${res.failed.length} ${res.failed.length === 1 ? 'file' : 'files'}`))
+        setError(new Error(`Moved ${res.trashed.length} ${res.trashed.length === 1 ? 'file' : 'files'} to the recycle bin, but ${res.failed.length} couldn't be moved.`))
       } else if (onTrashDone) {
         onTrashDone(res) // App bumps `live`, which re-runs the load effect
       } else {
@@ -144,7 +144,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
               className="btn btn-danger btn-sm"
               disabled={busy}
               aria-live="polite"
-              aria-label={armed === key ? 'Confirm: move all but the first file to the recycle bin' : `Move all but the first of ${g.count} files to the recycle bin`}
+              aria-label={armed === key ? 'Move duplicates to the recycle bin — click again to confirm' : `Move duplicates to the recycle bin (all but the first of ${g.count} files)`}
               onClick={() => askOrTrash(g, key)}
             >
               <Trash2 size={13} /> {armed === key ? 'Click again to confirm' : 'Move duplicates to the recycle bin'}
@@ -157,7 +157,7 @@ export default function Duplicates({ onOpen, onReveal, onTrashDone, onClose, liv
                 item={{ ...f, image_path: f.path }}
                 onOpen={onOpen ? (item) => onOpen(g.files.map((x) => ({ ...x, image_path: x.path })), item) : undefined}
                 onReveal={onReveal}
-                badge={fi === 0 ? 'keep' : undefined}
+                badge={fi === 0 ? 'Keep' : undefined}
               />
             ))}
           </div>

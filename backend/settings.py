@@ -65,27 +65,39 @@ SPEC: dict[str, tuple[str, Any]] = {
 }
 
 
+# UI-facing names for setting keys — validation errors surface in toasts
+_LABELS = {
+    "near_dup_threshold": "Near-duplicate sensitivity",
+    "batch_size": "Files per batch",
+    "search_top_k": "Results per search",
+    "model": "Model",
+    "device": "Run on",
+    "onboarded": "Setup completed",
+}
+
+
 def validate(key: str, value: Any) -> Any:
+    label = _LABELS.get(key, key)
     if key not in SPEC:
-        raise ValueError(f"Unknown setting '{key}'")
+        raise ValueError(f"{label} is not a known setting")
     typ, rng = SPEC[key]
     if typ == "bool":
         if not isinstance(value, bool):
-            raise ValueError(f"'{key}' must be a boolean")
+            raise ValueError(f"{label} must be true or false")
         return value
     if typ == "enum":
         if value not in rng:
-            raise ValueError(f"'{key}' must be one of: {', '.join(map(str, rng))}")
+            raise ValueError(f"{label} must be one of: {', '.join(map(str, rng))}")
         return value
     if typ == "int":
         if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError(f"'{key}' must be an integer")
+            raise ValueError(f"{label} must be a whole number")
     else:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"'{key}' must be a number")
+            raise ValueError(f"{label} must be a number")
         value = float(value)
     if rng and not (rng[0] <= value <= rng[1]):
-        raise ValueError(f"'{key}' must be between {rng[0]} and {rng[1]}")
+        raise ValueError(f"{label} must be between {rng[0]} and {rng[1]}")
     return int(value) if typ == "int" else value
 
 

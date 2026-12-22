@@ -229,12 +229,14 @@ class FactoryResetRequest(BaseModel):
 
 # ---------------------------------------------------------------- startup
 
+# decimal units to match the frontend (format.ts) so download progress and
+# advertised model sizes read the same (~350 MB card vs 366.4 MB progress)
 def fmt_bytes(n: float) -> str:
-    if n < 1024:
+    if n < 1000:
         return f"{n:.0f} B"
     for unit in ("KB", "MB", "GB"):
-        n /= 1024
-        if n < 1024:
+        n /= 1000
+        if n < 1000:
             return f"{n:.1f} {unit}"
     return f"{n:.1f} TB"
 
@@ -430,7 +432,7 @@ async def startup_event():
         job_id = q.snapshot().get("job_id")
 
         def report(done: int, total) -> None:
-            q.progress(job_id, phase=f"Downloading {name}", total=total or 0, processed=done)
+            q.progress(job_id, phase=f"Downloading {settings_mod.label_for_id(name)}", total=total or 0, processed=done)
 
         model_store.ensure_downloaded(repo, MODELS_DIR, progress=report, cancel=lambda: q.cancel_requested)
 
@@ -636,7 +638,7 @@ async def remove_folder_api(request: IndexRequest):
 @app.post("/search")
 async def search_images(request: SearchRequest):
     if not indexer.is_indexed():
-        raise HTTPException(status_code=400, detail="No images indexed yet")
+        raise HTTPException(status_code=400, detail="Nothing is indexed yet. Add a folder to start.")
     if not request.query.strip():
         raise HTTPException(status_code=400, detail="Search query is empty")
     try:
@@ -648,7 +650,7 @@ async def search_images(request: SearchRequest):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         print(f"[!] search failed: {e}")
-        raise HTTPException(status_code=500, detail="Search failed")
+        raise HTTPException(status_code=500, detail="Search didn't finish. Try again.")
 
 
 @app.get("/image")
@@ -915,12 +917,12 @@ async def show_in_folder(request: ShowInFolderRequest):
 async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, ge=1, le=1000),
                           folder_paths: Optional[List[str]] = None):
     if not indexer.is_indexed():
-        raise HTTPException(status_code=400, detail="No images indexed yet")
+        raise HTTPException(status_code=400, detail="Nothing is indexed yet. Add a folder to start.")
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Image too large (max 25 MB)")
     if not content:
-        raise HTTPException(status_code=400, detail="Empty upload")
+        raise HTTPException(status_code=400, detail="The file was empty.")
     try:
         # decode off the event loop: a 60 MP image allocates ~180 MB and would
         # freeze every other API call for seconds
@@ -934,13 +936,13 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, 
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         print(f"[!] image search failed: {e}")
-        raise HTTPException(status_code=500, detail="Search failed")
+        raise HTTPException(status_code=500, detail="Search didn't finish. Try again.")
 
 
 @app.post("/api/search-similar")
 async def search_similar(request: SimilarSearchRequest):
     if not indexer.is_indexed():
-        raise HTTPException(status_code=400, detail="No images indexed yet")
+        raise HTTPException(status_code=400, detail="Nothing is indexed yet. Add a folder to start.")
     # only indexed files: no embedding arbitrary files from disk
     row = db.get_file_by_path(_norm_path(request.image_path))
     if row is None:

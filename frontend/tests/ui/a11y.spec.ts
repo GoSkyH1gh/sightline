@@ -176,7 +176,7 @@ test('two-step confirm buttons announce their armed state', async ({ page }) => 
   await boot(page)
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await page.getByRole('button', { name: 'Storage & privacy', exact: true }).click()
-  const clear = page.getByRole('button', { name: /Clear the entire index/ })
+  const clear = page.getByRole('button', { name: /Clear the index/ })
   await expect(clear).toBeVisible()
   expect(await clear.getAttribute('aria-live')).toBe('polite')
 })

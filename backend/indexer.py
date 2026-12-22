@@ -1039,7 +1039,7 @@ class ImageIndexer:
     def search(self, query: str, top_k: int = 20, use_hybrid: bool = True,
                folder_filters: Optional[List[str]] = None) -> List[dict]:
         if not self.is_indexed():
-            raise ValueError("No index loaded")
+            raise ValueError("Nothing is indexed yet. Add a folder to start.")
         # re-typing the same query (debounce, filter tweaks) would re-encode for
         # nothing; keep a small LRU of query embeddings
         with self._model_lock:
@@ -1058,7 +1058,7 @@ class ImageIndexer:
     def search_by_image(self, image: Image.Image, top_k: int = 20,
                         folder_filters: Optional[List[str]] = None) -> List[dict]:
         if not self.is_indexed():
-            raise ValueError("No index loaded")
+            raise ValueError("Nothing is indexed yet. Add a folder to start.")
         with self._model_lock:
             emb = self.model.encode_images([image])
         return self._search_ids(emb[0], top_k, folder_filters, False, "")
@@ -1069,7 +1069,7 @@ class ImageIndexer:
         if not path.exists():
             raise FileNotFoundError(f"Image not found: {image_path}")
         if path.suffix.lower() not in self.IMAGE_FORMATS:
-            raise ValueError("Similar-image search is only available for image files")
+            raise ValueError("Similar search works with photos only.")
         with Image.open(path) as img:
             return self.search_by_image(img.convert("RGB"), top_k, folder_filters)
 

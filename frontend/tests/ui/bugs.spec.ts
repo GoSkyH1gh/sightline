@@ -46,7 +46,7 @@ test('duplicates: rows use the backend shape; a duplicate opens in the viewer an
   await page.keyboard.press('Escape')
   await expect(viewer).toHaveCount(0)
   // trash the group (arm, then a deliberate confirm click past the double-click threshold)
-  const trash = dups.getByRole('button', { name: /all but the first/i }).first()
+  const trash = dups.getByRole('button', { name: /Move duplicates to the recycle bin/i }).first()
   await trash.click()
   await page.waitForTimeout(500)
   await trash.click()
@@ -299,7 +299,7 @@ test('double-clicking "Reset everything" only arms the confirm, a later click fi
   await btn.click()
   await page.waitForTimeout(500)
   expect(resets, 'a double-click must not fire the factory reset').toBe(0)
-  await expect(page.getByRole('button', { name: 'Confirm: reset everything' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /click again to confirm/i })).toBeVisible()
   // a deliberate later click confirms
   await page.waitForTimeout(400)
   await btn.click()

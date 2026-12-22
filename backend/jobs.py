@@ -11,6 +11,25 @@ import traceback
 from typing import Callable, Optional
 
 from db import Database, utcnow
+from indexer import JobCancelled
+
+
+def _friendly_error(e: Exception) -> str:
+    """Job errors are shown in the UI (titlebar popover, model cards) — never
+    ship raw exception text (paths, URLs, tracebacks); those stay in the log."""
+    try:
+        from model_store import DownloadCancelled
+        if isinstance(e, DownloadCancelled):
+            return "The download was cancelled."
+    except ImportError:
+        pass
+    if isinstance(e, PermissionError):
+        return "A file couldn't be read (permission denied). Check the folder's permissions."
+    if isinstance(e, FileNotFoundError):
+        return "A file or folder disappeared while it was being processed."
+    if isinstance(e, OSError):
+        return "A file or folder couldn't be accessed. Check it's still available."
+    return "The job failed. Details are in the app log (backend.log)."
 
 
 class JobQueue:
@@ -202,9 +221,13 @@ class JobQueue:
                 # here must not be overwritten with 'done'/'failed'
                 if self.db.finish_job_if_running(job["id"], "done", phase=(cur["phase"] if cur and cur["phase"] else None)):
                     print(f"[jobs] Job #{job['id']} done")
+            except JobCancelled:
+                # epoch bump (reset/switch) or explicit cancel: not a failure
+                self.db.finish_job_if_running(job["id"], "cancelled")
+                print(f"[jobs] Job #{job['id']} cancelled")
             except Exception as e:
-                traceback.print_exc()
-                self.db.finish_job_if_running(job["id"], "failed", error=str(e))
+                traceback.print_exc()  # full detail stays in the log
+                self.db.finish_job_if_running(job["id"], "failed", error=_friendly_error(e))
                 print(f"[jobs] Job #{job['id']} failed: {e}")
             finally:
                 with self._lock:

@@ -63,7 +63,7 @@ export default function LibrarySection({
         </button>
         <label className="ocr-toggle" title="Extract text inside images. Slower on big folders; turn off if you only need visual search.">
           <input type="checkbox" checked={ocrOnIndex} onChange={(e) => setOcrOnIndex(e.target.checked)} />
-          Text in images
+          Read text inside images
         </label>
       </div>
 

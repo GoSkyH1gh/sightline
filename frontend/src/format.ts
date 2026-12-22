@@ -26,7 +26,16 @@ export const PHASE_LABELS: Record<string, string> = {
   cancelled: 'Cancelled',
 }
 
-export const phaseLabel = (phase: string): string => PHASE_LABELS[phase] ?? phase
+export const phaseLabel = (phase: string): string => {
+  if (PHASE_LABELS[phase]) return PHASE_LABELS[phase]
+  // the backend composes a few phases at runtime — render them readably
+  // instead of showing raw internals like "done - 3 files skipped"
+  const skipped = /^done - ([0-9]+) files? skipped$/.exec(phase)
+  if (skipped) return `Done — ${skipped[1]} skipped`
+  const dl = /^Downloading (.+)$/.exec(phase)
+  if (dl) return `Downloading ${dl[1]}…`
+  return phase
+}
 
 export function monthLabel(ym: string): string {
   const mm = /^(\d{4})-(\d{2})$/.exec(ym)
