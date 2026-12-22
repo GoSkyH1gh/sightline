@@ -34,8 +34,21 @@ class JobCancelled(Exception):
     pass
 
 
+def _is_reparse_link(p: Path) -> bool:
+    """True for symlinks AND NTFS junctions/mount points — Path.is_symlink()
+    returns False for junctions on Python < 3.12, and a junction loop would
+    otherwise recurse the scan until the OS path-length error."""
+    if p.is_symlink():
+        return True
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    return bool(getattr(st, "st_reparse_tag", 0) & 0xA0000000)  # SYMLINK | MOUNT_POINT
+
+
 class ImageIndexer:
-    IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
+    IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".jfif", ".tif", ".tiff"}
     DOC_FORMATS = {".pdf", ".txt", ".md", ".docx"}
     SUPPORTED_FORMATS = IMAGE_FORMATS | DOC_FORMATS
     BATCH_SIZE = 200
@@ -45,6 +58,7 @@ class ImageIndexer:
     MAX_PDF_TEXT_PAGES = 10_000  # text-extraction cap: a crafted PDF can declare
                                 # a huge page count and stall the single worker
     MAX_DOC_TEXT_CHARS = 200_000
+    MAX_HASH_BYTES = 2 * 1024 ** 3  # don't stream-hash multi-GB files on the single worker
 
     @classmethod
     def _kind_for(cls, path: Path) -> str:
@@ -170,9 +184,11 @@ class ImageIndexer:
                 [(i,) for i in ids], commit=commit,
             )
             if len(self.tombstones) > max(1000, self.index.ntotal // 5):
-                if self.queue is not None:
+                if not commit:
+                    pass  # inside a caller's tx: enqueue would commit it early; leave for next boot
+                elif self.queue is not None:
                     self.queue.enqueue("compact", {})
-                elif commit:
+                else:
                     self.compact()
                 # inside a caller's transaction: leave the pile-up for the compact
                 # job / next boot instead of committing the caller's tx early
@@ -266,6 +282,13 @@ class ImageIndexer:
             print(f"[!] {len(missing)} file rows missing vectors; removing so they re-index")
             self.remove_vector_ids(missing)
             self.db.delete_file_ids(missing)
+        # the opposite divergence: vectors with no file row (kill between the
+        # factory-reset wipe commit and the index save, or a quarantined DB) —
+        # tombstone them so a compact actually reclaims the space
+        orphans = sorted(index_ids - db_ids - self.tombstones)
+        if orphans:
+            print(f"[!] {len(orphans)} vectors with no file row; tombstoning for compact")
+            self.remove_vector_ids(orphans)
         # thumbs orphaned by a kill between ensure_thumb and the row insert are
         # unreferenced after the reconcile above — drop them at boot
         referenced = {r["thumb"] for r in self.db.query("SELECT thumb FROM files") if r["thumb"]}
@@ -346,10 +369,17 @@ class ImageIndexer:
         for dirpath, dirnames, filenames in os.walk(
                 folder_path, followlinks=False,
                 onerror=lambda e: print(f"[!] scan error under {folder_path}: {e}")):
-            dirnames[:] = [d for d in dirnames if not (Path(dirpath, d)).is_symlink()]
+            dirnames[:] = [d for d in dirnames if not _is_reparse_link(Path(dirpath, d))]
             for fn in filenames:
                 p = Path(dirpath, fn)
-                if p.suffix.lower() not in self.SUPPORTED_FORMATS or p.is_symlink():
+                # match on the raw name: Path.suffix returns '.jpg ' / '' for
+                # 'name.jpg ' / 'name.jpg.', and such names (creatable only via the
+                # \?\ long-path prefix) can't be stat'ed/opened through normal Win32
+                # APIs later either — so skip them explicitly instead of indexing a
+                # row that would render as unreadable
+                raw = p.name.lower()
+                name = raw.rstrip(' .')
+                if name != raw or not any(name.endswith(ext) for ext in self.SUPPORTED_FORMATS) or _is_reparse_link(p):
                     continue
                 try:
                     current_disk[str(p.resolve())] = os.path.getmtime(p)
@@ -399,6 +429,13 @@ class ImageIndexer:
                 if row is not None and abs(mtime - row["mtime"]) < 0.1:
                     keep_ids.append(row["id"])
                     continue
+                try:
+                    if os.path.getsize(path_str) > self.MAX_HASH_BYTES:
+                        print(f"[!] {path_str} over the hash size cap; skipped")
+                        skipped += 1
+                        continue
+                except OSError:
+                    pass  # getsize failed; the hash attempt below handles it
                 img_hash = self._calculate_hash(Path(path_str))
                 src = self.db.find_by_hash(img_hash)
                 if src is not None and src["path"] != path_str:

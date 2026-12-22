@@ -42,6 +42,15 @@ export const phaseLabel = (phase: string, phaseArgs?: string | null): string => 
   return PHASE_LABELS[phase] ?? phase
 }
 
+/** File extension of a path, lowercased; dotfiles ('.jpg') count as extensionless,
+  matching the backend walker's rule so UI badges never disagree with what indexed. */
+export const extOf = (path: string): string => {
+  const base = path.split(/[\\/]/).pop() || ''
+  const clean = base.replace(/[ .]+$/, '')
+  const i = clean.lastIndexOf('.')
+  return i > 0 ? clean.slice(i + 1).toLowerCase() : ''
+}
+
 export function monthLabel(ym: string): string {
   const mm = /^(\d{4})-(\d{2})$/.exec(ym)
   if (!mm) return 'No date' // corrupt date (e.g. garbage EXIF) must not render as "NaN NaN"

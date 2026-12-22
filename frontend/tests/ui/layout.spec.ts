@@ -95,3 +95,20 @@ test.describe('empty library (onboarded, nothing indexed)', () => {
     await expectNoHorizontalOverflow(page)
       })
 })
+
+
+test('a 250-char emoji filename renders without overflow at 640 px and keeps its full accessible name', async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 800 })
+  await installMock(page, { onboarded: true, weirdName: true })
+  await page.goto('/')
+  await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
+  await expectNoHorizontalOverflow(page)
+  await expectNoPageHScroll(page)
+  const weird = page.locator('button.thumb[aria-label*="😀"]')
+  await expect(weird).toBeVisible()
+  const label = await weird.getAttribute('aria-label')
+  expect(label, 'thumb aria-label carries the full weird name').toMatch(/^Open image /)
+  // 60 emoji (2 UTF-16 units each) + 'photo.jpg' = 129 chars + 'Open image ' prefix
+  expect(label!.length, 'full ~250-byte name, not truncated').toBeGreaterThan(130)
+  expect(label).toContain('photo.jpg')
+})

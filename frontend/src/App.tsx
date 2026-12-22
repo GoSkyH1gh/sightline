@@ -1034,7 +1034,7 @@ export default function App() {
     // Wry sometimes reports an empty MIME type; fall back to the extension
     const isImage = (f: File) =>
       f.type.startsWith('image/') ||
-      ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif', 'heic', 'heif', 'tiff', 'tif', 'svg']
+      ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'jfif', 'avif', 'heic', 'heif', 'tiff', 'tif', 'svg']
         .includes((f.name.split('.').pop() || '').toLowerCase())
     const file = files.find(isImage)
     if (!file) {

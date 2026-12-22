@@ -626,7 +626,7 @@ async def remove_folder_api(request: IndexRequest):
     # burn minutes re-indexing a folder the user just removed
     running = db.query_one(
         "SELECT id FROM jobs WHERE type = 'index_folder' AND status = 'running' "
-        "AND json_extract(payload, '$.folder_path') = ? ORDER BY id LIMIT 1",
+        "AND json_valid(payload) AND json_extract(payload, '$.folder_path') = ? ORDER BY id LIMIT 1",
         (folder_str,),
     )
     if running is not None:
@@ -863,7 +863,10 @@ async def retry_job(job_id: int):
         raise HTTPException(status_code=404, detail="Job not found")
     if row["status"] in ("pending", "running"):
         raise HTTPException(status_code=400, detail="Job is already queued or running")
-    payload = json.loads(row["payload"])
+    try:
+        payload = json.loads(row["payload"])
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="That job's saved data is unreadable, so it can't be retried.")
     new_id, _created = queue.enqueue(row["type"], payload)
     return {"status": "accepted", "job_id": new_id}
 
@@ -1162,6 +1165,7 @@ def _factory_reset_sync() -> dict:
             db.execute("DELETE FROM jobs", commit=False)
             db.execute("DELETE FROM files", commit=False)  # FTS triggers clean ocr_fts
             db.execute("DELETE FROM vector_tombstones", commit=False)
+            db.execute("DELETE FROM removed_paths", commit=False)
             db.execute("DELETE FROM folders", commit=False)
             db.execute("DELETE FROM settings", commit=False)
             # keep the model marker consistent with the now-empty index

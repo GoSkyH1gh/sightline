@@ -617,3 +617,159 @@ def test_progress_args_roundtrip_on_job_row(dev):
     assert job["status"] == "done"
     assert job["phase"] == "downloading"
     assert json.loads(job["phase_args"]) == {"label": "Fast"}
+
+
+def test_walker_prunes_junction_loops(dev, tmp_path):
+    """A self-referential NTFS junction must not recurse the scan (is_symlink()
+    misses junctions on Python < 3.12 — _is_reparse_link catches them)."""
+    import subprocess
+    if os.name != "nt":
+        pytest.skip("junctions are Windows-only")
+    c, main, _ = dev
+    h = _auth(main)
+    folder = tmp_path / "loop"
+    (folder / "sub").mkdir(parents=True)
+    make_image(folder / "sub" / "a.jpg")
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(folder / "sub" / "back"), str(folder)],
+        check=True, capture_output=True,
+    )
+    job = _index_folder(c, h, folder)  # must terminate
+    assert job["status"] == "done", job
+    assert main.db.count_files() == 1, "junction subtree must not be re-scanned into duplicates"
+
+
+def test_jfif_tiff_indexed_and_trailing_space_name_skipped(dev, tmp_path):
+    """Extended extensions index; a name with a trailing space (creatable only via
+    the \?\ long-path prefix) is skipped explicitly — normal Win32 stat/open can't
+    reach such names, so indexing it would produce an unreadable row."""
+    c, main, _ = dev
+    h = _auth(main)
+    folder = tmp_path / "odd"
+    folder.mkdir()
+    make_image(folder / "a.jfif")          # PIL saves by content, name carries the ext
+    make_image(folder / "b.tiff")
+    good = make_image(folder / "good.jpg")
+    weird = folder / "sp.jpg "
+    with open(rf"\\?\{weird}", "wb") as f:  # long-path prefix allows trailing space
+        f.write(good.read_bytes())
+    job = _index_folder(c, h, folder)
+    assert job["status"] == "done", job
+    paths = {r["path"] for r in main.db.query("SELECT path FROM files")}
+    assert any(p.lower().endswith(".jfif") for p in paths), paths
+    assert any(p.lower().endswith(".tiff") for p in paths), paths
+    assert not any("sp.jpg" in p for p in paths), paths
+
+
+def test_oversize_file_skips_hashing(dev, tmp_path, monkeypatch):
+    c, main, _ = dev
+    h = _auth(main)
+    monkeypatch.setattr(main.indexer, "MAX_HASH_BYTES", 10)  # everything over 10 bytes
+    folder = tmp_path / "big"
+    folder.mkdir()
+    make_image(folder / "big.jpg")
+    job = _index_folder(c, h, folder)
+    assert job["status"] == "done"
+    assert main.db.count_files() == 0
+    assert json.loads(job["phase_args"] or "{}").get("skipped") == 1
+
+
+def test_worker_survives_failed_finish_write(dev, monkeypatch):
+    """If persisting a job's finish fails (disk full), the worker thread must
+    stay alive and process the next job — not die and stall the queue."""
+    import sqlite3
+    c, main, _ = dev
+    h = _auth(main)
+    orig = main.db.finish_job_if_running
+    calls = {"n": 0}
+
+    def flaky(job_id, status, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sqlite3.OperationalError("database or disk is full")
+        return orig(job_id, status, **kw)
+
+    monkeypatch.setattr(main.db, "finish_job_if_running", flaky)
+    main.queue.register("noop20", lambda payload, q: None)
+    id1, _ = main.queue.enqueue("noop20", {})
+    id2, _ = main.queue.enqueue("noop20", {})
+    deadline = time.time() + 15
+    jobs = {}
+    while time.time() < deadline:
+        jobs = {j["id"]: j for j in c.get("/api/jobs", headers=h).json()}
+        if id2 in jobs and jobs[id2]["status"] == "done":
+            break
+        time.sleep(0.05)
+    assert jobs.get(id2, {}).get("status") == "done", jobs.get(id2)
+    assert main.queue._thread is not None and main.queue._thread.is_alive()
+
+
+def test_friendly_error_maps_sqlite_disk_errors():
+    import sqlite3
+    from jobs import _friendly_error
+    assert "disk space" in _friendly_error(sqlite3.OperationalError("database or disk is full"))
+    assert "read-only" in _friendly_error(sqlite3.OperationalError("attempt to write a readonly database"))
+    assert "disk" in _friendly_error(sqlite3.OperationalError("disk I/O error"))
+
+
+def test_retry_rejects_corrupt_payload_and_remove_folder_tolerates_it(dev, tmp_path):
+    c, main, _ = dev
+    h = _auth(main)
+    # corrupt payload on a failed job -> clean 400 on retry
+    main.db.execute(
+        "INSERT INTO jobs (type, payload, status, phase, created_at, updated_at) VALUES ('noop20', 'not json', 'failed', 'failed', 'x', 'x')"
+    )
+    bad_id = main.db.query_one("SELECT id FROM jobs ORDER BY id DESC LIMIT 1")["id"]
+    r = c.post(f"/api/jobs/{bad_id}/retry", headers=h)
+    assert r.status_code == 400, (r.status_code, r.text)
+    # corrupt payload on a RUNNING index_folder row must not 500 remove-folder
+    folder = tmp_path / "registered"
+    folder.mkdir()
+    main.db.add_folder(str(folder))
+    main.db.execute(
+        "INSERT INTO jobs (type, payload, status, phase, created_at, updated_at) VALUES ('index_folder', '{oops', 'running', 'embedding', 'x', 'x')"
+    )
+    r = c.post("/api/remove-folder", json={"folder_path": str(folder)}, headers=h)
+    assert r.status_code == 200, (r.status_code, r.text)
+
+
+def test_factory_reset_wipes_removed_paths(dev):
+    c, main, _ = dev
+    h = _auth(main)
+    main.db.execute(
+        "INSERT INTO removed_paths (path, mtime, removed_at) VALUES ('C:\gone.jpg', 1.0, 'x')"
+    )
+    r = c.post("/api/factory-reset", json={"confirm": "reset everything"}, headers=h)
+    assert r.status_code == 200, r.text
+    assert main.db.query("SELECT path FROM removed_paths") == []
+
+
+def test_remove_vector_ids_inside_tx_never_enqueues_compact(dev, monkeypatch):
+    """enqueue() commits the current transaction; calling it with commit=False
+    (inside a caller's tx) would commit early — it must defer instead."""
+    c, main, _ = dev
+    main.indexer.tombstones.update(range(1, 1001))  # pile-up already at the threshold
+    enqueued: list = []
+    monkeypatch.setattr(main.queue, "enqueue", lambda t, p: enqueued.append(t) or (999, True))
+    with main.db.transaction():
+        main.indexer.remove_vector_ids([424242], commit=False)
+    assert "compact" not in enqueued
+
+
+def test_boot_reconciles_orphan_vectors(dev, photo_folder):
+    """Kill between the wipe commit and the index save leaves vectors with no
+    rows; the next _load_index must tombstone them so compact can reclaim."""
+    c, main, _ = dev
+    h = _auth(main)
+    _index_folder(c, h, str(photo_folder))
+    n = main.indexer.index.ntotal
+    assert n > 0
+    main.db.execute("DELETE FROM files")  # simulate the wiped rows, stale index on disk
+    main.indexer._load_index()           # reload from disk + reconcile
+    remaining = set() if main.indexer.index is None else set(
+        __import__("faiss").vector_to_array(main.indexer.index.id_map).tolist()
+    )
+    rows_left = {r["id"] for r in main.db.query("SELECT id FROM files")}
+    orphans_left = remaining - rows_left - main.indexer.tombstones
+    assert orphans_left == set(), orphans_left
+    assert main.indexer.tombstones, "orphan vectors should be tombstoned"

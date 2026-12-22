@@ -4,7 +4,7 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { FolderOpen, ScanSearch } from 'lucide-react'
 
 import { thumbUrl, blobUseStart, blobUseEnd } from '../api'
-import { baseName } from '../format'
+import { baseName, extOf } from '../format'
 import type { FileRow } from '../api'
 
 interface ThumbProps {
@@ -88,7 +88,7 @@ const Thumb = memo(function Thumb({ item, onOpen, onSimilar, onReveal, onContext
   const ready = loadedFor === item.image_path
   const failed = (ready && !src) || (ready && decodeFailed)
   const kind = item.kind || 'image'
-  const ext = kind === 'image' ? '' : (item.image_path.split('.').pop() || 'doc').toLowerCase()
+  const ext = kind === 'image' ? '' : (extOf(item.image_path) || 'doc')
 
   return (
     <div className="thumb-wrap" ref={wrapRef}>

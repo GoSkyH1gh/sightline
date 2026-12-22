@@ -67,6 +67,7 @@ export interface MockOptions {
   trashFail?: number // first N trashed paths come back in `failed` (partial trash failure)
   pickFolderResult?: string | null // what the native folder picker returns (null = user cancelled)
   settingsPutFail?: number // first N PUT /api/settings fail with a 500
+  weirdName?: boolean // rename the first row to a ~250-char emoji filename
 }
 
 interface Row {
@@ -160,6 +161,10 @@ function serveMedia(route: Route, url: URL, corrupt = false): void {
 export async function installMock(page: Page, opts: MockOptions = {}): Promise<MockBackend> {
   const files = loadManifest()
   const rows: Row[] = files.map((f, i) => toRow(f, i + 1))
+  if (opts.weirdName && rows.length) {
+    const w = '/fixtures/photos/' + '😀'.repeat(60) + 'photo.jpg'
+    rows[0] = { ...rows[0], image_path: w, thumb: null }
+  }
   if (opts.huge) {
     for (let i = 0; i < opts.huge; i++) {
       const p = `/fixtures/huge/h${String(i).padStart(5, '0')}.jpg`

@@ -6,6 +6,7 @@ resumes automatically: at startup anything still 'running' is reset to
 """
 
 import json
+import sqlite3
 import threading
 import time
 import traceback
@@ -24,6 +25,14 @@ def _friendly_error(e: Exception) -> str:
             return "The download was cancelled."
     except ImportError:
         pass
+    if isinstance(e, sqlite3.OperationalError):
+        m = str(e).lower()
+        if "full" in m:
+            return "Not enough disk space in the data folder. Free some space, then retry the job."
+        if "readonly" in m or "read-only" in m:
+            return "The data folder is read-only. Fix its permissions, then retry the job."
+        if "i/o" in m:
+            return "The data folder couldn't be read or written. Check the disk, then retry the job."
     if isinstance(e, PermissionError):
         return "A file couldn't be read (permission denied). Check the folder's permissions."
     if isinstance(e, FileNotFoundError):
@@ -196,9 +205,23 @@ class JobQueue:
         if fields:
             self.db.update_job(job_id, **fields)
 
+    def _safe_finish(self, job_id: int, status: str, **kw) -> bool:
+        """Persist a job finish. A failed write (disk full, read-only DB) must
+        never kill the worker thread — the row is recovered at next boot."""
+        try:
+            return self.db.finish_job_if_running(job_id, status, **kw)
+        except Exception as e:
+            print(f"[jobs] could not persist finish of job #{job_id} as {status}: {e}")
+            return False
+
     def _run(self) -> None:
         while not self._stop:
-            job = self.db.claim_next_job()
+            try:
+                job = self.db.claim_next_job()
+            except Exception as e:
+                print(f"[jobs] claim failed: {e}")
+                time.sleep(1.0)
+                continue
             if job is None:
                 self._wake.wait(timeout=1.0)
                 self._wake.clear()
@@ -225,15 +248,15 @@ class JobQueue:
                 cur = self.db.query_one("SELECT phase FROM jobs WHERE id = ?", (job["id"],))
                 # conditional finish: a cancel landing between handler-return and
                 # here must not be overwritten with 'done'/'failed'
-                if self.db.finish_job_if_running(job["id"], "done", phase=(cur["phase"] if cur and cur["phase"] else None)):
+                if self._safe_finish(job["id"], "done", phase=(cur["phase"] if cur and cur["phase"] else None)):
                     print(f"[jobs] Job #{job['id']} done")
             except JobCancelled:
                 # epoch bump (reset/switch) or explicit cancel: not a failure
-                self.db.finish_job_if_running(job["id"], "cancelled")
+                self._safe_finish(job["id"], "cancelled")
                 print(f"[jobs] Job #{job['id']} cancelled")
             except Exception as e:
                 traceback.print_exc()  # full detail stays in the log
-                self.db.finish_job_if_running(job["id"], "failed", error=_friendly_error(e))
+                self._safe_finish(job["id"], "failed", error=_friendly_error(e))
                 print(f"[jobs] Job #{job['id']} failed: {e}")
             finally:
                 with self._lock:

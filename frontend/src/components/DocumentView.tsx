@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { X, ChevronLeft, ChevronRight, FolderOpen, FileText } from 'lucide-react'
 
 import { getFile, renderUrl, thumbUrl, blobUseStart, blobUseEnd } from '../api'
+import { extOf } from '../format'
 import type { FileRow } from '../api'
 import type { ItemHandler } from './PhotoGrid'
 
@@ -109,7 +110,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
     }
   }, [page, pages, isPdf, onClose])
 
-  const ext = (item.image_path.split('.').pop() || '').toLowerCase()
+  const ext = extOf(item.image_path)
   // list/search payloads omit OCR text (they can be huge), so fetch the full
   // row on demand when the item didn't carry it
   const [fullText, setFullText] = useState<string | null>(item.ocr_text ?? null)
