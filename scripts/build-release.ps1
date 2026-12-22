@@ -46,6 +46,10 @@ Assert-NativeExit { uv export --project (Join-Path $root "backend") --no-dev --n
 # externally managed; we deliberately install into the runtime's site-packages
 # (that site-packages IS the bundled payload), so the guard must be bypassed
 Assert-NativeExit { uv pip install --python (Join-Path $pyHome "python.exe") --break-system-packages -r $reqTxt }
+# strip everything the embedded app never loads at runtime (bytecode caches,
+# C import libs, headers, test dirs, tkinter/tcl, OpenCV's video DLL, ...) so
+# the installer payload stays small; runs with the staged runtime's own python
+Assert-NativeExit { & (Join-Path $pyHome "python.exe") (Join-Path $root "scripts\prune_pyembed.py") $pyHome }
 
 if (Test-Path $backendCopy) { Remove-Item -Recurse -Force $backendCopy }
 robocopy (Join-Path $root "backend") $backendCopy /E /XD .venv __pycache__ .pytest_cache .pytest-tmp index_data build-pyinstaller tests /XF *.pyc *.log nul > $null
