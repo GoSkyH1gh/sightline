@@ -232,12 +232,73 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount 
       e.preventDefault()
       next.focus()
       next.scrollIntoView({ block: 'nearest' })
+      return
+    }
+    // at the edge of the mounted window: slide the window towards the target
+    // row and move the roving stop there, so arrows keep walking a windowed list
+    if (windowed) {
+      const [s0, e0] = range
+      let abs = -1
+      let seen = 0
+      for (let i = s0; i < e0 && i < rows.length; i++) {
+        if (rows[i].type === 'item') {
+          if (seen++ === idx) { abs = i; break }
+        }
+      }
+      if (abs === -1) return
+      let target = abs
+      if (e.key === 'ArrowRight') target = abs + 1
+      else if (e.key === 'ArrowLeft') target = abs - 1
+      else if (e.key === 'ArrowDown') target = abs + geo.cols
+      else if (e.key === 'ArrowUp') target = abs - geo.cols
+      else if (e.key === 'Home') target = 0
+      else if (e.key === 'End') target = rows.length - 1
+      else return
+      target = Math.max(0, Math.min(rows.length - 1, target))
+      const tRow = rows[target]
+      if (tRow.type !== 'item') return
+      e.preventDefault()
+      setRovingKey(keyOf(tRow.item))
+      const root = rootRef.current
+      const scroller = (root?.closest('.main') as HTMLElement | null) ?? null
+      const vh = scroller ? scroller.clientHeight : window.innerHeight
+      const down = e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'End'
+      const want = Math.max(0, Math.min(geo.total - vh, geo.offsets[target] - (down ? Math.max(0, vh - 3 * geo.rowH) : 2 * geo.rowH)))
+      if (scroller) scroller.scrollTop = want
+      else window.scrollTo(0, want)
+      // measure() runs on the scroll event and slides the mounted window
     }
   }
 
   const onCellFocus = useCallback((item: FileRow) => setRovingKey(keyOf(item)), [])
-  const activeKey = rovingKey ?? (items.length > 0 ? keyOf(items[0]) : null)
+  // windowed grids unmount cells outside the visible range; clamp the roving
+  // tab stop into the mounted window so exactly one mounted cell always has
+  // tabindex=0 — otherwise scrolling past the focused cell drops focus to
+  // <body> and the whole grid becomes unreachable by Tab
+  const activeKey = useMemo(() => {
+    const k = rovingKey ?? (items.length > 0 ? keyOf(items[0]) : null)
+    if (!windowed || !k) return k
+    const [s, e] = range
+    for (let i = s; i < e && i < rows.length; i++) {
+      const r = rows[i]
+      if (r.type === 'item' && keyOf(r.item) === k) return k
+    }
+    const firstItem = rows.slice(s, e).find((r): r is Extract<Row, { type: 'item' }> => r.type === 'item')
+    return firstItem ? keyOf(firstItem.item) : k
+  }, [windowed, range, rows, rovingKey, items])
   const cellTab = (item: FileRow) => (keyOf(item) === activeKey ? 0 : -1)
+
+  // did focus enter the grid and not leave it since?
+  const hadFocusRef = useRef(false)
+  // when the window slides past the focused cell, that cell unmounts and focus
+  // silently drops to <body> (no blur event fires on removal): reclaim it onto
+  // the current tab-stop cell so the grid stays keyboard-reachable
+  useEffect(() => {
+    if (!windowed || !hadFocusRef.current) return
+    const root = rootRef.current
+    if (!root || root.contains(document.activeElement)) return
+    root.querySelector<HTMLButtonElement>('button.thumb[tabindex="0"]')?.focus()
+  }, [windowed, range, rovingKey, activeKey])
 
   const renderCell = (item: FileRow) => (
     <Cell
@@ -298,7 +359,12 @@ const PhotoGrid = memo(function PhotoGrid({ items, loading, busy, skeletonCount 
   const topH = offsets[s]
   const bottomH = geo.total - offsets[e]
   return (
-    <div className={`grid${groupByMonth ? ' grid-months' : ''}`} ref={rootRef} role="list" aria-label={label} aria-busy={busy || undefined} onKeyDown={onKeyDown}>
+    <div className={`grid${groupByMonth ? ' grid-months' : ''}`} ref={rootRef} role="list" aria-label={label} aria-busy={busy || undefined} onKeyDown={onKeyDown}
+      onFocusCapture={() => { hadFocusRef.current = true }}
+      onBlurCapture={(e) => {
+        const rt = e.relatedTarget as Node | null
+        if (!rt || !e.currentTarget.contains(rt)) hadFocusRef.current = false
+      }}>
       {s > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: topH }} />}
       {rows.slice(s, e).map((row) =>
         row.type === 'head' ? (

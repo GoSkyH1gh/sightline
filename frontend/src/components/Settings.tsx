@@ -11,6 +11,7 @@ import { ErrorBanner } from './States'
 import Select from './Select'
 import LibrarySection from './LibrarySection'
 
+import { openExternalUrl } from '../api'
 import type {
   DeviceId, Job, ModelInfo, Settings as SettingsData, SettingsPatch, Status, Storage,
 } from '../api'
@@ -78,12 +79,12 @@ function SectionCard({ icon, title, description, children }: SectionCardProps) {
   )
 }
 
-interface ToggleProps { checked: boolean; onChange: (v: boolean) => void; label: string }
+interface ToggleProps { checked: boolean; onChange: (v: boolean) => void; label: string; describedBy?: string }
 
-function Toggle({ checked, onChange, label }: ToggleProps) {
+function Toggle({ checked, onChange, label, describedBy }: ToggleProps) {
   return (
     <label className="switch">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-label={label} />
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-label={label} aria-describedby={describedBy} />
       <span className="switch-track" aria-hidden="true" />
     </label>
   )
@@ -512,7 +513,7 @@ export default function Settings({
                 hint="Lets you search for words visible in screenshots and scans. Slower on big folders; the Match text in images toggle in the search row overrides this per search."
               >
                 <Toggle
-                  label="Read text inside images by default"
+                  label="Read text inside images"
                   checked={settings.ocr_default}
                   onChange={(v) => save({ ocr_default: v })}
                 />
@@ -522,7 +523,7 @@ export default function Settings({
                 hint="New, moved or deleted files in indexed folders are picked up automatically."
               >
                 <Toggle
-                  label="Watch folders automatically"
+                  label="Watch folders for changes"
                   checked={settings.auto_watch}
                   onChange={(v) => save({ auto_watch: v })}
                 />
@@ -560,7 +561,7 @@ export default function Settings({
                 hint="Also match words found inside images and documents (extracted text), not just visual similarity."
               >
                 <Toggle
-                  label="Enable text match by default"
+                  label="Match text in images"
                   checked={settings.search_hybrid_default}
                   onChange={(v) => save({ search_hybrid_default: v })}
                 />
@@ -734,7 +735,11 @@ export default function Settings({
                             <li key={`${g.id}-${i.name}-${i.version}`}>
                               <span className="license-name">
                                 {i.url ? (
-                                  <a href={i.url} target="_blank" rel="noreferrer">{i.name}</a>
+                                  <a
+                                    href={i.url}
+                                    rel="noreferrer"
+                                    onClick={(e) => { e.preventDefault(); void openExternalUrl(i.url!) }}
+                                  >{i.name}</a>
                                 ) : i.name}
                                 {i.version && <span className="license-ver">{i.version}</span>}
                               </span>

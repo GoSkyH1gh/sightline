@@ -740,3 +740,14 @@ export async function revealInFolder(path: string): Promise<void> {
     await showInFolder(path)
   }
 }
+
+/** Open a link in the OS browser via the shell's opener plugin — never a new
+ * webview window (browser dev mode falls back to a plain tab). */
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauri()) {
+    const { openUrl } = await import('@tauri-apps/plugin-opener')
+    await openUrl(url)
+  } else {
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }
+}

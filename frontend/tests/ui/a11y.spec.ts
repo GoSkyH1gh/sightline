@@ -180,3 +180,58 @@ test('two-step confirm buttons announce their armed state', async ({ page }) => 
   await expect(clear).toBeVisible()
   expect(await clear.getAttribute('aria-live')).toBe('polite')
 })
+
+test('windowed grid (>600 rows) keeps keyboard access after scrolling deep', async ({ page }) => {
+  await installMock(page, { onboarded: true, huge: 3000 })
+  await page.goto('/')
+  const first = page.locator('.grid button.thumb').first()
+  await expect(first).toBeVisible({ timeout: 30_000 })
+  await first.focus()
+  await expect(first).toBeFocused()
+  // scroll deep into the list: the focused cell unmounts with the old window
+  await page.evaluate(() => { const m = document.querySelector('.main') as HTMLElement; m.scrollTop = m.scrollHeight / 2 })
+  await page.waitForTimeout(400)
+  // exactly one mounted cell holds the tab stop, and focus was reclaimed into the grid
+  await expect(page.locator('.grid button.thumb[tabindex="0"]')).toHaveCount(1)
+  await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('thumb') ?? false),
+    'focus reclaimed onto a mounted thumb after the window slid').toBe(true)
+  // arrow navigation still works from there
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement | null)?.getAttribute('tabindex')),
+    'arrow moved focus onto the new tab-stop cell').toBe('0')
+  // and Tab from the search box can reach the grid again
+  await page.getByRole('searchbox', { name: 'Search your files' }).focus()
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab')
+    const inGrid = await page.evaluate(() => document.activeElement?.closest('.grid') !== null)
+    if (inGrid) break
+  }
+  await expect.poll(() => page.evaluate(() => document.activeElement?.closest('.grid') !== null)).toBe(true)
+})
+
+test('Settings toggles expose their visible label in the accessible name and are described by their hint', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  for (const section of ['Indexing', 'Search'] as const) {
+    await dialog.getByRole('button', { name: section, exact: true }).click()
+    const toggles = dialog.locator('.settings-content input[type="checkbox"]')
+    const n = await toggles.count()
+    expect(n).toBeGreaterThan(0)
+    for (let i = 0; i < n; i++) {
+      const t = toggles.nth(i)
+      const name = await t.getAttribute('aria-label')
+      expect(name && name.length > 0, 'toggle has an accessible name').toBe(true)
+      // label-in-name: the row label text must appear inside the aria-label
+      const rowLabel = await t.locator('xpath=ancestor::div[contains(@class,"setting-row")][1]//span[contains(@class,"setting-label")]').innerText()
+      expect(name!.toLowerCase()).toContain(rowLabel.trim().toLowerCase())
+      // hint wiring: aria-describedby must resolve to the hint element
+      const desc = await t.getAttribute('aria-describedby')
+      expect(desc, 'toggle has aria-describedby').toBeTruthy()
+      const hintText = await page.evaluate((id) => document.getElementById(id)?.textContent ?? '', desc!)
+      expect(hintText.trim().length).toBeGreaterThan(0)
+    }
+  }
+})

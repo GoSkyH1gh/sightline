@@ -12,6 +12,13 @@ applyTheme(getThemePref()) // before first paint to avoid a theme flash
 // ctrl+wheel, pinch), print, view-source. Copy/paste and app shortcuts
 // (/, Ctrl+K, arrows, Esc) are not affected.
 document.addEventListener('contextmenu', (e) => e.preventDefault())
+// no native drags start inside the app (images are draggable={false}); block
+// text-selection drag ghosts on chrome and links
+document.addEventListener('dragstart', (e) => {
+  const t = e.target as HTMLElement | null
+  if (t && t.draggable) return
+  e.preventDefault()
+})
 window.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey
   if (e.key === 'F5') { e.preventDefault(); return }

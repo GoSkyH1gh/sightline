@@ -133,3 +133,66 @@ test('"/" focuses the search field', async ({ page }) => {
   await page.keyboard.press('/')
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeFocused()
 })
+
+// Round 14 desktop-behavior additions: no target=_blank (shell opener instead),
+// chrome not selectable, no native drag ghosts.
+
+import fs from 'node:fs'
+import path from 'node:path'
+
+test('no target="_blank" anchors anywhere in src (links go through the shell opener)', () => {
+  const srcDir = path.resolve(process.cwd(), 'src') // playwright runs with cwd=frontend
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)])
+  const files = walk(srcDir).filter((f) => /\.(ts|tsx)$/.test(f))
+  for (const f of files) {
+    expect(fs.readFileSync(f, 'utf-8'), f).not.toContain('target="_blank"')
+  }
+})
+
+test('UI chrome is not selectable; double-clicking a button leaves no selection', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
+  for (const sel of ['.brand', '.titlebar', '.search-wrap', '.gallery-head', '.month-head', '.index-status']) {
+    const us = await page.evaluate((s) => {
+      const el = document.querySelector(s)
+      return el ? getComputedStyle(el).userSelect : 'missing'
+    }, sel)
+    expect(us, `${sel} user-select`).toBe('none')
+  }
+  await page.getByRole('button', { name: 'Filters' }).dblclick()
+  await page.waitForTimeout(100)
+  expect(await page.evaluate(() => String(window.getSelection()))).toBe('')
+})
+
+test('dragstart on chrome is prevented (no native drag ghost)', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
+  const prevented = await page.evaluate(() => {
+    const el = document.querySelector('.brand') as HTMLElement
+    const ev = new DragEvent('dragstart', { bubbles: true, cancelable: true })
+    el.dispatchEvent(ev)
+    return ev.defaultPrevented
+  })
+  expect(prevented).toBe(true)
+})
+
+test('in Tauri mode a license link opens via the opener plugin and the webview never navigates', async ({ page }) => {
+  await installMock(page, { onboarded: true, tauri: true })
+  await page.goto('/')
+  await expect(page.locator('.month-head').first()).toBeVisible({ timeout: 20_000 })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'About', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  // license groups are collapsed <details>; open them so the links are in the a11y tree
+  await dialog.locator('details').evaluateAll((els) => { for (const e of els as HTMLDetailsElement[]) e.open = true })
+  const link = dialog.getByRole('link').first()
+  await expect(link).toBeVisible({ timeout: 15_000 })
+  await link.click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __sightlineInvokes: string[] }).__sightlineInvokes ?? []))
+    .toContain('plugin:opener|open_url')
+  expect(page.url()).toContain('localhost:5199')
+})

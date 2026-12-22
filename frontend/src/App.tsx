@@ -1389,7 +1389,7 @@ export default function App() {
         {!hasResults && !search.query && (
           <div className="gallery-head">
             <h1 className="gallery-title">Your photos</h1>
-            <span className="gallery-sub">{library.loading && library.files.length === 0 ? 'loading\u2026' : `${library.total.toLocaleString()} files`}</span>
+            <span className="gallery-sub">{library.loading && library.files.length === 0 ? 'Loading\u2026' : `${library.total.toLocaleString()} files`}</span>
             {filters.folder && (
               <Chip label={`Folder: ${folderName(filters.folder)}`} onClear={() => setFilters((f) => ({ ...f, folder: '' }))} />
             )}

@@ -56,7 +56,16 @@ button {
   padding: 0;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
+  user-select: none;
 }
+
+/* UI chrome is controls, not text: no selection on bars, chips, headers.
+ * Content (paths, code, OCR text) and inputs stay selectable. */
+.brand, .titlebar, .search-wrap, .gallery-head, .month-head, .settings-nav,
+.settings-section-head, .filter-chip, .index-status, .drop-overlay {
+  user-select: none;
+}
+input, textarea, .path, code, pre, .ocr-text { user-select: text; }
 
 input, select { font: inherit; color: inherit; }
 

@@ -535,8 +535,10 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
         const started = Date.now()
         interface TauriInternals { invoke: (cmd: string, args?: unknown) => Promise<unknown> }
         const w = window as unknown as { __TAURI_INTERNALS__?: TauriInternals }
+        ;(w as unknown as { __sightlineInvokes?: string[] }).__sightlineInvokes = []
         w.__TAURI_INTERNALS__ = {
           invoke: (cmd: string): Promise<unknown> => {
+            ;(w as unknown as { __sightlineInvokes: string[] }).__sightlineInvokes.push(cmd)
             switch (cmd) {
               case 'backend_base_url':
                 return Promise.resolve(Date.now() - started < cfg.baseDelay ? '' : cfg.base)
@@ -550,6 +552,9 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
                 return Promise.resolve(null)
               case 'backend_log_tail':
                 return Promise.resolve('')
+              case 'plugin:opener|open_url':
+              case 'plugin:opener|reveal_item_in_dir':
+                return Promise.resolve(null)
               default:
                 return Promise.reject(new Error('unexpected invoke: ' + cmd))
             }
