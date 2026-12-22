@@ -65,6 +65,13 @@ powershell -File scripts/build-release.ps1
 #  via src-tauri/tauri.bundle.json)
 ```
 
+Note: a bare `cargo tauri build` / `pnpm build` is not enough — the exe statically
+links `python310.dll`, and the bundler only ships what `tauri.bundle.json` declares,
+so an installer built without the staged runtime dies before `main()` with
+"python310.dll was not found". `tauri.conf.json` therefore runs
+`scripts/check-release-staging.mjs` first and fails the build until
+`scripts/build-release.ps1` has staged `src-tauri/pyembed` + `src-tauri/backend`.
+
 There is no sidecar process: the shell embeds CPython (PyO3) and runs the
 FastAPI app with uvicorn on a thread inside the app itself. On every launch the
 OS assigns a free 127.0.0.1 port (uvicorn binds port 0; the shell learns the port
