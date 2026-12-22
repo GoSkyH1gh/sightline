@@ -401,7 +401,7 @@ export default function Settings({
                         {state === 'ready' && <span className="model-chip">Ready ({fmtBytes(m.bytes)} on disk)</span>}
                         {state === 'not-downloaded' && <span className="model-chip">Not downloaded</span>}
                       </div>
-                      <span className="model-card-repo mono" title={m.hint ? `${m.repo} — ${m.hint}` : m.repo}>{m.repo}</span>
+                      <span className="model-card-repo mono">{m.repo.split('/').pop() ?? m.repo}</span>
                                             {activeJob && (
                         <div className="model-card-progress">
                           <div

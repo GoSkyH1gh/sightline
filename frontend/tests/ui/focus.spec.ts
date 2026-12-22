@@ -24,6 +24,22 @@ test('search field is focused when the app finishes booting', async ({ page }) =
   await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeFocused()
 })
 
+test('search field shows a single focus ring (outline only, border color unchanged)', async ({ page }) => {
+  await boot(page)
+  const input = page.getByRole('searchbox', { name: 'Search your files' })
+  const resting = await input.evaluate((el) => getComputedStyle(el).borderColor)
+  await input.click()
+  await expect(input).toBeFocused()
+  const cs = await input.evaluate((el) => {
+    const s = getComputedStyle(el)
+    return { outlineStyle: s.outlineStyle, outlineWidth: s.outlineWidth, borderColor: s.borderColor, boxShadow: s.boxShadow }
+  })
+  expect(cs.outlineStyle, 'the :focus-visible outline is the ring').toBe('solid')
+  expect(parseFloat(cs.outlineWidth), 'outline is visible').toBeGreaterThan(0)
+  expect(cs.boxShadow, 'no extra box-shadow ring').toBe('none')
+  expect(cs.borderColor, 'border must not also turn accent on focus (that was the double ring)').toBe(resting)
+})
+
 test('settings overlay is modal: focus moves in, Tab is trapped, Esc closes and returns focus to the gear', async ({ page }) => {
   await boot(page)
   const gear = page.getByRole('button', { name: 'Settings', exact: true })

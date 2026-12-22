@@ -243,7 +243,9 @@ input, select { font: inherit; color: inherit; }
   transition: border-color var(--dur) ease, background var(--dur) ease;
 }
 .search-input::placeholder { color: var(--text-3); }
-.search-input:focus { border-color: var(--accent); background: var(--bg-hover); }
+/* single focus ring: the global :focus-visible outline; also changing the
+   border color on :focus produced a double ring */
+.search-input:focus { background: var(--bg-hover); }
 .search-input:disabled { opacity: 0.55; }
 .search-icon {
   position: absolute; left: 11px;
@@ -708,7 +710,7 @@ input, select { font: inherit; color: inherit; }
   padding: 6px 9px;
   font-size: 12.5px;
 }
-.folder-add-row input:focus { border-color: var(--accent); }
+.folder-add-row input:focus { background: var(--bg-hover); }
 
 .viewer-loading { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 13px; }
 .spinner {

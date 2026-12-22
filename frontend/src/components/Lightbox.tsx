@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch, ImageDown, Trash2, ZoomIn } from 'lucide-react'
+import { X, ChevronLeft, ChevronRight, FolderOpen, ScanSearch, Copy, Trash2, ZoomIn } from 'lucide-react'
 
 import { imageUrl, blobUseStartKey, blobUseEndKey, getFile } from '../api'
 
@@ -179,7 +179,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
         </button>
         <button type="button" className="icon-btn" aria-label="Copy picture" title="Copy picture to the clipboard"
           onClick={() => onCopyImage?.(item, src)}>
-          <ImageDown size={15} />
+          <Copy size={15} />
         </button>
         <button type="button" className="icon-btn" aria-label="Find similar images" title="Find similar images"
           onClick={() => onSimilar?.(item)}>
