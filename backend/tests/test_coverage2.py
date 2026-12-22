@@ -231,3 +231,59 @@ def test_compact_job_clears_tombstones(dev, tmp_path):
     assert job["status"] == "done"
     assert main.db.query("SELECT id FROM vector_tombstones") == []
     assert main.indexer.index.ntotal == main.db.count_files() == 2
+
+
+# ------------------------------------------------------------- GPU detection merge
+
+def test_gpu_detection_merges_registry_cim_and_dxdiag(monkeypatch):
+    """RX 9070 XT case: CIM AdapterRAM caps at 4 GB, registry has the real 16 GB
+    under a differently-spelled name, dxdiag yet another spelling — all three
+    must merge onto one adapter with the max VRAM."""
+    import hardware
+
+    def fake_ps(script, timeout=10):
+        if "qwMemorySize" in script:  # registry query
+            return [{"name": "Radeon RX 9070 XT", "vram": 16.0}]
+        return [{"name": "AMD Radeon RX 9070 XT", "vram": 4.0}]  # CIM (capped)
+
+    monkeypatch.setattr(hardware, "_ps_json", fake_ps)
+    monkeypatch.setattr(hardware, "_dxdiag_vram", lambda: {"AMD Radeon (TM) RX 9070 XT": 16.0})
+    g = hardware._gpu()
+    assert g is not None
+    assert g["vram_gb"] == 16.0
+    assert "9070" in g["name"]
+    # normalized names all land on one key
+    assert hardware._norm_gpu_name("AMD Radeon (TM) RX 9070 XT") == hardware._norm_gpu_name("Radeon RX 9070 XT") == "rx 9070 xt"
+
+
+def test_gpu_dxdiag_fallback_when_all_capped(monkeypatch):
+    import hardware
+    monkeypatch.setattr(hardware, "_ps_json", lambda s, timeout=10: [{"name": "Some GPU", "vram": 4.0}])
+    monkeypatch.setattr(hardware, "_dxdiag_vram", lambda: {"Some GPU": 12.0})
+    assert hardware._gpu()["vram_gb"] == 12.0
+
+
+def test_gpu_none_when_no_sources(monkeypatch):
+    import hardware
+    monkeypatch.setattr(hardware, "_ps_json", lambda s, timeout=10: None)
+    monkeypatch.setattr(hardware, "_dxdiag_vram", lambda: {})
+    assert hardware._gpu() is None
+
+
+def test_ps_json_falls_back_to_pwsh(monkeypatch):
+    import hardware
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd[0])
+        if cmd[0] == "powershell":
+            raise FileNotFoundError("no Windows PowerShell")
+        class R:
+            returncode = 0
+            stdout = '[{"a": 1}]'
+            stderr = ""
+        return R()
+
+    monkeypatch.setattr(hardware.subprocess, "run", fake_run)
+    assert hardware._ps_json("x") == [{"a": 1}]
+    assert calls == ["powershell", "pwsh"]

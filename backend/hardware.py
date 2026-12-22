@@ -9,6 +9,7 @@ import base64
 import functools
 import json
 import os
+import re
 import subprocess
 
 from settings import MODEL_OPTIONS
@@ -43,17 +44,23 @@ def _ram_gb() -> float | None:
 
 
 def _ps_json(script: str, timeout: int = 10) -> list | None:
-    """Run a PowerShell snippet (base64-encoded to avoid quoting issues)."""
+    """Run a PowerShell snippet (base64-encoded to avoid quoting issues).
+    Tries Windows PowerShell first, then PowerShell 7 (pwsh) — some systems
+    only have one of them."""
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
-    try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-EncodedCommand", enc],
-            capture_output=True, text=True, timeout=timeout,
-        )
-        data = json.loads(out.stdout or "null")
-        return data if isinstance(data, list) else ([data] if data else None)
-    except Exception:
-        return None
+    for exe in ("powershell", "pwsh"):
+        try:
+            out = subprocess.run(
+                [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                capture_output=True, text=True, timeout=timeout,
+            )
+            if out.returncode != 0:
+                continue
+            data = json.loads(out.stdout or "null")
+            return data if isinstance(data, list) else ([data] if data else None)
+        except Exception:
+            continue
+    return None
 
 
 def _dxdiag_vram() -> dict:
@@ -96,6 +103,14 @@ def _dxdiag_vram() -> dict:
     return out
 
 
+def _norm_gpu_name(name: str) -> str:
+    """Merge key for adapter names across sources: drop vendor prefixes and
+    trademark markers so dxdiag/CIM/registry names land on the same adapter."""
+    n = re.sub(r"\((tm|r|c)\)", "", str(name), flags=re.I)
+    n = re.sub(r"^((?:amd|nvidia|intel|radeon|geforce)\s+)+", "", n, flags=re.I)
+    return " ".join(n.split()).lower()
+
+
 def _gpu() -> dict | None:
     """Largest video adapter on Windows; None elsewhere.
 
@@ -108,34 +123,33 @@ def _gpu() -> dict | None:
         "$b='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}';"
         "Get-ChildItem $b -EA SilentlyContinue | ForEach-Object {"
         "$p=Get-ItemProperty $_.PSPath -EA SilentlyContinue;"
-        "if ($p.DriverDesc -and $p.HardwareInformation.qwMemorySize) {"
-        "[PSCustomObject]@{name=$p.DriverDesc; vram=[math]::Round($p.HardwareInformation.qwMemorySize/1GB,1)} }}"
+        "if ($p.DriverDesc) { $v=0; if ($p.HardwareInformation.qwMemorySize) {"
+        "$v=[math]::Round($p.HardwareInformation.qwMemorySize/1GB,1) };"
+        "[PSCustomObject]@{name=$p.DriverDesc; vram=$v} }}"
         "| ConvertTo-Json"
     ) or []
     cim = _ps_json(
         "Get-CimInstance Win32_VideoController | ForEach-Object {"
         "[PSCustomObject]@{name=$_.Name; vram=[math]::Round($_.AdapterRAM/1GB,1)} } | ConvertTo-Json"
     ) or []
-    by_name = {}
+    by_key: dict[str, dict] = {}
+    def add(name, vram):
+        # merge across sources by normalized name so 'AMD Radeon (TM) RX
+        # 9070 XT' (dxdiag) and 'Radeon RX 9070 XT' (registry) are one adapter
+        key = _norm_gpu_name(name or "GPU")
+        cur = by_key.setdefault(key, {"name": str(name or "GPU"), "vram_gb": 0})
+        cur["vram_gb"] = max(cur["vram_gb"], float(vram or 0))
     for d in cim:
-        by_name[d.get("name") or "GPU"] = {"name": d.get("name") or "GPU", "vram_gb": d.get("vram") or 0}
+        add(d.get("name"), d.get("vram") or 0)
     for d in reg:  # registry wins: accurate VRAM
-        name = d.get("name") or "GPU"
-        cur = by_name.get(name, {"name": name, "vram_gb": 0})
-        cur["vram_gb"] = max(cur["vram_gb"], d.get("vram") or 0)
-        by_name[name] = cur
-    if not by_name:
+        add(d.get("name"), d.get("vram") or 0)
+    if not by_key:
         return None
     # AdapterRAM caps at 4 GB; if nothing better was found, ask dxdiag once
-    if max(g["vram_gb"] for g in by_name.values()) <= 4:
+    if max(g["vram_gb"] for g in by_key.values()) <= 4:
         for name, vram in _dxdiag_vram().items():
-            cur = by_name.get(name)
-            if cur is None:
-                by_name[name] = {"name": name, "vram_gb": vram}
-            else:
-                cur["vram_gb"] = max(cur["vram_gb"], vram)
-    best = max(by_name.values(), key=lambda g: g["vram_gb"])
-    return best if best["vram_gb"] > 0 else None
+            add(name, vram)
+    return max(by_key.values(), key=lambda g: g["vram_gb"])
 
 
 def _directml_available() -> bool:
