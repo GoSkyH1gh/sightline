@@ -11,6 +11,14 @@
 # Usage:  powershell -File scripts/build-release.ps1
 
 $ErrorActionPreference = "Stop"
+# $ErrorActionPreference alone does NOT stop on native-command (uv/pnpm/cargo)
+# nonzero exits; PS >= 7.3 can with this flag, and we also check $LASTEXITCODE
+# explicitly via Assert-NativeExit below.
+if ($PSVersionTable.PSVersion -ge [version]"7.3") { $PSNativeCommandUseErrorActionPreference = $true }
+function Assert-NativeExit([scriptblock]$s) {
+  & $s
+  if ($LASTEXITCODE -ne 0) { throw "native command failed (exit $LASTEXITCODE): $s" }
+}
 $root = Split-Path -Parent $PSScriptRoot
 $pyRoot = Join-Path $root "src-tauri/pyembed"
 $pyHome = Join-Path $pyRoot "python"
@@ -19,7 +27,9 @@ $backendCopy = Join-Path $root "src-tauri/backend"
 Write-Host "== 1/4 embedded Python runtime =="
 # python-build-standalone (what `uv python install` manages) into pyembed/python
 if (Test-Path $pyHome) { Remove-Item -Recurse -Force $pyHome }
-uv python install 3.10 --install-dir (Join-Path $pyRoot "_pythons")
+# remove a stale _pythons too, or a failed earlier install can be picked up
+if (Test-Path (Join-Path $pyRoot "_pythons")) { Remove-Item -Recurse -Force (Join-Path $pyRoot "_pythons") }
+Assert-NativeExit { uv python install 3.10 --install-dir (Join-Path $pyRoot "_pythons") }
 $pbs = Get-ChildItem (Join-Path $pyRoot "_pythons") -Directory | Select-Object -First 1
 if (-not $pbs) { throw "uv python install did not produce a runtime under $pyRoot/_pythons" }
 Move-Item $pbs.FullName $pyHome
@@ -27,24 +37,32 @@ Remove-Item -Recurse -Force (Join-Path $pyRoot "_pythons")
 
 Write-Host "== 2/4 backend deps into the runtime + backend source copy =="
 $reqTxt = Join-Path $env:TEMP "sightline-req.txt"
-uv export --project (Join-Path $root "backend") --no-dev --no-hashes --format requirements-txt -o $reqTxt
-uv pip install --python (Join-Path $pyHome "python.exe") -r $reqTxt
+Assert-NativeExit { uv export --project (Join-Path $root "backend") --no-dev --no-hashes --format requirements-txt -o $reqTxt }
+Assert-NativeExit { uv pip install --python (Join-Path $pyHome "python.exe") -r $reqTxt }
 
 if (Test-Path $backendCopy) { Remove-Item -Recurse -Force $backendCopy }
 robocopy (Join-Path $root "backend") $backendCopy /E /XD .venv __pycache__ .pytest_cache .pytest-tmp index_data build-pyinstaller tests /XF *.pyc *.log nul > $null
 if ($LASTEXITCODE -ge 8) { throw "robocopy of backend failed with code $LASTEXITCODE" }
 
 Write-Host "== 3/4 frontend build =="
-pnpm --dir (Join-Path $root "frontend") build
+Assert-NativeExit { pnpm --dir (Join-Path $root "frontend") build }
 
 Write-Host "== 4/4 tauri build =="
 # tauri.bundle.json adds pyembed/ + backend/ (and the python DLLs next to the
 # exe) to the installer payload
 Push-Location (Join-Path $root "src-tauri")
 try {
-  cargo tauri build --config tauri.bundle.json
+  Assert-NativeExit { cargo tauri build --config tauri.bundle.json }
 } finally {
   Pop-Location
 }
 
+# post-build verification: the installer must exist, and the payload size is
+# reported (NSIS has a practical ~2 GB ceiling as the ML deps grow)
+$bundleDir = Join-Path $root "src-tauri/target/release/bundle"
+$installer = Get-ChildItem (Join-Path $bundleDir "nsis") -Filter *.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $installer) { throw "no NSIS installer under $bundleDir/nsis — tauri build produced nothing" }
+$mb = [math]::Round($installer.Length / 1MB, 1)
+Write-Host ("Installer: {0} ({1} MB)" -f $installer.FullName, $mb)
+if ($installer.Length -gt 1.5GB) { Write-Warning "payload ${mb} MB is approaching the ~2 GB NSIS installer ceiling" }
 Write-Host "Done. Installer is under src-tauri/target/release/bundle/."

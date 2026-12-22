@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.org/config/2",
   "productName": "Sightline",
-  "version": "0.2.0",
   "identifier": "com.sightline.app",
   "build": {
     "beforeDevCommand": "pnpm --dir frontend dev",

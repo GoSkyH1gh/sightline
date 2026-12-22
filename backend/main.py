@@ -509,7 +509,10 @@ async def startup_event():
 
     print(f"[+] Model '{model.model_name}' loaded")
     print(f"[+] {db.count_files()} files in index, {len(indexer.indexed_folders)} folders watched")
-    print(f"[+] Listening on http://{HOST}:{PORT} (token in {TOKEN_FILE})")
+    if EMBEDDED:
+        print("[+] Backend listening on an OS-assigned 127.0.0.1 port (token kept in memory)")
+    else:
+        print(f"[+] Listening on http://{HOST}:{PORT} (token in {TOKEN_FILE})")
 
 
 @app.on_event("shutdown")

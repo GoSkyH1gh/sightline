@@ -17,12 +17,13 @@
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -42,11 +43,12 @@ pub struct LogRing {
     cap: usize,
     lines: Mutex<VecDeque<String>>,
     file: Mutex<Option<File>>,
+    bytes: AtomicU64,
 }
 
 impl LogRing {
     pub fn new(cap: usize, file: Option<File>) -> Self {
-        Self { cap, lines: Mutex::new(VecDeque::with_capacity(cap + 1)), file: Mutex::new(file) }
+        Self { cap, lines: Mutex::new(VecDeque::with_capacity(cap + 1)), file: Mutex::new(file), bytes: AtomicU64::new(0) }
     }
     pub fn push_line(&self, line: &str) {
         {
@@ -61,6 +63,14 @@ impl LogRing {
         if let Some(f) = g.as_mut() {
             let _ = writeln!(f, "{line}"); // unbuffered File: survives a crash
             let _ = f.flush();
+            // rotate during the session too, not only at startup: a long
+            // session would otherwise grow backend.log without bound
+            let n = line.len() as u64 + 1;
+            if self.bytes.fetch_add(n, Ordering::Relaxed) + n > 5 * 1024 * 1024 {
+                let _ = f.set_len(0);
+                let _ = f.seek(SeekFrom::Start(0));
+                self.bytes.store(0, Ordering::Relaxed);
+            }
         }
     }
     pub fn tail(&self, n: usize) -> String {
@@ -192,6 +202,7 @@ fn install_log_capture(py: Python<'_>, ring: Arc<LogRing>) -> PyResult<()> {
 #[pyclass]
 struct Reporter {
     tx: Mutex<Option<Sender<Result<(), String>>>>,
+    ptx: Mutex<Option<Sender<u16>>>,
 }
 
 #[pymethods]
@@ -199,6 +210,14 @@ impl Reporter {
     fn report(&self, ok: bool, msg: &str) {
         if let Some(tx) = lock(&self.tx).take() {
             let _ = tx.send(if ok { Ok(()) } else { Err(msg.to_string()) });
+        }
+    }
+
+    /// Bound-port notification: the backend reports the OS-assigned port
+    /// directly, so readiness doesn't depend on scraping uvicorn's log line.
+    fn report_port(&self, port: u16) {
+        if let Some(tx) = lock(&self.ptx).take() {
+            let _ = tx.send(port);
         }
     }
 }
@@ -387,13 +406,15 @@ pub fn start_with_state(
     fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
     let token = random_string(43);
     let boot_id = random_string(16);
-    // port 0: the OS assigns a free port inside uvicorn itself, so there is no
-    // bind-release-rebind race at all (passing a pre-bound fd is not portable:
-    // uvicorn's fd= path is Unix-only and this Windows Python lacks AF_UNIX).
-    // The readiness thread learns the assigned port from uvicorn's log line.
+    // port 0: the OS assigns a free port when the backend binds its own socket,
+    // so there is no bind-release-rebind race at all (passing a pre-bound fd is
+    // not portable: uvicorn's fd= path is Unix-only and this Windows Python lacks
+    // AF_UNIX). The backend reports the assigned port over the ptx channel; the
+    // readiness thread falls back to uvicorn's log line if that is missed.
     set_backend_env(data_dir, 0, &token, &boot_id, paths);
 
     let (tx, rx) = channel::<Result<(), String>>();
+    let (ptx, prx) = channel::<u16>();
 
     // One attach: install log capture, then import the app and spawn the
     // uvicorn thread. The attach ends immediately; the event loop lives in
@@ -404,7 +425,7 @@ pub fn start_with_state(
     let attach_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Python::attach(|py| -> PyResult<Py<PyAny>> {
             install_log_capture(py, log_ring.clone())?;
-            let reporter = Py::new(py, Reporter { tx: Mutex::new(Some(tx)) })?;
+            let reporter = Py::new(py, Reporter { tx: Mutex::new(Some(tx)), ptx: Mutex::new(Some(ptx)) })?;
             let globals = PyDict::new(py);
             globals.set_item("REPORTER", reporter)?;
             globals.set_item("BACKEND_DIR", paths.backend_dir.to_string_lossy().as_ref())?;
@@ -426,14 +447,23 @@ for _d in (sys.prefix, os.path.join(sys.prefix, "DLLs")):
             os.add_dll_directory(_d)
         except (OSError, AttributeError):
             pass
+import socket
 import uvicorn
 import main as backend_main  # FastAPI app; __main__ guard prevents auto-start
+# bind ourselves and report the OS-assigned port directly: scraping it from
+# uvicorn's log line can miss the marker if the ring scrolls past it mid-import
+_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+_sock.bind(("127.0.0.1", 0))
+_sock.listen(128)
+REPORTER.report_port(_sock.getsockname()[1])
 server = uvicorn.Server(uvicorn.Config(
     backend_main.app, host="127.0.0.1", port=0, loop="asyncio", http="auto", workers=1,
 ))
 def _run():
     try:
-        server.run()  # signal handlers auto-skipped off the main thread (uvicorn >= 0.30)
+        import asyncio
+        asyncio.run(server.serve(sockets=[_sock]))  # signal handlers auto-skipped off the main thread
         REPORTER.report(True, "")
     except BaseException:
         REPORTER.report(False, traceback.format_exc())
@@ -451,8 +481,15 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
     let server = match attach_result {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => return Err(format!("python bootstrap failed: {e}")),
-        Err(_) => {
-            let msg = "embedded Python interpreter failed to initialize (check PYTHONHOME/PYTHONPATH)".to_string();
+        Err(e) => {
+            let detail = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "unknown panic".to_string());
+            let msg = format!(
+                "embedded Python interpreter failed to initialize: {detail} (check PYTHONHOME/PYTHONPATH)"
+            );
             log_ring.push_line(&format!("[stderr] {msg}"));
             return Err(msg);
         }
@@ -471,6 +508,7 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
         thread::Builder::new()
             .name("backend-readiness".into())
             .spawn(move || {
+                let prx = prx;
                 // generous ceiling for a slow first-run model download; on
                 // timeout the error is shown but the loop keeps polling, so a
                 // backend that comes up late still unlocks the app
@@ -499,17 +537,29 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
                     }
                     let port = with_state(&state, |st| {
                         if st.port == 0 {
-                            // learn the OS-assigned port from uvicorn's startup log line
-                            const MARKER: &str = "Uvicorn running on http://127.0.0.1:";
-                            for line in ring.last_lines(400) {
-                                if let Some(idx) = line.find(MARKER) {
-                                    let rest = &line[idx + MARKER.len()..];
-                                    let digits: String =
-                                        rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                                    if let Ok(p) = digits.parse::<u16>() {
-                                        if p > 0 {
-                                            st.port = p;
-                                            st.base_url = format!("http://127.0.0.1:{p}");
+                            // primary: the backend reports the bound port directly;
+                            // fallback: uvicorn's startup log line in the ring
+                            match prx.try_recv() {
+                                Ok(p) if p > 0 => {
+                                    st.port = p;
+                                    st.base_url = format!("http://127.0.0.1:{p}");
+                                }
+                                Ok(_) => {} // port 0 is not a real port; keep polling
+                                Err(_) => {
+                                    const MARKER: &str = "Uvicorn running on http://127.0.0.1:";
+                                    for line in ring.last_lines(400) {
+                                        if let Some(idx) = line.find(MARKER) {
+                                            let rest = &line[idx + MARKER.len()..];
+                                            let digits: String = rest
+                                                .chars()
+                                                .take_while(|c| c.is_ascii_digit())
+                                                .collect();
+                                            if let Ok(p) = digits.parse::<u16>() {
+                                                if p > 0 {
+                                                    st.port = p;
+                                                    st.base_url = format!("http://127.0.0.1:{p}");
+                                                }
+                                            }
                                         }
                                     }
                                 }

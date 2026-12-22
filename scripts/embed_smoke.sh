@@ -25,7 +25,9 @@ if [ "$MODE" = "--release" ]; then
   # <stage>/pyembed/python (PBS runtime + venv site-packages),
   # <stage>/backend (top-level modules only).
   CLEANUP="$(mktemp -d)"
-  STAGE="$CLEANUP/app"
+  # stage under a path WITH SPACES: per-user installs can land under a profile
+  # dir with spaces/unicode, and PYTHONHOME/add_dll_directory must survive that
+  STAGE="$CLEANUP/app dir with spaces"
   mkdir -p "$STAGE/pyembed"
   PY_SRC="$(dirname "$(uv python find 3.10)")"
   cp target/release/sightline.exe "$STAGE/sightline.exe"
@@ -50,6 +52,13 @@ fi
 
 LOG="$(mktemp)"
 DATA="$(mktemp -d)"
+fail() {
+  echo "embed smoke FAILED ($MODE): $1" >&2
+  tail -30 "$LOG" >&2
+  # the interpreter-init failure payload lives in the log ring / backend.log
+  if [ -f "$DATA/backend.log" ]; then echo "--- backend.log tail ---" >&2; tail -30 "$DATA/backend.log" >&2; fi
+  exit 1
+}
 cleanup() {
   if [ -n "${PID:-}" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi
   rm -rf "$LOG" "$DATA" ${CLEANUP:+"$CLEANUP"} 2>/dev/null || true
@@ -68,17 +77,11 @@ for _ in $(seq 1 "$TIMEOUT_S"); do
     exit 0
   fi
   if grep -q EMBED_ERROR "$LOG" 2>/dev/null; then
-    echo "embed smoke FAILED ($MODE):" >&2
-    tail -30 "$LOG" >&2
-    exit 1
+    fail "EMBED_ERROR reported"
   fi
   if ! kill -0 "$PID" 2>/dev/null; then
-    echo "embed smoke FAILED ($MODE): process exited before EMBED_READY" >&2
-    tail -30 "$LOG" >&2
-    exit 1
+    fail "process exited before EMBED_READY"
   fi
   sleep 1
 done
-echo "embed smoke FAILED ($MODE): no EMBED_READY within ${TIMEOUT_S}s" >&2
-tail -30 "$LOG" >&2
-exit 1
+fail "no EMBED_READY within ${TIMEOUT_S}s"

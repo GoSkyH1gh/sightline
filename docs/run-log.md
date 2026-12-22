@@ -284,3 +284,13 @@ Fresh-lens audits (subagents audit-sec16, audit-docs16, read-only). Security fix
 - Re-measured at 50k rows with the audit harness: /api/files during indexing p50 107 -> 20 ms; 8-way concurrent /search p50 215 -> 176 ms (remainder is the deliberate indexer.lock around FAISS search — kept, documented in decisions.md). /api/timeline should drop ~77 -> ~5 ms via the new index.
 - Not changed (measured, not worth it): COUNT(*) cache, FTS limit, duplicates ef=16, _save_index clone, thumb pipeline, cold boot (0.23 s @50k).
 - Gates: pytest 120 passed + 1 skip, cargo debug+release clean, embed_smoke debug OK, release running.
+
+## 2026-12-22 04:25 — round 17c: packaging & embed-boot hardening (audit-packaging17)
+
+- build-release.ps1: $PSNativeCommandUseErrorActionPreference (PS>=7.3) + Assert-NativeExit wrapper on every native call (uv/pnpm/cargo) — $ErrorActionPreference alone never stopped on native failures; stale _pythons removed before install; post-build verification asserts the NSIS installer exists, prints its size, warns past 1.5 GB (NSIS ~2 GB ceiling). Parse-checked with pwsh.
+- tauri.conf.json: version removed (Cargo.toml is the single source; a # comment broke JSON parsing — caught by cargo build, fixed).
+- tauri.bundle.json DLL glob REVERTED to the explicit 5-entry list: Tauri 2.13 errors on a *.dll glob matching nothing in a fresh checkout (pyembed/ is only staged by build-release.ps1); explicit entries keep the loud failure when the runtime wasn't staged. zlib1.dll drift note logged instead.
+- embed.rs: backend now binds its own 127.0.0.1:0 socket and reports the port over a new Reporter.report_port channel; readiness uses it first, uvicorn log-line scan kept as fallback (was: marker could scroll out of the 400-line ring during a chatty import). serve(sockets=[...]) verified with uvicorn 0.41. catch_unwind now logs the actual panic payload instead of a generic message. LogRing rotates backend.log at 5 MB during the session (was: only at startup).
+- backend/main.py: embedded-mode startup log no longer claims "port 0 / token in .token".
+- embed_smoke.sh: --release stages under a path WITH SPACES (PYTHONHOME/add_dll_directory robustness) and all failure paths now also tail backend.log (interpreter-init panic payload).
+- Gates: pytest 120+1, cargo check debug+release 0 warnings, embed_smoke debug OK + release OK (space-path stage, EMBED_READY), ps1 parse OK, JSON configs parse.
