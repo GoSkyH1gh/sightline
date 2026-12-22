@@ -269,10 +269,10 @@ test('folder filter chip truncates instead of overflowing at 640px', async ({ pa
   await expect(page.locator('.grid button.thumb').first()).toBeVisible({ timeout: 20_000 })
   // pick the folder filter and select a folder with a very long name
   await page.getByRole('button', { name: 'Filters' }).click()
-  const folderSelect = page.locator('.filters-pop [role="listbox"]').first()
-  // open the Folder select (first combobox in the popover)
+  // open the Folder select (first combobox in the popover); its list is
+  // portaled to <body>, so query the listbox/options globally
   await page.locator('.filters-pop .select-btn').first().click()
-  await page.locator('.filters-pop [role="option"]').nth(1).click() // skip 'All folders'
+  await page.getByRole('option').nth(1).click() // skip 'All folders'
   await page.keyboard.press('Escape')
   const chip = page.locator('.filter-chip').first()
   await expect(chip).toBeVisible()

@@ -68,11 +68,45 @@ for (const [w, h] of SIZES) {
       const listbox = page.getByRole('listbox', { name: /^\s*Device\b/ })
       await expect(listbox).toBeVisible()
       await expectInsideWindow(page, listbox, 'device listbox')
+
+      // the list is portaled to <body>, so the settings card's overflow:hidden
+      // can never clip it: a point inside the list must hit the list itself
+      expect(await listbox.evaluate((el) => el.parentElement === document.body), 'select list is portaled to body').toBe(true)
+      const clipped = await listbox.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height - 2, 8))
+        return !hit || !el.contains(hit)
+      })
+      expect(clipped, 'device listbox must not be visually clipped').toBe(false)
+
       expectSameBox(await heading.boundingBox(), titleBefore, 'settings heading')
       await page.keyboard.press('Escape')
     })
   })
 }
+
+test.describe('settings scrollbar stability', () => {
+  test.use({ viewport: { width: 800, height: 600 } })
+  test('switching settings tabs never toggles the scrollbar (gutter is reserved)', async ({ page }) => {
+  await installMock(page, { onboarded: true })
+  await page.goto('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const overlay = page.locator('.overlay-full')
+  await expect(overlay).toBeVisible()
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click() // short tab
+  await page.waitForTimeout(150)
+  const clientWidthShort = await overlay.evaluate((el) => el.clientWidth)
+  const viewWidthShort = (await page.locator('.settings-view').boundingBox())!.width
+  await page.getByRole('button', { name: 'About', exact: true }).click() // long tab, overflows the fold
+  await page.waitForTimeout(150)
+  const clientWidthLong = await overlay.evaluate((el) => el.clientWidth)
+  const viewWidthLong = (await page.locator('.settings-view').boundingBox())!.width
+  expect(clientWidthLong, 'overlay clientWidth must not change when a scrollbar appears').toBe(clientWidthShort)
+  expect(viewWidthLong, 'settings content must not shift when a scrollbar appears').toBe(viewWidthShort)
+  await expectNoPageHScroll(page)
+  })
+})
 
 test('opening the viewer does not shift the grid or toggle a scrollbar', async ({ page }) => {
   await bootWithResults(page)

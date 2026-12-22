@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 
@@ -31,9 +32,8 @@ interface SelectProps {
 
 export default function Select({ value, onChange, options, ariaLabel, describedBy, disabled, className = '' }: SelectProps) {
   const [open, setOpen] = useState(false)
-  const [dropUp, setDropUp] = useState(false)
-  const [maxH, setMaxH] = useState(264)
-  const [hClamp, setHClamp] = useState<{ left?: number; right?: number }>({})
+  // fixed-position box for the portaled list; null while closed
+  const [pos, setPos] = useState<{ top?: number; bottom?: number; left: number; minWidth: number; maxHeight: number } | null>(null)
   const [highlight, setHighlight] = useState(-1)
   const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -45,42 +45,72 @@ export default function Select({ value, onChange, options, ariaLabel, describedB
   const currentIndex = Math.max(0, options.findIndex((o) => o.value === value))
 
   // collision math shared by open + resize: pick the side with more room and
-  // cap the list height so it always fits inside the window on that side
-  const computePlacement = () => {
+  // cap the list height so it always fits inside the window on that side.
+  // The list is portaled to <body> with position:fixed, so an ancestor with
+  // overflow:hidden (e.g. a settings card) can never clip it.
+  const measure = (): typeof pos => {
     const btn = rootRef.current?.querySelector('.select-btn')?.getBoundingClientRect()
-    if (!btn) return
+    if (!btn) return null
     const estH = Math.min(options.length * 36 + 8, 264)
     const below = window.innerHeight - 8 - btn.bottom
     const above = btn.top - 12
     const up = below < estH && above > below
-    setDropUp(up)
-    setMaxH(Math.max(120, Math.min(estH, up ? above : below)))
+    const maxHeight = Math.max(120, Math.min(estH, up ? above : below))
+    const left = Math.min(Math.max(8, btn.left), Math.max(8, window.innerWidth - 8 - btn.width))
+    return up
+      ? { bottom: window.innerHeight - btn.top + 4, left, minWidth: btn.width, maxHeight }
+      : { top: btn.bottom + 4, left, minWidth: btn.width, maxHeight }
   }
 
   // horizontal collision: measure the open list and pull it inside the window
+  // (option labels can make the list wider than the button)
   useEffect(() => {
-    if (!open) return
+    if (!open || !pos) return
     const list = listRef.current
-    const root = rootRef.current
-    if (!list || !root) return
+    if (!list) return
     const r = list.getBoundingClientRect()
-    const rootR = root.getBoundingClientRect()
-    const next: { left?: number; right?: number } = {}
-    if (r.left < 8) next.left = 8 - rootR.left
-    if (r.right > window.innerWidth - 8) next.right = window.innerWidth - 8 - rootR.right
-    if (next.left !== undefined || next.right !== undefined) setHClamp(next)
-  }, [open, options])
+    let left = pos.left
+    if (r.right > window.innerWidth - 8) left = Math.max(8, left - (r.right - (window.innerWidth - 8)))
+    if (r.left < 8) left = 8
+    if (left !== pos.left) setPos({ ...pos, left })
+  }, [open, pos])
 
   useEffect(() => {
     if (!open) return
-    computePlacement()
-    window.addEventListener('resize', computePlacement)
-    const onDoc = (e: MouseEvent) => { if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false) }
+    setPos(measure())
+    const onResize = () => setPos(measure())
+    // scrolling any ancestor (the list is fixed, so it would detach) closes
+    // scrolling any ancestor closes (the list is fixed, it would detach),
+    // but scrolling inside the list itself must not
+    const onScroll = (e: Event) => {
+      if (listRef.current && e.target instanceof Node && listRef.current.contains(e.target)) return
+      setOpen(false)
+      setHighlight(-1)
+    }
+    const onDoc = (e: MouseEvent) => {
+      const t = e.target as Node
+      if (rootRef.current && !rootRef.current.contains(t) && !(listRef.current && listRef.current.contains(t))) setOpen(false)
+    }
+    // the list is portaled to <body>, so enclosing popovers' document-level
+    // outside-click handlers would see option clicks as "outside" and close
+    // (unmounting the list before the click lands): stop mousedown in the
+    // capture phase while the list is open
+    const onDocCapture = (e: MouseEvent) => {
+      if (listRef.current && listRef.current.contains(e.target as Node)) {
+        e.stopPropagation()
+        e.preventDefault() // keep focus on the button (an unfocused mousedown would blur and close enclosing popovers)
+      }
+    }
     const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false) } }
+    window.addEventListener('resize', onResize)
+    window.addEventListener('scroll', onScroll, true)
+    document.addEventListener('mousedown', onDocCapture, true)
     document.addEventListener('mousedown', onDoc)
     document.addEventListener('keydown', onKey, true)
     return () => {
-      window.removeEventListener('resize', computePlacement)
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('scroll', onScroll, true)
+      document.removeEventListener('mousedown', onDocCapture, true)
       document.removeEventListener('mousedown', onDoc)
       document.removeEventListener('keydown', onKey, true)
     }
@@ -104,6 +134,7 @@ export default function Select({ value, onChange, options, ariaLabel, describedB
   // Collision-aware open: if the list (estimated height, capped by its CSS
   // max-height) would run past the bottom of the window, open upwards instead.
   const openMenu = () => {
+    setPos(measure())
     setOpen(true)
     setHighlight(currentIndex)
   }
@@ -171,14 +202,17 @@ export default function Select({ value, onChange, options, ariaLabel, describedB
         <span className="select-value">{current ? current.label : 'None'}</span>
         <ChevronDown size={14} className={`select-chevron ${open ? 'open' : ''}`} aria-hidden="true" />
       </button>
-      {open && (
+      {open && pos && createPortal(
         <ul
           id={listboxId}
-          className={`select-list${dropUp ? ' drop-up' : ''}`}
+          className="select-list"
           role="listbox"
           aria-label={ariaLabel}
           ref={listRef}
-          style={{ maxHeight: maxH, ...(hClamp.left !== undefined ? { left: hClamp.left, right: 'auto' as const } : {}), ...(hClamp.right !== undefined ? { right: hClamp.right } : {}) }}
+          // the list is portaled to <body>: keep mousedown from reaching
+          // document-level outside-click handlers of any enclosing popover
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{ top: pos.top, bottom: pos.bottom, left: pos.left, minWidth: pos.minWidth, maxHeight: pos.maxHeight, maxWidth: 'calc(100vw - 16px)' }}
         >
           {options.map((o, i) => (
             <li
@@ -195,7 +229,8 @@ export default function Select({ value, onChange, options, ariaLabel, describedB
               {o.value === value && <Check size={13} className="select-check" aria-hidden="true" />}
             </li>
           ))}
-        </ul>
+        </ul>,
+        document.body,
       )}
     </div>
   )
