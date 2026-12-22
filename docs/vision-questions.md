@@ -8,3 +8,5 @@ Open questions where VISION.md is ambiguous or the vision may need revisiting. W
 - Should duplicates review support keeping a chosen copy instead of always "first"? Currently "Trash all but first" is the only group action.
 - Should there be a way to switch between per-model indexes instead of re-indexing on model switch? Deferred as too complex for now per user; revisit if libraries grow large.
 - Locations/map/GPS was removed per phase 2; if EXIF GPS browsing is wanted later it needs a new vision entry (and a map component decision).
+- Terminology (round 14 i18n lens): the library is called "Your photos" (grid heading), "your library" (empty state), "N files" (counts) and "the index" (several toasts/hints). Which noun should win everywhere before strings get extracted for translation?
+- i18n readiness (round 14): no extraction layer exists (~340 hardcoded literals across 14 files); dates use toLocaleString() with the webview locale and month names are hardcoded English; plurals/quotes are inline conditionals. Ship English-only, or add a message catalog + explicit locale (Intl.DateTimeFormat) in a future pass?
