@@ -655,7 +655,7 @@ class ImageIndexer:
 
         if skipped:
             print(f"[index] {skipped} file(s) skipped (unreadable or empty)")
-            self._progress(job_id, phase="done - " + str(skipped) + " file" + ("s" if skipped != 1 else "") + " skipped", processed=len(to_process), total=len(to_process))
+            self._progress(job_id, phase="done", args={"skipped": skipped}, processed=len(to_process), total=len(to_process))
         else:
             self._progress(job_id, phase="done", processed=len(to_process), total=len(to_process))
         print(f"[index] Done. Total: {self.db.count_files()} files")

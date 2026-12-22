@@ -2,6 +2,7 @@
 table, EXIF/GPS metadata extraction, /api/files filter validation, /search error
 paths, reveal endpoints, compact job worker."""
 import importlib
+import json
 import os
 import sys
 import time
@@ -407,7 +408,8 @@ def test_index_job_reports_skipped_files(dev, tmp_path):
     (folder / "broken2.png").write_bytes(b"\x89PNG\r\n\x1a\n garbage")
     job = _index_folder(c, h, folder)
     assert job["status"] == "done"
-    assert "2 files skipped" in job["phase"], job["phase"]
+    assert job["phase"] == "done", job["phase"]
+    assert json.loads(job["phase_args"]) == {"skipped": 2}, job["phase_args"]
     # the good image was still indexed
     assert main.db.get_file_by_path(str(folder / "good.jpg")) is not None
 
@@ -539,3 +541,79 @@ def test_failed_job_error_is_friendly_not_raw_exception(dev):
     err = job["error"] or ""
     assert "secret internal detail" not in err and "traceback" not in err.lower()
     assert err.endswith("."), err
+
+
+def test_index_folder_casing_dedup(dev, tmp_path):
+    """Re-adding the same folder with different casing must not register twice."""
+    c, main, _ = dev
+    h = _auth(main)
+    folder = tmp_path / "FoO"
+    folder.mkdir()
+    make_image(folder / "a.jpg")
+    _index_folder(c, h, str(folder))
+    alt = str(folder).replace("FoO", "fOo")
+    r = c.post("/index", json={"folder_path": alt}, headers=h)
+    assert r.status_code == 200, r.text
+    _wait_job(c, h, r.json()["job_id"])
+    st = c.get("/status", headers=h).json()
+    assert len(st["indexed_folders"]) == 1, st["indexed_folders"]
+
+
+def test_unc_path_rejected_cleanly_not_500(dev):
+    """A UNC path to a nonexistent host is a clean 400, never a 500."""
+    c, main, _ = dev
+    h = _auth(main)
+    r = c.post("/index", json={"folder_path": r"\\nonexistent-host-xyz\share\photos"}, headers=h)
+    assert r.status_code == 400, (r.status_code, r.text)
+    assert "Invalid folder path" in r.json()["detail"]
+
+
+def test_compact_during_concurrent_searches_stays_healthy(dev, photo_folder):
+    """Hammering /search while a compact job runs must not 500 or corrupt."""
+    import threading
+    c, main, _ = dev
+    h = _auth(main)
+    _index_folder(c, h, str(photo_folder))
+    errors: list = []
+    stop = threading.Event()
+
+    def search_loop():
+        while not stop.is_set():
+            try:
+                r = c.post("/search", json={"query": "red", "top_k": 10}, headers=h)
+                if r.status_code != 200:
+                    errors.append((r.status_code, r.text[:200]))
+            except Exception as e:  # noqa: BLE001 - test assertion vehicle
+                errors.append(repr(e))
+            time.sleep(0.01)
+
+    t = threading.Thread(target=search_loop, daemon=True)
+    t.start()
+    r = c.post("/api/compact", headers=h)
+    assert r.status_code == 200, r.text
+    job = _wait_job(c, h, r.json()["job_id"])
+    stop.set()
+    t.join(timeout=10)
+    assert job["status"] == "done", job
+    assert errors == [], errors[:5]
+    # index still answers searches afterwards
+    r = c.post("/search", json={"query": "red", "top_k": 10}, headers=h)
+    assert r.status_code == 200
+    assert len(r.json()) >= 1
+
+
+def test_progress_args_roundtrip_on_job_row(dev):
+    """Structured phase args land on the job row as JSON — the API contract the
+    UI renders from (no English regex parsing of phase strings)."""
+    c, main, _ = dev
+    h = _auth(main)
+
+    def fake(payload, q):
+        q.progress(q.snapshot().get("job_id"), phase="downloading", args={"label": "Fast"}, total=10, processed=3)
+
+    main.queue.register("fake_dl", fake)
+    job_id, _ = main.queue.enqueue("fake_dl", {})
+    job = _wait_job(c, h, job_id)
+    assert job["status"] == "done"
+    assert job["phase"] == "downloading"
+    assert json.loads(job["phase_args"]) == {"label": "Fast"}

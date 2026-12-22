@@ -432,7 +432,7 @@ async def startup_event():
         job_id = q.snapshot().get("job_id")
 
         def report(done: int, total) -> None:
-            q.progress(job_id, phase=f"Downloading {settings_mod.label_for_id(name)}", total=total or 0, processed=done)
+            q.progress(job_id, phase="downloading", args={"label": settings_mod.label_for_id(name)}, total=total or 0, processed=done)
 
         model_store.ensure_downloaded(repo, MODELS_DIR, progress=report, cancel=lambda: q.cancel_requested)
 

@@ -65,6 +65,8 @@ export interface MockOptions {
   thumbCorruptOnce?: boolean // first /api/thumb response is garbage bytes (img decode fails once)
   imageCorruptOnce?: boolean // first /image response is garbage bytes (lightbox img decode fails once)
   trashFail?: number // first N trashed paths come back in `failed` (partial trash failure)
+  pickFolderResult?: string | null // what the native folder picker returns (null = user cancelled)
+  settingsPutFail?: number // first N PUT /api/settings fail with a 500
 }
 
 interface Row {
@@ -404,11 +406,16 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       const exact = [...byHash.values()].filter((g) => g.length > 1).map((g) => ({ kind: 'exact', hash: g[0].hash, count: g.length, files: g.map(lite) }))
       return json(route, { exact, near: [], scanned_files: state.rows.length, capped: false })
     }
+    let settingsPutFailsLeft = opts.settingsPutFail ?? 0
     if (p === '/api/settings' && method === 'GET') {
       if (opts.settingsFail) return json(route, { detail: 'settings unavailable' }, 500)
       return json(route, state.settings)
     }
     if (p === '/api/settings' && method === 'PUT') {
+      if (settingsPutFailsLeft > 0) {
+        settingsPutFailsLeft--
+        return json(route, { detail: 'disk full while saving settings' }, 500)
+      }
       const patch = (body.settings ?? {}) as Record<string, unknown>
       Object.assign(state.settings, patch)
       return json(route, state.settings)
@@ -434,7 +441,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     if (p === '/api/models/download' && method === 'POST') {
       const id = String(body.model)
       const nextJobId = 70 + state.jobs.length
-      state.jobs.push({ id: nextJobId, type: 'download_model', payload: { model: id }, status: 'running', phase: 'Downloading', total: 1_700_000_000, processed: 120_000_000, error: null, created_at: '', updated_at: '' })
+      const label = MODEL_OPTIONS.find((m) => m.id === id)?.label ?? id
+      state.jobs.push({ id: nextJobId, type: 'download_model', payload: { model: id }, status: 'running', phase: 'downloading', phase_args: JSON.stringify({ label }), total: 1_700_000_000, processed: 120_000_000, error: null, created_at: '', updated_at: '' })
       return json(route, { status: 'queued', job_id: nextJobId })
     }
     if (p === '/api/models/delete' && method === 'POST') {
@@ -533,7 +541,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
   if (tauriBase) {
     await page.route(`${tauriBase}/**`, handler)
     await page.addInitScript(
-      (cfg: { base: string; baseDelay: number; tokenDelay: number }) => {
+      (cfg: { base: string; baseDelay: number; tokenDelay: number; pickFolderResult: string | null }) => {
         const started = Date.now()
         interface TauriInternals { invoke: (cmd: string, args?: unknown) => Promise<unknown> }
         const w = window as unknown as { __TAURI_INTERNALS__?: TauriInternals }
@@ -557,13 +565,15 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
               case 'plugin:opener|open_url':
               case 'plugin:opener|reveal_item_in_dir':
                 return Promise.resolve(null)
+              case 'plugin:dialog|open':
+                return Promise.resolve(cfg.pickFolderResult ?? null)
               default:
                 return Promise.reject(new Error('unexpected invoke: ' + cmd))
             }
           },
         }
       },
-      { base: tauriBase, baseDelay: opts.tauriBaseDelay ?? 1500, tokenDelay: opts.bootDelay ?? 0 },
+      { base: tauriBase, baseDelay: opts.tauriBaseDelay ?? 1500, tokenDelay: opts.bootDelay ?? 0, pickFolderResult: opts.pickFolderResult ?? null },
     )
   }
   return backend

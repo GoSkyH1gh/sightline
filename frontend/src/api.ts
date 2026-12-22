@@ -102,6 +102,7 @@ export interface Job {
   payload: JobPayload
   status: JobStatus
   phase: string
+  phase_args: string | null
   total: number
   processed: number
   error: string | null
@@ -193,6 +194,7 @@ export interface ModelJob {
   type: string
   status: JobStatus
   phase: string
+  phase_args: string | null
   total: number
   processed: number
   error?: string | null

@@ -81,7 +81,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                     <li key={j.id} className="index-pop-job">
                       <div className="index-pop-job-head">
                         <span className="index-pop-folder" title={folder}>{folderName || 'Job'}</span>
-                        <span className="index-pop-phase">{paused ? 'Paused' : phaseLabel(j.phase)}{j.total > 0 ? `, ${j.processed} of ${j.total}` : ''}</span>
+                        <span className="index-pop-phase">{paused ? 'Paused' : phaseLabel(j.phase, j.phase_args)}{j.total > 0 ? `, ${j.processed} of ${j.total}` : ''}</span>
                       </div>
                       <div
                         className={`progress-bar${pct === null ? ' indeterminate' : ''}`}

@@ -188,3 +188,55 @@ test('remove-folder button is two-step: a fast double-click sends no request, a 
   const calls = backend.state.requests.filter((r) => r.startsWith('POST /api/remove-folder'))
   expect(calls.length, 'exactly one removal request').toBe(1)
 })
+
+test('native folder picker: cancelling sends no request and shows no error', async ({ page }) => {
+  const backend = await installMock(page, { onboarded: false, tauri: true, tauriBaseDelay: 200, bootDelay: 100, pickFolderResult: null })
+  await page.goto('/')
+  const choose = page.getByRole('button', { name: 'Choose folders to index' })
+  await expect(choose).toBeVisible({ timeout: 20_000 })
+  await choose.click()
+  await page.waitForTimeout(600)
+  expect(sent(backend, 'POST /index'), 'cancel must not index anything').toBe(false)
+  await expect(page.getByText(/Folder picker failed/)).toHaveCount(0)
+  // choosing a model completes setup even if the picker is cancelled — the
+  // main view (with its empty-state guidance) takes over from there
+  await expect(page.getByRole('heading', { name: 'Your photos' })).toBeVisible({ timeout: 10_000 })
+})
+
+test('native folder picker: picking a folder posts /index with that exact path', async ({ page }) => {
+  const backend = await installMock(page, { onboarded: false, tauri: true, tauriBaseDelay: 200, bootDelay: 100, pickFolderResult: '/fixtures/picked' })
+  await page.goto('/')
+  const choose = page.getByRole('button', { name: 'Choose folders to index' })
+  await expect(choose).toBeVisible({ timeout: 20_000 })
+  await choose.click()
+  await expect.poll(() => sent(backend, 'POST /index'), 'index posted for the picked folder').toBe(true)
+  expect(backend.state.requests.find((r) => r.startsWith('POST /index'))).toContain('/fixtures/picked')
+})
+
+test('factory reset brings back first-run setup after the app reloads itself', async ({ page }) => {
+  const backend = await booted(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Storage & privacy', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  const factory = dialog.getByRole('button', { name: 'Reset everything' })
+  await factory.click()
+  expect(sent(backend, 'POST /api/factory-reset')).toBe(false)
+  await page.waitForTimeout(500)
+  await factory.click()
+  await expect.poll(() => sent(backend, 'POST /api/factory-reset'), 'factory reset posted after confirm').toBe(true)
+  // the mock flips onboarded back to false; the app reloads itself and must land on setup
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible({ timeout: 20_000 })
+})
+
+test('a failed settings save snaps the slider back to the stored value', async ({ page }) => {
+  await booted(page, { settingsPutFail: 1 })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const slider = page.getByRole('slider', { name: 'Near-duplicate sensitivity' })
+  await expect(slider).toHaveAttribute('aria-valuetext', '98 percent')
+  await slider.focus()
+  await page.keyboard.press('ArrowRight') // 0.98 -> 0.985; debounced save fires after 600 ms
+  await page.waitForTimeout(1500)
+  await expect(page.getByText(/Could not save settings/)).toBeVisible({ timeout: 10_000 })
+  await expect(slider, 'snaps back to the stored 0.98 after the failed save').toHaveAttribute('aria-valuetext', '98 percent')
+})

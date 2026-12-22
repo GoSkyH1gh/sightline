@@ -5,6 +5,7 @@ resumes automatically: at startup anything still 'running' is reset to
 'pending' and a single worker thread drains the queue FIFO.
 """
 
+import json
 import threading
 import time
 import traceback
@@ -29,7 +30,7 @@ def _friendly_error(e: Exception) -> str:
         return "A file or folder disappeared while it was being processed."
     if isinstance(e, OSError):
         return "A file or folder couldn't be accessed. Check it's still available."
-    return "The job failed. Details are in the app log (backend.log)."
+    return "The job failed. Details are in the app log."
 
 
 class JobQueue:
@@ -179,10 +180,15 @@ class JobQueue:
     # --- worker ---------------------------------------------------------------
 
     def progress(self, job_id: int, phase: Optional[str] = None,
-                 total: Optional[int] = None, processed: Optional[int] = None) -> None:
+                 total: Optional[int] = None, processed: Optional[int] = None,
+                 args: Optional[dict] = None) -> None:
         fields = {}
         if phase is not None:
             fields["phase"] = phase
+        if args is not None:
+            # structured detail for composed phases — the UI renders from
+            # these args, never by parsing English out of the phase string
+            fields["phase_args"] = json.dumps(args)
         if total is not None:
             fields["total"] = total
         if processed is not None:

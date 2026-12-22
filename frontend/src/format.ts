@@ -26,15 +26,20 @@ export const PHASE_LABELS: Record<string, string> = {
   cancelled: 'Cancelled',
 }
 
-export const phaseLabel = (phase: string): string => {
-  if (PHASE_LABELS[phase]) return PHASE_LABELS[phase]
-  // the backend composes a few phases at runtime — render them readably
-  // instead of showing raw internals like "done - 3 files skipped"
-  const skipped = /^done - ([0-9]+) files? skipped$/.exec(phase)
-  if (skipped) return `Done — ${skipped[1]} skipped`
-  const dl = /^Downloading (.+)$/.exec(phase)
-  if (dl) return `Downloading ${dl[1]}…`
-  return phase
+// Phase keys are machine-stable tokens; human detail comes from phase_args
+// (JSON on the job row) so nothing here parses English out of a phase string.
+export const phaseLabel = (phase: string, phaseArgs?: string | null): string => {
+  let args: Record<string, unknown> | null = null
+  if (phaseArgs) {
+    try { args = JSON.parse(phaseArgs) as Record<string, unknown> } catch { args = null }
+  }
+  if (phase === 'done' && args && typeof args.skipped === 'number' && args.skipped > 0) {
+    return `Done — ${args.skipped} skipped`
+  }
+  if (phase === 'downloading' && args && typeof args.label === 'string') {
+    return `Downloading ${args.label}…`
+  }
+  return PHASE_LABELS[phase] ?? phase
 }
 
 export function monthLabel(ym: string): string {

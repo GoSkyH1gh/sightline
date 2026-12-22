@@ -171,8 +171,11 @@ export default function Settings({
   const [storageDismissed, setStorageDismissed] = useState(false)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(() => { setBatchInput(String(settings?.batch_size ?? 200)) }, [settings?.batch_size])
-  useEffect(() => { setThreshold(settings?.near_dup_threshold ?? 0.97) }, [settings?.near_dup_threshold])
+  // keyed on the settings OBJECT, not the primitive: a failed save's server
+  // resync replaces the object with unchanged values and must still snap
+  // these inputs back (while typing, the object identity is stable, so no clobber)
+  useEffect(() => { setBatchInput(String(settings?.batch_size ?? 200)) }, [settings])
+  useEffect(() => { setThreshold(settings?.near_dup_threshold ?? 0.97) }, [settings])
 
   const thresholdRef = useRef(threshold)
   useEffect(() => { thresholdRef.current = threshold }, [threshold])
@@ -411,7 +414,7 @@ export default function Settings({
                             <div style={pct === null ? undefined : { width: `${pct}%` }} />
                           </div>
                           <span className="model-card-phase">
-                            {phaseLabel(activeJob.phase)}{activeJob.total > 0 ? `, ${fmtBytes(activeJob.processed)} of ${fmtBytes(activeJob.total)}` : ''}
+                            {phaseLabel(activeJob.phase, activeJob.phase_args)}{activeJob.total > 0 ? `, ${fmtBytes(activeJob.processed)} of ${fmtBytes(activeJob.total)}` : ''}
                           </span>
                         </div>
                       )}

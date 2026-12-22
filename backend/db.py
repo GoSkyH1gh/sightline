@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     payload TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',  -- pending | running | done | failed | cancelled
     phase TEXT NOT NULL DEFAULT 'queued',
+    phase_args TEXT,  -- JSON detail for composed phases (never parse the English phase string)
     total INTEGER NOT NULL DEFAULT 0,
     processed INTEGER NOT NULL DEFAULT 0,
     error TEXT,
@@ -112,7 +113,7 @@ FILE_COLUMNS_LITE = (
 # not reach the SQL parser (asserts vanish under python -O)
 _FILE_COLUMNS_SET = {c.strip() for c in FILE_COLUMNS.split(",")}
 _FILE_COLUMNS_LITE_SET = {c.strip() for c in FILE_COLUMNS_LITE.split(",")}
-_JOB_COLUMNS_SET = {"id", "type", "payload", "status", "phase", "total", "processed",
+_JOB_COLUMNS_SET = {"id", "type", "payload", "status", "phase", "phase_args", "total", "processed",
                     "error", "created_at", "updated_at"}
 
 
@@ -190,6 +191,9 @@ class Database:
         # "hidden" and invisible to table_info, which made this check re-run the
         # ALTER on every boot for existing databases -> "duplicate column name"
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_xinfo(files)").fetchall()}
+        jcols = {r["name"] for r in self.conn.execute("PRAGMA table_xinfo(jobs)").fetchall()}
+        if "phase_args" not in jcols:
+            self.conn.execute("ALTER TABLE jobs ADD COLUMN phase_args TEXT")
         if "kind" not in cols:
             self.conn.execute("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT 'image'")
         if "pages" not in cols:

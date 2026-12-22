@@ -943,6 +943,9 @@ export default function App() {
       if (!opts.silent) toast.success('Settings saved.')
     } catch (e) {
       toast.error(`Could not save settings: ${(e as Error).message}`)
+      // resync from the server so controls with local state snap back to the stored value
+      const fresh = await api.getSettings().catch(() => null)
+      if (fresh && seq === settingsSeqRef.current) setSettings(fresh)
     }
   }, [])
 

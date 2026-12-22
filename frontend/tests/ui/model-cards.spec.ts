@@ -55,8 +55,8 @@ test('state: not downloaded shows only Download', async ({ page }) => {
 test('state: downloading shows progress and Cancel, never Download', async ({ page }) => {
   const mock = await installMock(page, {
     onboarded: true,
-    models: [modelInfo('clip-ViT-B-32', { job: { id: 5, type: 'download_model', status: 'running', phase: 'Downloading', total: 350_000_000, processed: 120_000_000 } })],
-    jobs: [{ id: 5, type: 'download_model', payload: { model: 'clip-ViT-B-32' }, status: 'running', phase: 'Downloading', total: 350_000_000, processed: 120_000_000, error: null, created_at: '', updated_at: '' }],
+    models: [modelInfo('clip-ViT-B-32', { job: { id: 5, type: 'download_model', status: 'running', phase: 'downloading', phase_args: JSON.stringify({ label: 'Fast' }), total: 350_000_000, processed: 120_000_000 } })],
+    jobs: [{ id: 5, type: 'download_model', payload: { model: 'clip-ViT-B-32' }, status: 'running', phase: 'downloading', phase_args: JSON.stringify({ label: 'Fast' }), total: 350_000_000, processed: 120_000_000, error: null, created_at: '', updated_at: '' }],
   })
   mock.state.models.active = 'clip-ViT-L-14'
   mock.state.settings.model = 'clip-ViT-L-14'
@@ -68,6 +68,8 @@ test('state: downloading shows progress and Cancel, never Download', async ({ pa
   await expect(page.locator('.model-card').first()).toBeVisible({ timeout: 15_000 })
   const c = card(page, 'clip-ViT-B-32')
   await expect(c.getByRole('progressbar')).toBeVisible()
+  // phase text renders from structured phase_args, not a parsed English string
+  await expect(c).toContainText('Downloading Fast')
   expect(await actionNames(page, 'clip-ViT-B-32')).toEqual(['Cancel'])
 })
 
