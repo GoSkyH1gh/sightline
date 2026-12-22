@@ -322,3 +322,42 @@ def test_upload_limit_middleware_rejects_oversized_content_length(dev_client):
     assert small.status_code == 500  # passed through to the app
     get = asyncio.run(mw.dispatch(Request({**scope_with("99999999"), "method": "GET"}), unreachable))
     assert get.status_code == 500  # GETs are not body-limited
+
+
+def test_root_requires_token(dev_client):
+    # "/" used to be an unauthenticated fingerprint oracle (sec22 LOW)
+    c, main, _ = dev_client
+    assert c.get("/").status_code == 401
+    r = c.get("/", headers=_auth(main))
+    assert r.status_code == 200
+
+
+def test_search_query_length_capped(dev_client):
+    # sec22 HIGH: an unbounded query exploded the FTS5 OR-expression and froze
+    # the whole process for minutes
+    c, main, _ = dev_client
+    r = c.post("/search", json={"query": "x" * 600}, headers=_auth(main))
+    assert r.status_code == 422
+    r = c.post("/search", json={"query": "x" * 512}, headers=_auth(main))
+    assert r.status_code in (200, 400)  # 400 = nothing indexed yet; not 422/500
+
+
+def test_fts_query_caps_tokens(dev_client):
+    _, main, _ = dev_client
+    expr = main.db.fts_query(" ".join("w%d" % i for i in range(200)))
+    assert expr is not None
+    assert expr.count(" OR ") <= 32
+
+
+def test_index_refuses_unc_path(dev_client):
+    # sec22 MED: UNC paths would open an SMB session to a remote host
+    c, main, _ = dev_client
+    r = c.post("/index", json={"folder_path": "\\\\nonexistent-host-xyz\\share"}, headers=_auth(main))
+    assert r.status_code == 400
+    assert "Network" in r.json()["detail"]
+
+
+def test_render_width_quantized(dev_client):
+    _, main, _ = dev_client
+    for w, want in ((1400, 1400), (1450, 1400), (201, 200), (99999, 2400), (0, 200)):
+        assert main._quantize_width(w) == want

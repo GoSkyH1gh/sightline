@@ -565,7 +565,7 @@ def test_unc_path_rejected_cleanly_not_500(dev):
     h = _auth(main)
     r = c.post("/index", json={"folder_path": r"\\nonexistent-host-xyz\share\photos"}, headers=h)
     assert r.status_code == 400, (r.status_code, r.text)
-    assert "Invalid folder path" in r.json()["detail"]
+    assert "Network folders" in r.json()["detail"]  # sec22: explicit UNC rejection, still a clean 400
 
 
 def test_compact_during_concurrent_searches_stays_healthy(dev, photo_folder):

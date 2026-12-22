@@ -1081,6 +1081,7 @@ class ImageIndexer:
                folder_filters: Optional[List[str]] = None) -> List[dict]:
         if not self.is_indexed():
             raise ValueError("Nothing is indexed yet. Add a folder to start.")
+        query = query[:512]  # defense in depth: huge queries explode FTS/regex (sec22)
         # re-typing the same query (debounce, filter tweaks) would re-encode for
         # nothing; keep a small LRU of query embeddings
         with self._model_lock:

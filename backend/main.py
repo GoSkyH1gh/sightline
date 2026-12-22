@@ -112,7 +112,7 @@ def _checked_source(path_str: str) -> Optional[Path]:
         return None
 
 
-PUBLIC_PATHS = {"/"}
+PUBLIC_PATHS: set = set()  # "/" is token-gated too: unauthenticated it fingerprints the app (sec22)
 if DEV_MODE:
     PUBLIC_PATHS |= {"/dev/token", "/docs", "/openapi.json"}
 
@@ -164,6 +164,13 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # bound concurrent upload decodes: a 60 MP image allocates ~180 MB, and the
 # default to_thread pool has ~40 threads (~7 GB worst case)
 _decode_sem = asyncio.Semaphore(4)
+# bound concurrent pypdfium renders: each can take seconds and real RAM (sec22)
+_render_sem = asyncio.Semaphore(2)
+
+
+def _quantize_width(width: int) -> int:
+    """Snap render widths to 200 px steps so the page x width cache stays bounded."""
+    return 200 * max(1, min(12, round(width / 200)))
 
 
 class UploadLimitMiddleware(BaseHTTPMiddleware):
@@ -203,7 +210,7 @@ class IndexRequest(BaseModel):
 
 
 class SearchRequest(BaseModel):
-    query: str
+    query: str = Field(max_length=512)  # a huge query explodes the FTS5 OR-expression (sec22 HIGH)
     top_k: int = Field(default=20, ge=1, le=1000)
     use_hybrid: bool = True
     folder_paths: Optional[List[str]] = None
@@ -546,6 +553,9 @@ async def dev_token():
 async def index_folder(request: IndexRequest):
     """Enqueue an incremental index job for a folder (resumable, non-blocking)."""
     folder = Path(request.folder_path).resolve()
+    if str(folder).startswith("\\") or folder.drive.startswith("\\"):
+        # UNC path: indexing it would open an SMB session to a remote host (sec22 MED)
+        raise HTTPException(status_code=400, detail="Network folders aren't supported")
     if not folder.exists() or not folder.is_dir():
         raise HTTPException(status_code=400, detail="Invalid folder path")
     try:
@@ -1027,13 +1037,15 @@ async def render_page(path: str, page: int = 1, width: int = 1200):
     if src is None:
         raise HTTPException(status_code=404, detail="Source file no longer exists")
     page = max(1, min(page, row["pages"] or 1))
-    width = max(200, min(width, 2400))
+    width = _quantize_width(width)
     cache = DATA_DIR / "thumbs" / f"{row['hash']}_p{page}_{width}.jpg"
     if not cache.exists():
         try:
             # render in a worker thread: a large page can take seconds and must
-            # not freeze every other API call
-            await asyncio.to_thread(_render_pdf_page, str(src), page, width, cache)
+            # not freeze every other API call; the semaphore bounds how many
+            # renders run at once
+            async with _render_sem:
+                await asyncio.to_thread(_render_pdf_page, str(src), page, width, cache)
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="Source file no longer exists")
         except Exception as e:

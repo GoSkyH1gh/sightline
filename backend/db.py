@@ -524,6 +524,7 @@ class Database:
         tokens = re.findall(r"[\w]+", query, re.UNICODE)
         if not tokens:
             return None
+        tokens = tokens[:32]  # bound the OR expression: a huge query explodes FTS5 MATCH (sec22)
         return " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
 
     def fts_search(self, query: str, limit: int = 2000) -> dict[int, float]:
