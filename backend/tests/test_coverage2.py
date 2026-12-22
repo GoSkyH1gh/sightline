@@ -421,3 +421,48 @@ def test_index_job_clean_run_keeps_done_phase(dev, tmp_path):
     job = _index_folder(c, h, folder)
     assert job["status"] == "done"
     assert job["phase"] == "done", job["phase"]
+
+
+def test_pdf_text_extraction_is_capped(indexer, tmp_path, monkeypatch):
+    """A crafted PDF with a huge page count must not stall the worker: text
+    extraction runs over at most MAX_PDF_TEXT_PAGES pages."""
+    import pypdfium2
+    from indexer import ImageIndexer
+
+    calls = {"n": 0}
+    RealDoc = pypdfium2.PdfDocument
+
+    class CountingDoc:
+        def __init__(self, *a, **k):
+            self._d = RealDoc(*a, **k)
+        def __len__(self):
+            return len(self._d)
+        def __getitem__(self, i):
+            calls["n"] += 1
+            return self._d[i]
+        def get_metadata_dict(self):
+            return {}
+        def close(self):
+            self._d.close()
+
+    monkeypatch.setattr(pypdfium2, "PdfDocument", CountingDoc)
+    monkeypatch.setattr(ImageIndexer, "MAX_PDF_TEXT_PAGES", 2)
+
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    d = RealDoc.new()
+    for _ in range(20):
+        d.new_page(200, 200)
+    pdf_path = folder / "many.pdf"
+    import io as _io
+    buf = _io.BytesIO()
+    d.save(buf)
+    pdf_path.write_bytes(buf.getvalue())
+
+    indexer.index_folder(folder, None, None)
+    row = indexer.db.get_file_by_path(str(pdf_path))
+    assert row is not None
+    # capped: 1 size probe + 2 text pages + 2 doc[i] calls per rendered page;
+    # uncapped would additionally walk all 20 text pages
+    assert calls["n"] <= 1 + 2 + 2 * indexer.MAX_PDF_PAGES_EMBED, calls
+    assert calls["n"] < 1 + 20 + 2 * indexer.MAX_PDF_PAGES_EMBED, calls

@@ -1,5 +1,5 @@
 [project]
-name = "supa-search-backend"
+name = "sightline-backend"
 version = "0.1.0"
 description = "Sightline - Local Image Intelligence with CLIP and OCR"
 readme = "README.md"

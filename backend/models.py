@@ -86,7 +86,8 @@ class CLIPModel(EmbeddingModel):
     """CLIP model using the sentence-transformers ONNX backend.
 
     Execution provider is chosen automatically from what onnxruntime has
-    available (DirectML on AMD Windows, CUDA on NVIDIA, CPU otherwise).
+    available (DirectML on Windows GPUs, CPU otherwise — the shipped wheel
+    is onnxruntime-directml, so no CUDA provider is present).
     On first run the model is auto-exported to ONNX and cached locally;
     subsequent runs load from cache instantly.
     """

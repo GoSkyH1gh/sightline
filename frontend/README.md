@@ -2,8 +2,8 @@
 
 React 19 + TypeScript (strict, no `any`) + Vite. The UI talks to the local
 backend over HTTP on `127.0.0.1` with a per-launch bearer token; there is no
-bundler magic and no framework-specific state library — state lives in a few
-small modules under `src/` (`api.ts`, `store.ts`, `format.ts`, ...).
+bundler magic and no state library — app state lives in `App.tsx` (plain
+`useState`) with small modules under `src/` (`api.ts`, `format.ts`, ...).
 
 ## Layout
 
@@ -11,20 +11,25 @@ small modules under `src/` (`api.ts`, `store.ts`, `format.ts`, ...).
 src/
   App.tsx         boot gate: waits for the embedded backend, then onboarding or the app
   api.ts          typed API client (fetch wrapper, token, boot-id handshake)
-  components/     Titlebar, Grid, Viewer, Settings, Onboarding, overlays, ...
+  components/     Titlebar, PhotoGrid, Lightbox, Settings, States, Duplicates,
+                  DocumentView, SearchBar, SearchFilters, Select, ContextMenu,
+                  Thumb, ErrorBanner, ...
   format.ts       shared formatting + indexing phase labels
-  store.ts        app state (folders, results, jobs, settings, boot status)
+  theme.ts, useModal.ts, ErrorBoundary.tsx, styles.css, licenses.json
 tests/ui/         Playwright specs against a mocked backend (tests/ui/mockApi.ts)
 ```
 
 ## Commands
 
 ```bash
-pnpm dev         # Vite dev server (expects the backend on 127.0.0.1:8000, or SIGHTLINE_DEV mock)
+pnpm dev         # Vite on :5173; talks to VITE_API_URL || http://127.0.0.1:8000 and fetches
+                 # the token from /dev/token (backend needs SIGHTLINE_DEV=1 — see start.bat)
 pnpm typecheck   # tsc --noEmit
 pnpm lint        # eslint
 pnpm build       # production bundle into dist/ (bundled into the Tauri app)
 pnpm ui:check    # Playwright UI suite: mocked backend + generated fixtures, no real photos
+pnpm ui:fixtures # regenerate tests/fixtures via scripts/gen_fixtures.py
+pnpm ui:shots    # UI_SHOTS=1 playwright test: record screenshots of fixture states
 ```
 
 The UI suite (`pnpm ui:check`) drives the real app in a browser against a mocked

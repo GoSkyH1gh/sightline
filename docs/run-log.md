@@ -252,3 +252,14 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - A5 decision: PIL MAX_IMAGE_PIXELS stays the decode-bomb guard; skip count covers reporting. Logged in docs/decisions.md.
 - Flake fix: hw-cache concurrent-refresh test failed once in full suite (Windows sharing violation on os.replace can drop the cache write); _write_hw_cache now retries replace ~6x with backoff. Full suite after fix: 111 passed + 1 skip.
 - Gates: pytest 111+1, ui:check 170/170, typecheck/lint/build clean, cargo check debug+release clean, embed_smoke debug+release OK.
+
+## 2026-12-22 03:25 — round 16: security audit fixes + docs accuracy
+
+Fresh-lens audits (subagents audit-sec16, audit-docs16, read-only). Security fixes:
+- HIGH-ish (defense-in-depth): _checked_source's resolve-and-compare was a tautology (resolve(x)==resolve(x)) — a junction/symlink swapped into any PARENT component redirected served bytes. Now compares normcase(resolve(p)) against the stored already-resolved path (_reparse_swapped), used by /image, /api/thumb, /api/render, /api/search-similar AND /api/trash before recycling. Regression test with a real mklink /J parent swap: /image 404s, trash refuses, target untouched.
+- /index now also refuses EXISTING SUBDIRS of the data dir (thumbs/ etc.), not just the dir + ancestors; test pins it.
+- Upload hardening: UploadLimitMiddleware rejects Content-Length > 25 MB + 1 MB slack with 413 BEFORE multipart spooling; concurrent decodes bounded by asyncio.Semaphore(4) (60 MP decode ~180 MB x 40 threads was ~7 GB worst case). Middleware unit test (413 on big CL, passthrough on small/GET).
+- PDF page-count lie: text extraction capped at MAX_PDF_TEXT_PAGES=10_000 (render already capped at 3); test with a 20-page PDF + spy proves the cap fires.
+- Accepted/documented: unverified faiss.read_index (same trust boundary as the data dir itself), dev-mode /dev/token surface (release never sets SIGHTLINE_DEV), token-holder info exposure in /api/jobs + /status + /api/storage.
+- 4 new security/coverage tests. Docs accuracy (audit-docs16): README token-on-disk claim, ONNX provider claim (no CUDA shipped), tombstone threshold 10%->20%+1000 floor, 4-step build comment, API table (+ /status, /dev/token, /api/jobs/{id}/..., /api/remove-file, show-in-folder/reveal-data-dir), pytest invocation aligned to AGENTS.md, new env-var table (13 SIGHTLINE_* vars), embed_smoke qualified as fake-model; main.py + models.py docstrings; frontend/README layout (store.ts gone, real component list) + commands (+ ui:fixtures/ui:shots, /dev/token note); backend/README expanded; pyproject renamed supa-search-backend -> sightline-backend (uv lock updated); decisions.md corrected (60 MP cap is in code, CSP localhost, data-dir subdir + reparse controls).
+- Gates: pytest 115 passed + 1 skip, ui:check 170/170, typecheck/lint/build clean, cargo debug+release clean, embed_smoke debug+release OK.

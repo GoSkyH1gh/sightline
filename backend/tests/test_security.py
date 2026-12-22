@@ -241,3 +241,84 @@ def test_checked_source_unit(dev_client, tmp_path):
     except OSError:
         return  # symlink privilege not available; integration test covers skip too
     assert main._checked_source(str(link)) is None
+
+
+# ------------------------------------------------- round 16: reparse-point swaps
+
+def test_index_refuses_existing_data_dir_subdir(dev_client, tmp_path):
+    """The data-dir guard must also refuse existing SUBDIRS (e.g. thumbs/),
+    not just the data dir itself and its ancestors."""
+    c, main, _ = dev_client
+    h = _auth(main)
+    data_dir = tmp_path / "index_data"
+    thumbs = data_dir / "thumbs"
+    thumbs.mkdir(parents=True, exist_ok=True)  # boot already creates it
+    r = c.post("/index", json={"folder_path": str(thumbs)}, headers=h)
+    assert r.status_code == 400, r.text
+
+
+def _make_junction(link: Path, target: Path):
+    """mklink /J needs no admin (unlike os.symlink); returns False if unavailable."""
+    import subprocess
+    r = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                       capture_output=True, text=True)
+    return r.returncode == 0 and link.is_dir()
+
+
+def test_image_and_trash_refuse_parent_junction_swap(dev_client, tmp_path):
+    """Replacing an indexed file's PARENT dir with a junction must not make
+    /image serve the junction target's bytes, nor /api/trash recycle it."""
+    c, main, _ = dev_client
+    h = _auth(main)
+    folder = tmp_path / "photos"
+    folder.mkdir()
+    img = make_image(folder / "a.jpg")
+    r = c.post("/index", json={"folder_path": str(folder)}, headers=h)
+    _wait_job(c, h, r.json()["job_id"])
+    assert c.get("/image", params={"path": str(img)}, headers=h).status_code == 200
+
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    secret_img = evil / "a.jpg"
+    secret_img.write_bytes(b"SECRET-JUNCTION-CONTENT")
+    moved = tmp_path / "photos-moved"
+    os.rename(folder, moved)
+    if not _make_junction(folder, evil):
+        pytest.skip("junctions not available on this system")
+
+    r = c.get("/image", params={"path": str(img)}, headers=h)
+    assert r.status_code == 404
+    assert b"SECRET-JUNCTION-CONTENT" not in r.content
+    # the serve-time guard itself detects the parent-dir swap (not just the DB lookup)
+    assert main._checked_source(str(img)) is None
+
+    r = c.post("/api/trash", json={"paths": [str(img)]}, headers=h)
+    body = r.json()
+    assert body["failed"], body  # refused, not recycled
+    assert secret_img.exists()    # the junction target was not touched
+    # the DB row is kept so the user can still see/remove it deliberately
+    assert main.db.id_hash_by_path(str(img)) is not None
+
+
+def test_upload_limit_middleware_rejects_oversized_content_length(dev_client):
+    """A huge Content-Length is rejected with 413 before the body is parsed."""
+    import asyncio
+    import main as m
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    async def unreachable(request):
+        return Response("app reached", status_code=500)
+
+    mw = m.UploadLimitMiddleware(app=lambda scope, receive, send: None)
+
+    def scope_with(cl: str):
+        return {"type": "http", "method": "POST", "path": "/api/search-image",
+                "headers": [(b"content-length", cl.encode())], "query_string": b""}
+
+    big = asyncio.run(mw.dispatch(Request(scope_with(str(30 * 1024 * 1024))), unreachable))
+    assert big.status_code == 413
+    small = asyncio.run(mw.dispatch(Request(scope_with("1024")), unreachable))
+    assert small.status_code == 500  # passed through to the app
+    get = asyncio.run(mw.dispatch(Request({**scope_with("99999999"), "method": "GET"}), unreachable))
+    assert get.status_code == 500  # GETs are not body-limited

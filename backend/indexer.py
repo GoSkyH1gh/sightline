@@ -41,7 +41,9 @@ class ImageIndexer:
     BATCH_SIZE = 200
     HNSW_M = 32
     NEAR_DUP_THRESHOLD = 0.97
-    MAX_PDF_PAGES_EMBED = 3     # pages rendered for embedding/OCR; text covers all pages
+    MAX_PDF_PAGES_EMBED = 3     # pages rendered for embedding/OCR
+    MAX_PDF_TEXT_PAGES = 10_000  # text-extraction cap: a crafted PDF can declare
+                                # a huge page count and stall the single worker
     MAX_DOC_TEXT_CHARS = 200_000
 
     @classmethod
@@ -809,7 +811,8 @@ class ImageIndexer:
             pages = len(doc)
             size = doc[0].get_size() if pages else None  # (width, height) in points
             text_parts, total = [], 0
-            for i in range(pages):
+            text_pages = min(pages, self.MAX_PDF_TEXT_PAGES)
+            for i in range(text_pages):
                 if i % 10 == 0:
                     self._check_cancel(queue, job_id)
                 tp = doc[i].get_textpage()

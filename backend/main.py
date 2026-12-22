@@ -1,9 +1,10 @@
 """Sightline API.
 
 Local-first: binds to 127.0.0.1 by default and requires a per-launch bearer
-token (written to index_data/.token, mode 0600) so nothing on the network can
-reach the index. In dev mode (SIGHTLINE_DEV=1) the token is also exposed at
-/dev/token for the Vite dev server.
+token so nothing on the network can reach the index. The standalone server
+writes the token to index_data/.token (mode 0600); the embedded desktop app
+(SIGHTLINE_EMBED=1) never writes it to disk. In dev mode (SIGHTLINE_DEV=1)
+the token is also exposed at /dev/token for the Vite dev server.
 """
 
 import json
@@ -24,6 +25,7 @@ if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
 from fastapi import FastAPI, HTTPException, Request, UploadFile, File, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -83,15 +85,27 @@ def _decode_image(content: bytes):
     return Image.open(io.BytesIO(content)).convert("RGB")
 
 
+def _reparse_swapped(p: Path) -> bool:
+    """True if resolving p yields a different path. Indexed paths are stored
+    fully resolved, so any difference means a symlink/junction was swapped
+    into the chain after indexing (TOCTOU). normcase so drive-letter/case
+    spelling alone never trips it."""
+    try:
+        return os.path.normcase(str(p.resolve())) != os.path.normcase(str(p))
+    except OSError:
+        return True
+
+
 def _checked_source(path_str: str) -> Optional[Path]:
-    """Re-validate an indexed path at serve time: refuse symlinks and paths
-    whose resolution changed since indexing (symlink/TOCTOU swap)."""
+    """Re-validate an indexed path at serve time: refuse paths whose
+    resolution changed since indexing (symlink/junction swap anywhere
+    in the chain, not just the leaf)."""
     try:
         p = Path(path_str)
-        if p.is_symlink():
+        if _reparse_swapped(p):
             return None
         resolved = p.resolve()
-        if str(resolved) != _norm_path(path_str) or not resolved.is_file():
+        if not resolved.is_file():
             return None
         return resolved
     except OSError:
@@ -145,6 +159,31 @@ _ALLOWED_HOSTS = ["127.0.0.1", "localhost", "tauri.localhost"]
 if DEV_MODE:
     _ALLOWED_HOSTS += ["testserver"]
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=_ALLOWED_HOSTS)
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+# bound concurrent upload decodes: a 60 MP image allocates ~180 MB, and the
+# default to_thread pool has ~40 threads (~7 GB worst case)
+_decode_sem = asyncio.Semaphore(4)
+
+
+class UploadLimitMiddleware(BaseHTTPMiddleware):
+    """Reject oversized bodies on Content-Length alone, before Starlette's
+    multipart parser spools the whole request to a temp file."""
+    async def dispatch(self, request, call_next):
+        if request.method in ("POST", "PUT", "PATCH"):
+            cl = request.headers.get("content-length")
+            if cl is not None:
+                try:
+                    # +1 MB slack for multipart boundary/headers; the endpoint
+                    # still enforces the exact 25 MB on the file content itself
+                    if int(cl) > MAX_UPLOAD_BYTES + 1024 * 1024:
+                        return JSONResponse(
+                            {"detail": "Upload too large (max 25 MB)"}, status_code=413)
+                except ValueError:
+                    pass
+        return await call_next(request)
+
+app.add_middleware(UploadLimitMiddleware)
 
 
 # Global state
@@ -505,7 +544,8 @@ async def index_folder(request: IndexRequest):
         data_resolved = DATA_DIR.resolve()
     except OSError:
         data_resolved = DATA_DIR
-    if folder == data_resolved or data_resolved.is_relative_to(folder):
+    if (folder == data_resolved or data_resolved.is_relative_to(folder)
+            or folder.is_relative_to(data_resolved)):
         raise HTTPException(status_code=400, detail="Sightline can't index its own data folder")
     # register the folder right away: remove-folder 404s on the folders table,
     # and without this an add-then-instantly-remove would 404 while the index
@@ -861,16 +901,16 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, 
                           folder_paths: Optional[List[str]] = None):
     if not indexer.is_indexed():
         raise HTTPException(status_code=400, detail="No images indexed yet")
-    MAX_UPLOAD = 25 * 1024 * 1024
-    content = await file.read(MAX_UPLOAD + 1)
-    if len(content) > MAX_UPLOAD:
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Image too large (max 25 MB)")
     if not content:
         raise HTTPException(status_code=400, detail="Empty upload")
     try:
         # decode off the event loop: a 60 MP image allocates ~180 MB and would
         # freeze every other API call for seconds
-        image = await asyncio.to_thread(_decode_image, content)
+        async with _decode_sem:
+            image = await asyncio.to_thread(_decode_image, content)
     except Exception:
         raise HTTPException(status_code=400, detail="That file is not a readable image")
     try:
@@ -1164,8 +1204,12 @@ def _trash_files_sync(paths: list) -> dict:
             failed.append({"path": str(path), "error": "Not an indexed file"})
             continue
         try:
-            # recycle the canonical DB path, not the client-supplied spelling
-            outcome = _recycle_or_delete(Path(row["path"]))
+            # recycle the canonical DB path, not the client-supplied spelling;
+            # refuse if a symlink/junction swap changed what that path resolves to
+            canonical = Path(row["path"])
+            if _reparse_swapped(canonical):
+                raise RuntimeError("path changed on disk since indexing")
+            outcome = _recycle_or_delete(canonical)
             rows.append(row)
             removed.append(str(path))
             if outcome == "deleted":
