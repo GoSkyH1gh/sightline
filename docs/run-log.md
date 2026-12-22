@@ -238,3 +238,9 @@ filters identity fix. ui:check 101/101, typecheck/lint/build clean.
 - dragstart prevented app-wide (draggable elements excepted). Pin: defaultPrevented test.
 - i18n: no extraction layer exists (~340 literals); terminology split (photos/library/files/index) + locale assumptions logged to docs/vision-questions.md instead of churning copy overnight.
 - Gates: ui:check 165/165, typecheck/lint/build, cargo debug+release clean, embed_smoke debug OK, release running.
+
+## 2026-12-22 02:50 — GPU detection hardening (user's original RX 9070 XT report)
+- _ps_json now tries pwsh after powershell and passes -ExecutionPolicy Bypass (some systems only have PS7 or block scripts).
+- Registry query no longer drops adapters with empty qwMemorySize (emits vram=0 so the card is at least known).
+- _gpu merges CIM + registry + dxdiag by normalized adapter name (strip vendor prefix/(TM)/(R), repeated) — previously 'AMD Radeon (TM) RX 9070 XT' vs 'Radeon RX 9070 XT' created duplicate entries and the real 16 GB VRAM could be lost; dxdiag fallback still fires when best <= 4 GB. Adapter with known name but 0 VRAM is now reported instead of None.
+- 4 tests in test_coverage2.py. pytest 101 passed + 1 skip.
