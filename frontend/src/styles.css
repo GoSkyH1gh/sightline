@@ -263,6 +263,7 @@ input, select { font: inherit; color: inherit; }
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-height: 24px;  /* WCAG 2.5.8 pointer-target floor */
   color: var(--text-2);
   font-size: 12.5px;
   user-select: none;
@@ -893,7 +894,7 @@ input, select { font: inherit; color: inherit; }
   --text-2: #4b505c;
   --text-3: #5f6470;
   --accent: #9a6b00;
-  --accent-hover: #b07d00;
+  --accent-hover: #8a5f00;  /* white on this is ~5.9:1; #b07d00 hover was 3.63:1 (AA fail) */
   --accent-text: #7a5200;
   --accent-ink: #ffffff;
   --danger: #c23a32;

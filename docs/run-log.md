@@ -263,3 +263,15 @@ Fresh-lens audits (subagents audit-sec16, audit-docs16, read-only). Security fix
 - Accepted/documented: unverified faiss.read_index (same trust boundary as the data dir itself), dev-mode /dev/token surface (release never sets SIGHTLINE_DEV), token-holder info exposure in /api/jobs + /status + /api/storage.
 - 4 new security/coverage tests. Docs accuracy (audit-docs16): README token-on-disk claim, ONNX provider claim (no CUDA shipped), tombstone threshold 10%->20%+1000 floor, 4-step build comment, API table (+ /status, /dev/token, /api/jobs/{id}/..., /api/remove-file, show-in-folder/reveal-data-dir), pytest invocation aligned to AGENTS.md, new env-var table (13 SIGHTLINE_* vars), embed_smoke qualified as fake-model; main.py + models.py docstrings; frontend/README layout (store.ts gone, real component list) + commands (+ ui:fixtures/ui:shots, /dev/token note); backend/README expanded; pyproject renamed supa-search-backend -> sightline-backend (uv lock updated); decisions.md corrected (60 MP cap is in code, CSP localhost, data-dir subdir + reparse controls).
 - Gates: pytest 115 passed + 1 skip, ui:check 170/170, typecheck/lint/build clean, cargo debug+release clean, embed_smoke debug+release OK.
+
+## 2026-12-22 03:50 — round 17a: accessibility deep-dive fixes (audit-a11y17)
+
+- Focus trap leak fixed: Tab/Shift+Tab while the dialog ROOT is focused now wraps inside the modal (useModal.ts); pin in focus.spec (was: focus escaped to the grid behind the overlay).
+- Light-theme primary-button hover contrast: --accent-hover #b07d00 -> #8a5f00 (white on it ~5.9:1; was 3.63:1 AA fail). Pin: a11y.spec hover contrast test, both themes, base+hover >= 4.5:1.
+- Document viewer extracted-text panel: tabIndex=0 + role=region + aria-label, included in the Tab cycle, and its own onKeyDown scroll keys (global handlers could eat PageDown/arrows) — keyboard-only users can now scroll long OCR text. Pin: a11y.spec (focus + PageDown scrolls).
+- Fullscreen boot/onboarding/backend-down screens now use h1 (were h2 with no h1 anywhere); in-shell empty states stay h2 under the shell h1. Pin: a11y.spec single-h1 assertions on boot + onboarding.
+- Indexing status announced: visually-hidden role=status live region next to the status button (not inside — avoids duplicating visible text) + progressbar aria-valuetext "N of M files, P percent". Pin: a11y.spec.
+- Re-index folder buttons get per-folder names ("Re-index folder: photos", label-in-name safe). Pin: a11y.spec.
+- Switch hit area min-height 24px (WCAG 2.5.8). Pin: a11y.spec.
+- Misc: app live region role=status; slider aria-valuetext "N percent"; batch-size error wired via aria-describedby; Filters button name "Filters, N active" + popover aria-controls/id.
+- Gates: ui:check 177/177 (7 new pins), typecheck/lint/build clean.

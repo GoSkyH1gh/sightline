@@ -76,6 +76,8 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
         className={`btn btn-sm filters-btn ${activeCount > 0 ? 'has-active' : ''}`}
         aria-expanded={open}
         aria-haspopup="dialog"
+        aria-controls={open ? 'filters-pop' : undefined}
+        aria-label={activeCount > 0 ? `Filters, ${activeCount} active` : undefined}
         onClick={() => setOpen((o) => !o)}
       >
         <SlidersHorizontal size={13} />
@@ -85,6 +87,7 @@ export default function SearchFilters({ folders, months, value, onChange }: Sear
 
       {open && (
         <div
+          id="filters-pop"
           className="filters-pop"
           role="dialog"
           aria-label="Search filters"

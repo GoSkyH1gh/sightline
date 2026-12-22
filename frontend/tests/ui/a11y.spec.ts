@@ -235,3 +235,106 @@ test('Settings toggles expose their visible label in the accessible name and are
     }
   }
 })
+
+
+// ---------------------------------------------------------------- round 17 pins
+
+test('document viewer: extracted-text panel is keyboard-focusable and scrollable', async ({ page }) => {
+  await installMock(page, { onboarded: true, docs: 4 })
+  await page.goto('/')
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toBeVisible()
+  await page.getByRole('button', { name: 'Open document doc1.txt' }).click()
+  const dialog = page.getByRole('dialog', { name: /Document viewer/ })
+  await expect(dialog).toBeVisible()
+  const panel = dialog.locator('.doc-text')
+  await expect(panel).toHaveAttribute('tabindex', '0')
+  await expect(panel).toHaveAttribute('role', 'region')
+  // make the panel actually overflow, then scroll it with the keyboard only
+  await page.evaluate(() => {
+    const p = document.querySelector('.doc-text') as HTMLElement
+    p.style.height = '80px'
+    p.innerHTML = Array.from({ length: 300 }, (_, i) => `<div>line ${i}</div>`).join('')
+  })
+  const overflows = await panel.evaluate((el) => el.scrollHeight > el.clientHeight)
+  expect(overflows, 'test setup: panel must overflow').toBe(true)
+  await panel.focus()
+  await expect(panel).toBeFocused()
+  await page.keyboard.press('PageDown')
+  const scrollTop = await panel.evaluate((el) => el.scrollTop)
+  expect(scrollTop, 'keyboard-only user must be able to scroll the OCR text').toBeGreaterThan(0)
+})
+
+test('primary button text contrast is >= 4.5:1 in both themes, including hover (light theme)', async ({ page }) => {
+  await installMock(page, { onboarded: false })
+  await page.goto('/')
+  const btn = page.getByRole('button', { name: /Choose folders to index/ })
+  await expect(btn).toBeVisible()
+  const ratio = () => btn.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const parse = (v: string) => v.match(/[\d.]+/g)!.slice(0, 3).map(Number)
+    const [r1, g1, b1] = parse(cs.color)
+    const [r2, g2, b2] = parse(cs.backgroundColor)
+    const lum = (r: number, g: number, b: number) => {
+      const f = (v: number) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4) }
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+    const l1 = lum(r1, g1, b1); const l2 = lum(r2, g2, b2)
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+  })
+  const settle = () => page.waitForTimeout(300)  // let background transitions finish
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'))
+  await page.mouse.move(0, 0)
+  await settle()
+  expect(await ratio(), 'light base').toBeGreaterThanOrEqual(4.5)
+  await btn.hover()
+  await settle()
+  expect(await ratio(), 'light hover (was 3.63:1 on #b07d00)').toBeGreaterThanOrEqual(4.5)
+  await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'))
+  await page.mouse.move(0, 0)
+  await settle()
+  expect(await ratio(), 'dark base').toBeGreaterThanOrEqual(4.5)
+  await btn.hover()
+  await settle()
+  expect(await ratio(), 'dark hover').toBeGreaterThanOrEqual(4.5)
+})
+
+test('indexing status is announced: live region in the status button + progressbar valuetext', async ({ page }) => {
+  await installMock(page, { onboarded: true, indexing: { processed: 5, total: 23, phase: 'Indexing' } })
+  await page.goto('/')
+  const status = page.locator('.index-status')
+  await expect(status).toBeVisible()
+  await expect(page.locator('.index-status-wrap span[role="status"]')).toHaveText('Indexing 5 of 23')
+  await status.click()
+  const bar = page.getByRole('dialog', { name: 'Indexing status' }).getByRole('progressbar').first()
+  await expect(bar).toHaveAttribute('aria-valuetext', /5 of 23 files/)
+})
+
+test('re-index folder buttons have per-folder accessible names', async ({ page }) => {
+  await bootWithResults(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await dialog.getByRole('button', { name: 'Library', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: /Re-index folder: photos/ })).toBeVisible()
+})
+
+test('fullscreen boot and onboarding screens expose a single h1', async ({ page }) => {
+  await installMock(page, { onboarded: false, bootDelay: 4000 })
+  await page.goto('/')
+  // boot screen while the backend starts
+  await expect(page.getByRole('heading', { name: 'Setting things up', level: 1 })).toBeVisible()
+  expect(await page.locator('h1').count()).toBe(1)
+  // then the onboarding flow
+  await expect(page.getByRole('heading', { name: 'Set up Sightline', level: 1 })).toBeVisible({ timeout: 20_000 })
+  expect(await page.locator('h1').count()).toBe(1)
+})
+
+test('switch controls have a >= 24px pointer target height', async ({ page }) => {
+  await boot(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Settings' })
+  await dialog.getByRole('button', { name: 'Indexing', exact: true }).click()
+  const sw = dialog.locator('.switch').first()
+  await expect(sw).toBeVisible()
+  const h = await sw.evaluate((el) => el.getBoundingClientRect().height)
+  expect(h, `switch hit area ${h}px`).toBeGreaterThanOrEqual(24)
+})

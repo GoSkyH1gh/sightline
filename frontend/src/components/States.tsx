@@ -106,8 +106,8 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
         {error
           ? (
             <>
-              <div className="empty-icon"><AlertTriangle size={26} /></div>
-              <h2>Couldn't load your settings</h2>
+              <div className="empty-icon"><AlertTriangle size={26} aria-hidden="true" /></div>
+              <h1>Couldn't load your settings</h1>
               <p>The settings request failed. Try again.</p>
               <RetryButton onRetry={onRetry} />
             </>
@@ -115,7 +115,7 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
           : isBoot ? (
             <>
               <div className="empty-icon"><Loader2 size={26} className="spin" aria-hidden="true" /></div>
-              <h2>Setting things up</h2>
+              <h1>Setting things up</h1>
               <div className="boot-progress">
                 <div
                   className={`progress-bar boot-progress-bar${overall === null ? ' indeterminate' : ''}`}
@@ -138,7 +138,7 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
           ) : (
             <>
               <div className="empty-icon"><Loader2 size={26} className="spin" aria-hidden="true" /></div>
-              <h2>Loading your settings</h2>
+              <h1>Loading your settings</h1>
               <p>One moment while Sightline starts.</p>
             </>
           )}
@@ -150,7 +150,7 @@ export function BootScreen({ error, onRetry, phase }: BootScreenProps) {
 export function OnboardingEmpty({ onChooseFolders }: { onChooseFolders: () => void }) {
   return (
     <EmptyState
-      icon={<Images size={26} />}
+      icon={<Images size={26} aria-hidden="true" />}
       title="Index a folder to get started"
       action={
         <button type="button" className="btn btn-primary" onClick={onChooseFolders}>
@@ -218,8 +218,8 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
   return (
     <div className="onboard">
       <div className="onboard-card">
-        <div className="empty-icon"><Sparkles size={26} /></div>
-        <h2>Set up Sightline</h2>
+        <div className="empty-icon"><Sparkles size={26} aria-hidden="true" /></div>
+        <h1>Set up Sightline</h1>
         <p>
           Choose a model for this machine. The recommendation is based on your hardware
           {hwLine && <span className="onboard-hw mono"> ({hwLine})</span>}. Everything runs
@@ -295,7 +295,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
 export function NoResults({ query, onClear }: { query: string; onClear: () => void }) {
   return (
     <EmptyState
-      icon={<SearchX size={26} />}
+      icon={<SearchX size={26} aria-hidden="true" />}
       title={`No matches for \u201C${query}\u201D`}
       action={
         <button type="button" className="btn" onClick={onClear}>Clear search and show all photos</button>
@@ -309,7 +309,7 @@ export function NoResults({ query, onClear }: { query: string; onClear: () => vo
 export function NoSimilarResults({ onPickImage }: { onPickImage?: () => void }) {
   return (
     <EmptyState
-      icon={<SearchX size={26} />}
+      icon={<SearchX size={26} aria-hidden="true" />}
       title="No visually similar images"
       action={onPickImage && (
         <button type="button" className="btn" onClick={onPickImage}>
@@ -325,7 +325,7 @@ export function NoSimilarResults({ onPickImage }: { onPickImage?: () => void }) 
 export function SearchIdle({ onPickImage }: { onPickImage?: () => void }) {
   return (
     <EmptyState
-      icon={<SearchX size={26} />}
+      icon={<SearchX size={26} aria-hidden="true" />}
       title="Search your library"
       action={onPickImage && (
         <button type="button" className="btn" onClick={onPickImage}>
@@ -342,7 +342,7 @@ export function SearchIdle({ onPickImage }: { onPickImage?: () => void }) {
 
 export function NoDuplicates() {
   return (
-    <EmptyState icon={<CheckCircle2 size={26} />} title="No duplicates found">
+    <EmptyState icon={<CheckCircle2 size={26} aria-hidden="true" />} title="No duplicates found">
       Your library is clean. Sightline groups exact copies and near-identical images here
       once they are indexed.
     </EmptyState>
@@ -359,8 +359,8 @@ export function BackendDown({ onRetry, log, message }: BackendDownProps) {
   const [copied, setCopied] = useState(false)
   return (
     <div className="error-state" role="alert">
-      <div className="empty-icon"><AlertTriangle size={26} /></div>
-      <h2>Sightline isn't responding</h2>
+      <div className="empty-icon"><AlertTriangle size={26} aria-hidden="true" /></div>
+      <h1>Sightline isn't responding</h1>
       <p>
         It runs on this machine, so restart Sightline to start it again. If it failed
         during startup, the details below show why.

@@ -61,7 +61,7 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
       else if (e.key === 'ArrowLeft' && isPdf) setPage((p) => Math.max(1, p - 1))
       else if (e.key === 'Tab') {
         const backdrop = backdropRef.current
-        const focusables = backdrop?.querySelectorAll('button')
+        const focusables = backdrop?.querySelectorAll('button, .doc-text[tabindex]')
         if (!backdrop || !focusables || focusables.length === 0) return
         const first = focusables[0] as HTMLElement
         const last = focusables[focusables.length - 1] as HTMLElement
@@ -168,7 +168,24 @@ export default function DocumentView({ item, onClose, onReveal }: DocumentViewPr
             <FileText size={14} />
             <span>{isPdf ? `Extracted text (${pages} page${pages === 1 ? '' : 's'})` : 'File contents'}</span>
           </div>
-          <div className="doc-text">
+          <div
+            className="doc-text"
+            tabIndex={0}
+            role="region"
+            aria-label="Extracted text"
+            onKeyDown={(e) => {
+              // global handlers may otherwise eat these keys; the focused
+              // panel scrolls itself so keyboard-only users can read long OCR text
+              const el = e.currentTarget
+              const step = el.clientHeight * 0.9
+              if (e.key === 'PageDown') { e.preventDefault(); e.stopPropagation(); el.scrollBy({ top: step }) }
+              else if (e.key === 'PageUp') { e.preventDefault(); e.stopPropagation(); el.scrollBy({ top: -step }) }
+              else if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); el.scrollBy({ top: 40 }) }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); el.scrollBy({ top: -40 }) }
+              else if (e.key === 'Home') { e.preventDefault(); e.stopPropagation(); el.scrollTop = 0 }
+              else if (e.key === 'End') { e.preventDefault(); e.stopPropagation(); el.scrollTop = el.scrollHeight }
+            }}
+          >
             {textError
               ? (
                 <div className="doc-text-empty" role="alert">

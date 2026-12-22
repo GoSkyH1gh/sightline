@@ -166,3 +166,23 @@ test('the two "Clear search" controls have distinct accessible names', async ({ 
   await expect(page.getByRole('heading', { name: /No matches for/ })).toBeVisible({ timeout: 20_000 })
   await expect(page.getByRole('button', { name: 'Clear search', exact: true })).toHaveCount(1)
 })
+
+
+// Round 17: the modal trap must also catch Tab/Shift+Tab pressed while the
+// dialog ROOT itself is focused (previously fell through to the page behind).
+test('Shift+Tab and Tab from the dialog root stay inside the modal', async ({ page }) => {
+  await boot(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toBeVisible()
+  const inDialog = () => page.evaluate(() => {
+    const d = document.querySelector('.overlay-full')
+    return d ? d.contains(document.activeElement) : false
+  })
+  // focus starts on the dialog root (tabIndex=-1)
+  await page.evaluate(() => (document.querySelector('.overlay-full') as HTMLElement).focus())
+  await page.keyboard.press('Shift+Tab')
+  expect(await inDialog(), 'Shift+Tab from the root must wrap to the last control inside').toBe(true)
+  await page.evaluate(() => (document.querySelector('.overlay-full') as HTMLElement).focus())
+  await page.keyboard.press('Tab')
+  expect(await inDialog(), 'Tab from the root must move to the first control inside').toBe(true)
+})

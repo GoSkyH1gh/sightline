@@ -45,10 +45,11 @@ export function useModal(ref: RefObject<HTMLElement | null>, active: boolean, on
       if (!f.length) { e.preventDefault(); return }
       const firstEl = f[0]
       const lastEl = f[f.length - 1]
-      if (!root.contains(document.activeElement)) {
+      const active = document.activeElement
+      if (!root.contains(active)) {
         e.preventDefault()
         ;(e.shiftKey ? lastEl : firstEl).focus()
-      } else if (e.shiftKey && document.activeElement === firstEl) { e.preventDefault(); lastEl.focus() } else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); firstEl.focus() }
+      } else if (e.shiftKey && (active === firstEl || active === root)) { e.preventDefault(); lastEl.focus() } else if (!e.shiftKey && (active === lastEl || active === root)) { e.preventDefault(); firstEl.focus() }
     }
     document.addEventListener('keydown', onKey, true)
     return () => {

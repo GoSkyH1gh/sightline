@@ -58,6 +58,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
       >
         {text}
       </button>
+      <span className="visually-hidden" role="status" aria-live="polite">{text}</span>
       {open && (
         <div
           id={popId}
@@ -88,6 +89,7 @@ function IndexStatus({ jobs, text, active, onPause, onResume, onCancel, onStopAl
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={pct ?? undefined}
+                        aria-valuetext={pct !== null ? `${j.processed} of ${j.total} files, ${pct} percent` : undefined}
                         aria-label={`Indexing ${folderName}`}
                       >
                         <div style={pct === null ? undefined : { width: `${pct}%` }} />

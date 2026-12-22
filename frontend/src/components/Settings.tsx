@@ -541,11 +541,12 @@ export default function Settings({
                   value={batchInput}
                   aria-label="Files per batch"
                   aria-invalid={batchError ? true : undefined}
+                  aria-describedby={batchError ? 'batch-size-error' : undefined}
                   onChange={(e) => setBatchInput(e.target.value)}
                   onBlur={saveBatch}
                   onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
                 />
-                {batchError && <span className="setting-error" role="alert">{batchError}</span>}
+                {batchError && <span className="setting-error" role="alert" id="batch-size-error">{batchError}</span>}
               </Row>
             </SectionCard>
           )}
@@ -586,6 +587,7 @@ export default function Settings({
                     step={0.005}
                     value={threshold}
                     aria-label="Near-duplicate sensitivity"
+                    aria-valuetext={`${Math.round(threshold * 100)} percent`}
                     onChange={(e) => saveThresholdSoon(Number(e.target.value))}
                   />
                   <span className="setting-slider-val">{threshold.toFixed(3)}</span>

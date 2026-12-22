@@ -1422,7 +1422,7 @@ export default function App() {
         {gridBody()}
       </main>
 
-      <div className="visually-hidden" aria-live="polite">{liveMsg}</div>
+      <div className="visually-hidden" role="status" aria-live="polite">{liveMsg}</div>
 
       {settingsOpen && settings && (
         <Overlay label="Settings" onClose={() => setSettingsOpen(false)}>

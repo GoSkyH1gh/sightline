@@ -72,8 +72,8 @@ export default function LibrarySection({
               <Folder size={14} className="nav-icon" aria-hidden="true" />
               <span className="folder-path" title={f}>{f}</span>
               <span className="library-folder-actions">
-                <button type="button" className="btn btn-sm" onClick={() => onReindexFolder(f)} title={`Re-index ${folderName(f)}`}>
-                  <RotateCcw size={12} /> Re-index folder
+                <button type="button" className="btn btn-sm" onClick={() => onReindexFolder(f)} title={`Re-index ${folderName(f)}`} aria-label={`Re-index folder: ${folderName(f)}`}>
+                  <RotateCcw size={12} aria-hidden="true" /> Re-index folder
                 </button>
                 <button
                   type="button"
