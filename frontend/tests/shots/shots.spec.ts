@@ -28,7 +28,7 @@ test('screenshots', async ({ page }) => {
   await page.waitForTimeout(450) // let the accordion animation settle
   await shot(page, '01b-onboarding-ocr')
   // ocr answered + Next -> folders section; finish enables once a folder is added
-  await page.locator('.setup-ocr-row label.switch').click()
+  await page.locator('.setup-ocr-head').click()
   await page.getByRole('button', { name: 'Next' }).click()
   await page.waitForTimeout(450)
   await page.getByLabel('Folder path').fill('/fixtures/photos')
@@ -36,6 +36,16 @@ test('screenshots', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Finish setup' })).toBeEnabled()
   await page.waitForTimeout(200)
   await shot(page, '01c-onboarding-folders')
+
+  // 1d. same screen in a short window: actions stay visible, sections scroll
+  await page.setViewportSize({ width: 1280, height: 640 })
+  await installMock(page, { onboarded: false, noModel: true })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Skip setup' })).toBeVisible()
+  await page.waitForTimeout(450)
+  await shot(page, '01d-onboarding-short-window')
+  await page.setViewportSize({ width: 1440, height: 900 })
 
   // 2. library date view
   await installMock(page, { onboarded: true })

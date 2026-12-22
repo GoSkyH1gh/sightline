@@ -97,7 +97,7 @@ test('setup accordion progresses model -> ocr -> folders; finish saves the choic
   await expect(page.getByText(/measured on this machine/i)).toBeVisible()
   // flipping the ocr toggle does not auto-advance either (the switch input
   // itself is visually hidden; click its label)
-  await page.locator('.setup-ocr-row label.switch').click()
+  await page.locator('.setup-ocr-head').click()
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
   await page.getByRole('button', { name: 'Next' }).click()
   await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'false')
@@ -119,6 +119,43 @@ test('setup accordion progresses model -> ocr -> folders; finish saves the choic
   expect(modelPosts).toEqual([{ model: 'clip-ViT-B-16', device: 'auto' }])
   expect(settingsPuts).toEqual([{ settings: { onboarded: true, ocr_default: false } }])
   expect(indexPosts).toEqual([{ folder_path: '/photos/summer', ocr: false }])
+})
+
+test('ocr estimate shows a skeleton while measuring, then the measured value', async ({ page }) => {
+  await installMock(page, { onboarded: false, noModel: true, hardwareFail: true, ocrEstimateDelay: 900 })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next' }).click()
+  await expect(page.locator('#setup-ocr-header')).toHaveAttribute('aria-expanded', 'true')
+  // skeleton while the backend measures on this machine
+  await expect(page.locator('.ocr-est-skeleton')).toBeVisible()
+  await expect(page.getByText(/measured on this machine/i)).toBeVisible({ timeout: 10_000 })
+  await expect(page.locator('.ocr-est-skeleton')).toHaveCount(0)
+})
+
+test('ocr estimate shows a plain error when the backend cannot measure', async ({ page }) => {
+  await installMock(page, { onboarded: false, noModel: true, hardwareFail: true, ocrEstimateMs: null })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next' }).click()
+  await expect(page.getByText('Estimate could not be loaded.')).toBeVisible({ timeout: 10_000 })
+})
+
+test('setup card fits a short window: actions stay visible, only the sections scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 620 })
+  await installMock(page, { onboarded: false, noModel: true })
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  // the action bar is visible without any scrolling, even with section 1 open
+  await expect(page.getByRole('button', { name: 'Finish setup' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Skip setup' })).toBeVisible()
+  const noPageScroll = await page.evaluate(() => {
+    const el = document.querySelector('.onboard-full') as HTMLElement | null
+    return !!el && el.scrollHeight <= el.clientHeight + 1
+  })
+  expect(noPageScroll, 'page fits without scrolling at 620px height').toBe(true)
+  const sectionsScroll = await page.locator('.setup-sections').evaluate((el) => el.scrollHeight > el.clientHeight)
+  expect(sectionsScroll, 'the sections list scrolls inside the capped card').toBe(true)
 })
 
 test('skip setup installs no model, queues no indexing, and lands on the no-model empty state', async ({ page }) => {

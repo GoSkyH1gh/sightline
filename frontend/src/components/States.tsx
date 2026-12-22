@@ -268,7 +268,10 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
   const [folders, setFolders] = useState<string[]>([])
   const [folderInput, setFolderInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const [ocrEst, setOcrEst] = useState<{ ms_per_image: number | null; provider: string | null } | null>(null)
+  // tri-state so the benchmark line can show a skeleton while measuring and
+  // a plain error when the backend can't measure (null) or the call fails
+  type OcrEst = { state: 'loading' } | { state: 'ok'; ms: number; provider: string | null } | { state: 'error' }
+  const [ocrEst, setOcrEst] = useState<OcrEst>({ state: 'loading' })
   // focus the card itself on mount: a focused screen (not <body>) for
   // keyboard users, without a focus ring around a random control
   const cardRef = useRef<HTMLDivElement | null>(null)
@@ -286,9 +289,14 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
   useEffect(() => {
     if (open !== 1) return
     let cancelled = false
+    setOcrEst({ state: 'loading' })
     void ocrEstimate(device)
-      .then((r) => { if (!cancelled) setOcrEst(r) })
-      .catch(() => { if (!cancelled) setOcrEst({ ms_per_image: null, provider: null }) })
+      .then((r) => {
+        if (cancelled) return
+        if (r.ms_per_image != null) setOcrEst({ state: 'ok', ms: r.ms_per_image, provider: r.provider })
+        else setOcrEst({ state: 'error' })
+      })
+      .catch(() => { if (!cancelled) setOcrEst({ state: 'error' }) })
     return () => { cancelled = true }
   }, [open, device])
 
@@ -404,23 +412,26 @@ export function OnboardingFlow({ hardware, current, onPickFolders, onFinish }: O
             open={open}
             onToggle={setOpen}
           >
-            <div className="setup-ocr-row">
-              <label className="switch">
-                <input
-                  type="checkbox"
-                  checked={ocr}
-                  aria-label="Read text in images (OCR)"
-                  onChange={(e) => setOcr(e.target.checked)}
-                />
-                <span className="switch-track" aria-hidden="true" />
-              </label>
-              <p className="setup-ocr-hint">
-                Matches words in screenshots, scans and documents, not just how things look.
-                {ocrEst?.ms_per_image != null
-                  ? <> Measured on this machine: about {Math.round(ocrEst.ms_per_image)} ms per image{ocrEst.provider === 'cpu' ? ' on CPU' : ''}, so 1,000 images add {fmtSpan(ocrEst.ms_per_image * 1000)} of indexing.</>
-                  : <> Expect roughly a second per image on CPU.</>}
-              </p>
-            </div>
+            <label className="switch setup-ocr-head">
+              <input
+                type="checkbox"
+                checked={ocr}
+                aria-label="Enable OCR"
+                onChange={(e) => setOcr(e.target.checked)}
+              />
+              <span className="switch-track" aria-hidden="true" />
+              <span className="setup-ocr-label">Enable OCR</span>
+            </label>
+            <p className="setup-ocr-hint">
+              Find words inside screenshots, scans and documents, not just how things look.
+            </p>
+            <p className="setup-ocr-est" aria-live="polite">
+              {ocrEst.state === 'loading' && <span className="ocr-est-skeleton" role="status" aria-label="Measuring OCR speed on this machine" />}
+              {ocrEst.state === 'ok' && (
+                <>Measured on this machine: about {Math.round(ocrEst.ms)} ms per image{ocrEst.provider === 'cpu' ? ' on CPU' : ''}, so 1,000 images add {fmtSpan(ocrEst.ms * 1000)} of indexing.</>
+              )}
+              {ocrEst.state === 'error' && 'Estimate could not be loaded.'}
+            </p>
             <div className="setup-next">
               <button type="button" className="btn btn-primary btn-sm" onClick={() => setOpen(2)}>
                 Next <ChevronRight size={14} aria-hidden="true" />

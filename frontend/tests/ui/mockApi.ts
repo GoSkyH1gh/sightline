@@ -69,6 +69,8 @@ export interface MockOptions {
   pickFolderResult?: string | null // what the native folder picker returns (null = user cancelled)
   pickFoldersResult?: string[] | null // what the multi-select picker returns (setup screen)
   ocrEstimateMs?: number | null // what /api/ocr-estimate reports (null = unmeasurable)
+  ocrEstimateDelay?: number // ms to hold the /api/ocr-estimate response (observe the skeleton)
+  ocrEstimateFail?: boolean // /api/ocr-estimate returns a 500
   noModel?: boolean // setup was skipped: model="" and nothing is loaded
   registeredFolders?: string[] // folders registered but not indexed (no model): only meaningful with empty:true
   settingsPutFail?: number // first N PUT /api/settings fail with a 500
@@ -451,6 +453,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       return json(route, { status: 'queued', job_id: nextJobId, settings: state.settings })
     }
     if (p === '/api/ocr-estimate' && method === 'POST') {
+      if (opts.ocrEstimateFail) return json(route, { detail: 'measurement failed' }, 500)
+      if (opts.ocrEstimateDelay) await new Promise((r) => setTimeout(r, opts.ocrEstimateDelay))
       return json(route, { ms_per_image: opts.ocrEstimateMs === null ? null : (opts.ocrEstimateMs ?? 120), provider: 'directml' })
     }
     if (p === '/api/models' && method === 'GET') return json(route, state.models)
