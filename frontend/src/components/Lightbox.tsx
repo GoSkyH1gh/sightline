@@ -91,7 +91,7 @@ export default function Lightbox({ items, index, onClose, onNavigate, onSimilar,
       if (e.key === 'Escape') { e.stopPropagation(); onClose() }
       else if (e.key === 'ArrowRight') onNavigate(Math.min(items.length - 1, index + 1))
       else if (e.key === 'ArrowLeft') onNavigate(Math.max(0, index - 1))
-      else if ((e.key === 'z' || e.key === 'Z') && item) setZoomedPath((p) => (p === item.image_path ? null : item.image_path))
+      else if ((e.key === 'z' || e.key === 'Z') && item && !e.ctrlKey && !e.metaKey && !e.altKey) setZoomedPath((p) => (p === item.image_path ? null : item.image_path))
       else if (e.key === 'Tab') {
         // keep focus inside the dialog
         const backdrop = backdropRef.current

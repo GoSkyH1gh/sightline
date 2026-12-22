@@ -852,6 +852,12 @@ export default function App() {
     setSearch((s) => s.results ? { ...s, results: s.results.filter((r) => r.image_path !== item.image_path) } : s)
     setLibrary((l) => ({ ...l, files: l.files.filter((f) => f.image_path !== item.image_path), total: Math.max(0, l.total - 1) }))
     setLibRefresh((x) => x + 1)
+    // the viewer's trigger thumbnail is being removed from the grid; once it
+    // unmounts, focus must not fall to <body> — land on the main region
+    setTimeout(() => {
+      const ae = document.activeElement
+      if (!ae || ae === document.body || !document.contains(ae)) document.getElementById('main')?.focus()
+    }, 50)
   }, [])
 
   const handleTrashDone = useCallback((res: TrashResult) => {

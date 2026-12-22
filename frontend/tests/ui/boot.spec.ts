@@ -63,6 +63,8 @@ test('onboarding with unreadable hardware shows the fallback note and still comp
   })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Set up Sightline' })).toBeVisible()
+  // one focused screen: the primary action has focus, not <body>
+  await expect(page.getByRole('button', { name: 'Choose folders to index' })).toBeFocused()
   await expect(page.getByText(/couldn't read this machine's hardware/i)).toBeVisible()
   await page.locator('input[type="radio"][value="clip-ViT-B-32"]').check()
   await page.getByRole('button', { name: 'Finish without indexing' }).click()

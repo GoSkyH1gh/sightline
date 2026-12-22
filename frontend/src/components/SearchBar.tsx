@@ -25,6 +25,7 @@ export default function SearchBar({ initialQuery = '', disabled, onSearch, onCle
       if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) {
         // don't steal focus from an open modal (viewer, overlays, context menu)
         if (document.querySelector('.lightbox-backdrop, .overlay-full, .context-menu, .doc-view')) return
+        if (inputRef.current?.disabled) return // search off (empty library): dead key, don't swallow it
         e.preventDefault()
         inputRef.current?.focus()
       }

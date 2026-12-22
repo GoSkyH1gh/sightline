@@ -114,6 +114,8 @@ test('viewer shows folder and file size in the details and offers copy path + re
   await dialog.getByRole('button', { name: 'Remove from index' }).click()
   await expect(dialog).toHaveCount(0)
   await expect.poll(async () => await page.locator('.grid button.thumb').count()).toBe(before - 1)
+  // the trigger thumb is gone from the grid — focus must land on #main, not <body>
+  await expect.poll(() => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)).toBe('main')
 })
 
 test('Z and clicking the image toggle 100% zoom; panning stays inside the viewer', async ({ page }) => {

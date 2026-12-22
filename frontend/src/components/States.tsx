@@ -187,6 +187,8 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
   const [model, setModel] = useState<string | undefined>(recommended?.model ?? current?.model)
   const [device, setDevice] = useState<DeviceId>(recommended?.device ?? current?.device ?? 'auto')
   const [busy, setBusy] = useState(false)
+  const primaryRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => { primaryRef.current?.focus() }, []) // one focused screen, not <body>
   // hardware often arrives after first render: adopt its recommendation then,
   // but never override a model the user already picked by hand
   const chosenRef = useRef(false)
@@ -272,6 +274,7 @@ export function OnboardingFlow({ hardware, current, onChooseFolders, onFinish }:
           <button
             type="button"
             className="btn btn-primary"
+            ref={primaryRef}
             disabled={busy || !selectedModel}
             onClick={async () => { const ok = await finish({ model: selectedModel, device }); if (ok) onChooseFolders() }}
           >

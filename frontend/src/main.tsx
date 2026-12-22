@@ -24,6 +24,14 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'F5') { e.preventDefault(); return }
   if (!mod) return
   const k = e.key.toLowerCase()
+  const ae = document.activeElement as HTMLElement | null
+  const editable = !!ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)
+  if ((k === 'z' || k === 'y') && !editable) {
+    // undo/redo is browser-tab behavior; outside a text field it silently
+    // edits the last input (e.g. clears the search) — ban it app-wide there
+    e.preventDefault()
+    return
+  }
   if (k === 'r' || k === 'p' || k === 'u' // reload, print, view-source
     || k === '=' || k === '+' || k === '-' || k === '_' || k === '0' // zoom in/out/reset
     || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract') {

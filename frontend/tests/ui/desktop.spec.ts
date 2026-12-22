@@ -65,6 +65,31 @@ test('reload, zoom, print and view-source shortcuts are prevented', async ({ pag
     expect(rec, `key ${key} recorded`).toBeDefined()
     expect(rec!.defaultPrevented, `${ctrl ? 'Ctrl+' : ''}${key} must be preventDefaulted`).toBe(true)
   }
+  // undo/redo is banned outside text fields: with focus on a grid cell,
+  // Ctrl+Z must not edit the search input behind the scenes
+  await page.getByRole('searchbox', { name: 'Search your files' }).fill('photo')
+  await expect(page.locator('.gallery-head')).toContainText('Results for', { timeout: 20_000 })
+  await page.locator('.grid button.thumb').first().focus()
+  await page.keyboard.press('Control+z')
+  await page.keyboard.press('Control+Shift+z')
+  await page.keyboard.press('Control+y')
+  await page.waitForTimeout(150)
+  // e.key arrives as 'z' or 'Z' depending on shift — match case-insensitively
+  const undoKeys = await page.evaluate(() =>
+    (window as unknown as { __keys: { key: string; ctrl: boolean; defaultPrevented: boolean }[] }).__keys
+      .filter((k) => k.ctrl && (k.key === 'z' || k.key === 'Z' || k.key === 'y')))
+  expect(undoKeys.length, 'Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y all recorded').toBeGreaterThanOrEqual(3)
+  for (const rec of undoKeys) {
+    expect(rec.defaultPrevented, `Ctrl+${rec.key} must be preventDefaulted outside inputs`).toBe(true)
+  }
+  await expect(page.getByRole('searchbox', { name: 'Search your files' })).toHaveValue('photo')
+  await expect(page.locator('.gallery-head')).toContainText('Results for')
+  // inside a real input, undo stays available (not prevented)
+  await page.getByRole('searchbox', { name: 'Search your files' }).focus()
+  await page.keyboard.press('Control+z')
+  await page.waitForTimeout(100)
+  const inInput = await lastKey(page, 'z', true)
+  expect(inInput!.defaultPrevented, 'Ctrl+Z inside the search input must stay available').toBe(false)
 })
 
 test('Ctrl+wheel and Ctrl+plus do not zoom the page', async ({ page }) => {
