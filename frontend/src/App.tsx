@@ -875,23 +875,29 @@ export default function App() {
     }
   }, [])
 
-  // Copy the image itself (as PNG) to the clipboard. If the webview refuses
-  // image writes, fall back to the file path so the action never dead-ends.
+  // Copy the image itself to the clipboard. The Tauri shell writes it through
+  // the native OS clipboard (WebView2 refuses browser image writes); browser
+  // dev falls back to the async Clipboard API. If either fails, copy the file
+  // path so the action never dead-ends.
   const handleCopyImage = useCallback(async (item: Pick<FileRow, 'image_path'>, src?: string | null) => {
     try {
-      const url = src ?? await api.imageUrl(item.image_path)
-      const blob = await (await fetch(url)).blob()
-      const bmp = await createImageBitmap(blob)
-      const canvas = document.createElement('canvas')
-      canvas.width = bmp.width
-      canvas.height = bmp.height
-      const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('Canvas 2D is unavailable.')
-      ctx.drawImage(bmp, 0, 0)
-      bmp.close()
-      const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-      if (!png) throw new Error('Could not encode the image as PNG.')
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+      if (api.isTauri()) {
+        await api.copyImageToClipboard(item.image_path)
+      } else {
+        const url = src ?? await api.imageUrl(item.image_path)
+        const blob = await (await fetch(url)).blob()
+        const bmp = await createImageBitmap(blob)
+        const canvas = document.createElement('canvas')
+        canvas.width = bmp.width
+        canvas.height = bmp.height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('Canvas 2D is unavailable.')
+        ctx.drawImage(bmp, 0, 0)
+        bmp.close()
+        const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+        if (!png) throw new Error('Could not encode the image as PNG.')
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+      }
       toast.success('Picture copied to the clipboard.')
     } catch {
       try {

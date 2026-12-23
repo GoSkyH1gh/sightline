@@ -11,6 +11,7 @@
 //! startup crash (with traceback, via `backend_log_tail`) instead of letting
 //! the boot screen spin until its deadline. Single instance + tray.
 
+mod clipboard;
 mod embed;
 
 use std::fs::{self, OpenOptions};
@@ -195,7 +196,7 @@ fn main() {
                 embed::stop(&st.backend);
             }
         })
-        .invoke_handler(tauri::generate_handler![backend_token, backend_base_url, backend_error, backend_log_tail, boot_progress])
+        .invoke_handler(tauri::generate_handler![backend_token, backend_base_url, backend_error, backend_log_tail, boot_progress, clipboard::copy_image_to_clipboard])
         .build(tauri::generate_context!())
         .expect("error while building Sightline");
 

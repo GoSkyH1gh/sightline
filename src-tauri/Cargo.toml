@@ -14,6 +14,10 @@ tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-window-state = "2"
 rand = "0.8"
+# Native clipboard for Copy picture: WebView2's browser Clipboard API refuses
+# image writes, so the shell writes RGBA through the OS clipboard instead.
+arboard = { version = "3.6", features = ["wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 # Embedded CPython: the Python backend runs in THIS process (no sidecar).
 # auto-initialize starts the interpreter on first Python::attach.
 pyo3 = { version = "0.30", features = ["auto-initialize"] }

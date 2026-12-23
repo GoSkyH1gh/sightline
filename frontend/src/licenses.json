@@ -489,6 +489,11 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "arboard",
+     "version": "3.7.0",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "async-broadcast",
      "version": "0.7.2",
      "license": "Apache-2.0"
@@ -689,6 +694,16 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "clipboard-win",
+     "version": "5.5.0",
+     "license": "BSL-1.0"
+    },
+    {
+     "name": "color_quant",
+     "version": "1.1.0",
+     "license": "MIT"
+    },
+    {
      "name": "combine",
      "version": "4.6.10",
      "license": "MIT"
@@ -747,6 +762,11 @@
      "name": "crossbeam-utils",
      "version": "0.8.23",
      "license": "Apache-2.0"
+    },
+    {
+     "name": "crunchy",
+     "version": "0.2.4",
+     "license": "MIT"
     },
     {
      "name": "crypto-common",
@@ -844,6 +864,11 @@
      "license": "MIT"
     },
     {
+     "name": "downcast-rs",
+     "version": "1.2.1",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "dpi",
      "version": "0.1.2",
      "license": "Apache-2.0"
@@ -909,6 +934,11 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "error-code",
+     "version": "3.4.0",
+     "license": "BSL-1.0"
+    },
+    {
      "name": "event-listener",
      "version": "5.4.2",
      "license": "Apache-2.0"
@@ -922,6 +952,11 @@
      "name": "fastrand",
      "version": "2.5.0",
      "license": "Apache-2.0"
+    },
+    {
+     "name": "fax",
+     "version": "0.2.7",
+     "license": "MIT"
     },
     {
      "name": "fdeflate",
@@ -939,6 +974,11 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "fixedbitset",
+     "version": "0.5.9",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "flate2",
      "version": "1.1.11",
      "license": "Apache-2.0"
@@ -951,6 +991,11 @@
     {
      "name": "foldhash",
      "version": "0.2.0",
+     "license": "Zlib"
+    },
+    {
+     "name": "foldhash",
+     "version": "0.1.5",
      "license": "Zlib"
     },
     {
@@ -1054,8 +1099,8 @@
      "license": "MIT"
     },
     {
-     "name": "getrandom",
-     "version": "0.2.17",
+     "name": "gethostname",
+     "version": "1.1.0",
      "license": "Apache-2.0"
     },
     {
@@ -1066,6 +1111,16 @@
     {
      "name": "getrandom",
      "version": "0.3.4",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "getrandom",
+     "version": "0.2.17",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "gif",
+     "version": "0.14.2",
      "license": "Apache-2.0"
     },
     {
@@ -1119,13 +1174,23 @@
      "license": "MIT"
     },
     {
+     "name": "half",
+     "version": "2.7.1",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "hashbrown",
-     "version": "0.17.2",
+     "version": "0.15.5",
      "license": "Apache-2.0"
     },
     {
      "name": "hashbrown",
      "version": "0.12.3",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "hashbrown",
+     "version": "0.17.2",
      "license": "Apache-2.0"
     },
     {
@@ -1244,6 +1309,11 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "image-webp",
+     "version": "0.2.5",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "indexmap",
      "version": "2.15.0",
      "license": "Apache-2.0"
@@ -1295,12 +1365,12 @@
     },
     {
      "name": "jni-sys",
-     "version": "0.4.1",
+     "version": "0.3.1",
      "license": "Apache-2.0"
     },
     {
      "name": "jni-sys",
-     "version": "0.3.1",
+     "version": "0.4.1",
      "license": "Apache-2.0"
     },
     {
@@ -1449,6 +1519,11 @@
      "license": "MIT"
     },
     {
+     "name": "nom",
+     "version": "8.0.0",
+     "license": "MIT"
+    },
+    {
      "name": "num-conv",
      "version": "0.2.2",
      "license": "Apache-2.0"
@@ -1579,6 +1654,11 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "os_pipe",
+     "version": "1.2.4",
+     "license": "MIT"
+    },
+    {
      "name": "pango",
      "version": "0.22.9",
      "license": "MIT"
@@ -1606,6 +1686,11 @@
     {
      "name": "percent-encoding",
      "version": "2.3.2",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "petgraph",
+     "version": "0.8.3",
      "license": "Apache-2.0"
     },
     {
@@ -1727,6 +1812,16 @@
      "name": "pyo3-macros-backend",
      "version": "0.30.1",
      "license": "Apache-2.0"
+    },
+    {
+     "name": "quick-error",
+     "version": "2.0.1",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "quick-xml",
+     "version": "0.41.0",
+     "license": "MIT"
     },
     {
      "name": "quick-xml",
@@ -2000,12 +2095,12 @@
     },
     {
      "name": "syn",
-     "version": "2.0.119",
+     "version": "3.0.10",
      "license": "Apache-2.0"
     },
     {
      "name": "syn",
-     "version": "3.0.10",
+     "version": "2.0.119",
      "license": "Apache-2.0"
     },
     {
@@ -2125,23 +2220,28 @@
     },
     {
      "name": "thiserror",
-     "version": "2.0.21",
+     "version": "1.0.69",
      "license": "Apache-2.0"
     },
     {
      "name": "thiserror",
-     "version": "1.0.69",
-     "license": "Apache-2.0"
-    },
-    {
-     "name": "thiserror-impl",
-     "version": "1.0.69",
+     "version": "2.0.21",
      "license": "Apache-2.0"
     },
     {
      "name": "thiserror-impl",
      "version": "2.0.21",
      "license": "Apache-2.0"
+    },
+    {
+     "name": "thiserror-impl",
+     "version": "1.0.69",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "tiff",
+     "version": "0.11.3",
+     "license": "MIT"
     },
     {
      "name": "time",
@@ -2237,6 +2337,11 @@
      "name": "tray-icon",
      "version": "0.27.0",
      "license": "Apache-2.0"
+    },
+    {
+     "name": "tree_magic_mini",
+     "version": "3.2.2",
+     "license": "MIT"
     },
     {
      "name": "try-lock",
@@ -2364,6 +2469,36 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "wayland-backend",
+     "version": "0.3.17",
+     "license": "MIT"
+    },
+    {
+     "name": "wayland-client",
+     "version": "0.31.15",
+     "license": "MIT"
+    },
+    {
+     "name": "wayland-protocols",
+     "version": "0.32.13",
+     "license": "MIT"
+    },
+    {
+     "name": "wayland-protocols-wlr",
+     "version": "0.3.12",
+     "license": "MIT"
+    },
+    {
+     "name": "wayland-scanner",
+     "version": "0.31.11",
+     "license": "MIT"
+    },
+    {
+     "name": "wayland-sys",
+     "version": "0.31.11",
+     "license": "MIT"
+    },
+    {
      "name": "web-sys",
      "version": "0.3.107",
      "license": "Apache-2.0"
@@ -2402,6 +2537,11 @@
      "name": "webview2-com-sys",
      "version": "0.39.1",
      "license": "MIT"
+    },
+    {
+     "name": "weezl",
+     "version": "0.1.12",
+     "license": "Apache-2.0"
     },
     {
      "name": "winapi",
@@ -2460,12 +2600,12 @@
     },
     {
      "name": "windows-link",
-     "version": "0.2.1",
+     "version": "0.101.0",
      "license": "Apache-2.0"
     },
     {
      "name": "windows-link",
-     "version": "0.101.0",
+     "version": "0.2.1",
      "license": "Apache-2.0"
     },
     {
@@ -2485,17 +2625,17 @@
     },
     {
      "name": "windows-sys",
-     "version": "0.61.2",
-     "license": "Apache-2.0"
-    },
-    {
-     "name": "windows-sys",
      "version": "0.45.0",
      "license": "Apache-2.0"
     },
     {
      "name": "windows-sys",
      "version": "0.101.0",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "windows-sys",
+     "version": "0.61.2",
      "license": "Apache-2.0"
     },
     {
@@ -2564,6 +2704,11 @@
      "license": "Apache-2.0"
     },
     {
+     "name": "wl-clipboard-rs",
+     "version": "0.9.5",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "writeable",
      "version": "0.6.4",
      "license": "Unicode-3.0"
@@ -2582,6 +2727,16 @@
      "name": "x11-dl",
      "version": "2.21.0",
      "license": "MIT"
+    },
+    {
+     "name": "x11rb",
+     "version": "0.13.2",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "x11rb-protocol",
+     "version": "0.13.2",
+     "license": "Apache-2.0"
     },
     {
      "name": "yoke",
@@ -2659,6 +2814,16 @@
      "license": "MIT"
     },
     {
+     "name": "zune-core",
+     "version": "0.5.6",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "zune-jpeg",
+     "version": "0.5.19",
+     "license": "Apache-2.0"
+    },
+    {
      "name": "zvariant",
      "version": "5.15.1",
      "license": "MIT"
@@ -2675,13 +2840,14 @@
     }
    ],
    "summary": {
-    "Apache-2.0": 295,
-    "MIT": 108,
+    "Apache-2.0": 311,
+    "MIT": 122,
     "Unicode-3.0": 18,
     "Unlicense": 7,
     "MPL-2.0": 5,
     "BSD-3-Clause": 4,
-    "Zlib": 2,
+    "Zlib": 3,
+    "BSL-1.0": 2,
     "MIT OR Apache-2.0 OR LGPL-2.1-or-later": 2,
     "ISC": 1
    }

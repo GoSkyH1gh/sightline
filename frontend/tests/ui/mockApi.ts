@@ -599,6 +599,8 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
                 return Promise.resolve(null)
               case 'backend_log_tail':
                 return Promise.resolve('')
+              case 'copy_image_to_clipboard':
+                return Promise.resolve(null)
               case 'plugin:opener|open_url':
               case 'plugin:opener|reveal_item_in_dir':
                 return Promise.resolve(null)

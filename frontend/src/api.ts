@@ -770,6 +770,15 @@ export const renderUrl = (path: string, page = 1, width = 1400, signal?: AbortSi
 
 // --- desktop-shell helpers -------------------------------------------------
 
+// Copy an image file to the OS clipboard through the Rust shell. WebView2's
+// browser Clipboard API refuses image writes, so the native path decodes the
+// file and writes it with arboard.
+export async function copyImageToClipboard(path: string): Promise<void> {
+  if (!isTauri()) throw new Error('Native clipboard is only available in the desktop app.')
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('copy_image_to_clipboard', { path })
+}
+
 export async function pickFolder(): Promise<string | null> {
   if (isTauri()) {
     const { open } = await import('@tauri-apps/plugin-dialog')

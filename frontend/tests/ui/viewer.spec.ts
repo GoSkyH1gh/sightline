@@ -128,6 +128,17 @@ test('viewer shows folder and file size in the details and offers copy picture +
   await expect.poll(() => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)).toBe('main')
 })
 
+test('in Tauri mode Copy picture uses the native clipboard command', async ({ page }) => {
+  await installMock(page, { onboarded: true, tauri: true })
+  await page.goto('/')
+  const dialog = await openViewerFromSearch(page, 'photo')
+  await expect(dialog.locator('img')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Copy picture' }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __sightlineInvokes: string[] }).__sightlineInvokes ?? []))
+    .toContain('copy_image_to_clipboard')
+  await expect(page.getByText('Picture copied to the clipboard.')).toBeVisible()
+})
+
 test('Z and clicking the image toggle 100% zoom; panning stays inside the viewer', async ({ page }) => {
   await installMock(page, { onboarded: true })
   await page.goto('/')
