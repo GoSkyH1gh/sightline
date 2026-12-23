@@ -5,9 +5,9 @@ Removes everything the embedded app never loads at runtime: bytecode caches,
 C import libraries (*.lib), C headers and include/ dirs, package test/ and
 tests/ dirs, the stdlib's test/idlelib/turtledemo/tkinter and tcl/tk payload,
 the runtime's Scripts/ (pip etc.), OpenCV's ffmpeg video DLL and Haar cascade
-data, Pillow's AVIF binary, and pip/setuptools/pkg_resources/torchgen. Keeps:
-dist-info (importlib.metadata), *.libs dirs (OpenBLAS etc.), all DLLs the exe
-and extensions import.
+data, Pillow's AVIF binary, and pip/setuptools/pkg_resources. Keeps:
+dist-info (importlib.metadata), *.libs dirs (OpenBLAS etc.), torchgen (imported
+by torch.utils._python_dispatch), all DLLs the exe and extensions import.
 
 Usage: python.exe prune_pyembed.py <path-to-pyembed/python>
 Prints a one-line summary of bytes removed. Stdlib only, ASCII only.
@@ -32,7 +32,6 @@ PACKAGE_PRUNE_DIRS = {
     "Lib/site-packages/setuptools",
     "Lib/site-packages/pkg_resources",
     "Lib/site-packages/_distutils_hack",
-    "Lib/site-packages/torchgen",
     "Lib/site-packages/onnx/backend/test",   # kept defensively if onnx is present
 }
 # leftovers from removing setuptools
@@ -106,7 +105,7 @@ def main() -> int:
             full = os.path.join(dirpath, f)
             if rel == "DLLs" and f in DLL_PRUNE_FILES:
                 remove_file(full)
-            elif rel in FILE_PRUNE_RELS:
+            elif f"{rel}/{f}" in FILE_PRUNE_RELS:
                 remove_file(full)
             elif rel == "Lib/site-packages/PIL" and low.startswith("_avif") and low.endswith((".pyd", ".dll")):
                 remove_file(full)  # AVIF is not a supported import format

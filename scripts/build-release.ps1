@@ -44,8 +44,11 @@ $reqTxt = Join-Path $env:TEMP "sightline-req.txt"
 Assert-NativeExit { uv export --project (Join-Path $root "backend") --no-dev --no-hashes --format requirements-txt -o $reqTxt }
 # --break-system-packages: uv marks its own python-build-standalone runtimes as
 # externally managed; we deliberately install into the runtime's site-packages
-# (that site-packages IS the bundled payload), so the guard must be bypassed
-Assert-NativeExit { uv pip install --python (Join-Path $pyHome "python.exe") --break-system-packages -r $reqTxt }
+# (that site-packages IS the bundled payload), so the guard must be bypassed.
+# --no-deps: the export is already the complete closure; without it uv re-resolves
+# rapidocr's metadata and installs plain onnxruntime + non-headless opencv-python
+# over the excluded wheels (clobbering onnxruntime-directml's provider files).
+Assert-NativeExit { uv pip install --python (Join-Path $pyHome "python.exe") --break-system-packages --no-deps -r $reqTxt }
 # strip everything the embedded app never loads at runtime (bytecode caches,
 # C import libs, headers, test dirs, tkinter/tcl, OpenCV's video DLL, ...) so
 # the installer payload stays small; runs with the staged runtime's own python

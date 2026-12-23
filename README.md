@@ -79,9 +79,12 @@ and WebView2, so a workflow can just run this script and upload the installer
 from `src-tauri/target/release/bundle/nsis/` as an artifact or release asset.
 
 The script prunes the staged runtime (`scripts/prune_pyembed.py`) before bundling,
-which cuts the installer from ~219 MB to ~197 MB and the installed size from
-~1.16 GB to ~1.0 GB. makensis compression is single-threaded (there is no parallel
-option); if build time matters more than installer size, set
+which cuts the installer from ~219 MB to ~158 MB and the installed size from
+~1.16 GB to ~0.8 GB. The backend loads CLIP directly with transformers (PyTorch
+CPU), keeps onnxruntime-directml for OCR only, and excludes unused transitive
+wheels (sentence-transformers, scipy, scikit-learn, optimum/onnx). makensis
+compression is single-threaded (there is no parallel option); if build time
+matters more than installer size, set
 `bundle.windows.nsis.compression` to `zlib` in `src-tauri/tauri.bundle.json` -
 faster to pack, but a larger installer.
 
