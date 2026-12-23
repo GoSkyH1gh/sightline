@@ -9,10 +9,9 @@ from typing import Any, Optional
 
 # The three embedding models users can pick from (see /api/hardware for the
 # hardware-based recommendation). Sizes are the downloaded weights on disk.
-# All options are sentence-transformers repos: they use the 0_CLIPModel/ layout
-# that sentence-transformers loads reliably with the ONNX backend. Raw CLIP
-# repos (e.g. laion/*) force an on-the-fly ONNX export that is broken with
-# the installed transformers 5 / optimum combination, so they are not offered.
+# All options are sentence-transformers repos: their transformers CLIP payload
+# lives under 0_CLIPModel/ inside each snapshot, which models.py loads directly
+# with transformers CLIPModel/CLIPProcessor (PyTorch CPU).
 MODEL_OPTIONS: list[dict] = [
     {"id": "clip-ViT-B-32", "repo": "sentence-transformers/clip-ViT-B-32", "label": "Fast", "size": "~350 MB",
      "hint": "Good quality and quick on any machine. Best for CPU-only or older PCs."},

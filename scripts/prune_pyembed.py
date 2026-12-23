@@ -4,11 +4,10 @@
 Removes everything the embedded app never loads at runtime: bytecode caches,
 C import libraries (*.lib), C headers and include/ dirs, package test/ and
 tests/ dirs, the stdlib's test/idlelib/turtledemo/tkinter and tcl/tk payload,
-the runtime's Scripts/ (pip etc.), and OpenCV's ffmpeg video DLL (the app only
-reads still images; cv2 loads that DLL lazily for video capture only).
-
-Keeps: dist-info (importlib.metadata), *.libs dirs (OpenBLAS etc.), all DLLs
-the exe and extensions import.
+the runtime's Scripts/ (pip etc.), OpenCV's ffmpeg video DLL and Haar cascade
+data, Pillow's AVIF binary, and pip/setuptools/pkg_resources/torchgen. Keeps:
+dist-info (importlib.metadata), *.libs dirs (OpenBLAS etc.), all DLLs the exe
+and extensions import.
 
 Usage: python.exe prune_pyembed.py <path-to-pyembed/python>
 Prints a one-line summary of bytes removed. Stdlib only, ASCII only.
@@ -25,6 +24,19 @@ ROOT_PRUNE_DIRS = {"include", "libs", "Scripts", "tcl"}
 # DLLs/ entries for tkinter/tcl - the backend never imports tkinter
 DLL_PRUNE_FILES = {"_tkinter.pyd", "tcl86t.dll", "tk86t.dll"}
 EXTRA_FILE_PATTERNS = ("opencv_videoio_ffmpeg",)  # cv2 video-capture DLL
+# package subtrees never imported at runtime (paths relative to runtime root,
+# forward slashes)
+PACKAGE_PRUNE_DIRS = {
+    "Lib/site-packages/cv2/data",            # Haar cascade XMLs, unused
+    "Lib/site-packages/pip",
+    "Lib/site-packages/setuptools",
+    "Lib/site-packages/pkg_resources",
+    "Lib/site-packages/_distutils_hack",
+    "Lib/site-packages/torchgen",
+    "Lib/site-packages/onnx/backend/test",   # kept defensively if onnx is present
+}
+# leftovers from removing setuptools
+FILE_PRUNE_RELS = {"Lib/site-packages/distutils-precedence.pth"}
 
 
 def main() -> int:
@@ -53,12 +65,10 @@ def main() -> int:
 
     def should_prune_dir(dirpath: str, d: str) -> bool:
         full = os.path.join(dirpath, d)
-        rel = os.path.relpath(full, root)
+        rel = os.path.relpath(full, root).replace(os.sep, "/")
         if d == "__pycache__" or d == "include":
             return True
-        if rel in STDLIB_PRUNE_DIRS:
-            return True
-        if rel == "." and d in ROOT_PRUNE_DIRS:
+        if rel in STDLIB_PRUNE_DIRS or rel in ROOT_PRUNE_DIRS or rel in PACKAGE_PRUNE_DIRS:
             return True
         # top-level test/tests dirs of a package are never imported at runtime;
         # NESTED ones can be (numpy.testing imports numpy._core.tests), so only
@@ -71,8 +81,7 @@ def main() -> int:
         return False
 
     for dirpath, dirnames, filenames in os.walk(root, topdown=True):
-        rel = os.path.relpath(dirpath, root)
-        top = rel == "."
+        rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
         # prune whole directories
         keep = []
         for d in dirnames:
@@ -97,6 +106,10 @@ def main() -> int:
             full = os.path.join(dirpath, f)
             if rel == "DLLs" and f in DLL_PRUNE_FILES:
                 remove_file(full)
+            elif rel in FILE_PRUNE_RELS:
+                remove_file(full)
+            elif rel == "Lib/site-packages/PIL" and low.startswith("_avif") and low.endswith((".pyd", ".dll")):
+                remove_file(full)  # AVIF is not a supported import format
             elif low.endswith(".pyc"):
                 remove_file(full)
             elif low.endswith(".lib"):

@@ -23,8 +23,8 @@ backend/            Python FastAPI app, served by uvicorn in-process on
   db.py             SQLite (WAL) + FTS5: files, folders, jobs, tombstones
   jobs.py           persistent job queue with a single worker; resumes on boot
   indexer.py        incremental indexing, hybrid search, duplicates, timeline
-  models.py         CLIP via ONNX (DirectML on Windows GPUs, CPU otherwise;
-                    the shipped wheel is onnxruntime-directml, no CUDA provider)
+  models.py         CLIP via transformers CLIPModel (PyTorch CPU; the shipped
+                    onnxruntime-directml wheel is used for OCR)
   thumbnails.py     JPEG thumbnails generated at index time
   watcher.py        watchdog file events enqueue indexing jobs
   main.py           API + auth

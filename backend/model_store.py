@@ -3,7 +3,7 @@ app's data folder, reports byte progress, and removes them individually.
 
 Nothing here uses pip. A "model" is just files under <data_dir>/models in the
 huggingface_hub cache layout (models--org--name), loaded from disk by
-sentence-transformers/optimum. Deleting a model removes that folder only.
+transformers. Deleting a model removes that folder only.
 """
 
 import os

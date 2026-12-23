@@ -1,12 +1,12 @@
 {
- "generated": "2026-12-21",
+ "generated": "2026-12-23",
  "groups": [
   {
    "id": "model",
    "title": "Embedding model",
    "items": [
     {
-     "name": "CLIP ViT-L-14 (OpenCLIP weights, loaded via sentence-transformers)",
+     "name": "CLIP ViT-L-14 (OpenCLIP weights, loaded via transformers CLIPModel)",
      "version": "laion/CLIP-ViT-L-14",
      "license": "MIT",
      "url": "https://github.com/mlfoundations/open_clip"
@@ -207,11 +207,6 @@
      "license": "BSD-3-Clause"
     },
     {
-     "name": "joblib",
-     "version": "1.5.3",
-     "license": "BSD-3-Clause"
-    },
-    {
      "name": "markdown-it-py",
      "version": "4.0.0",
      "license": "MIT"
@@ -225,11 +220,6 @@
      "name": "mdurl",
      "version": "0.1.2",
      "license": "MIT"
-    },
-    {
-     "name": "ml-dtypes",
-     "version": "0.5.4",
-     "license": "Apache-2.0"
     },
     {
      "name": "mpmath",
@@ -247,33 +237,13 @@
      "license": "BSD-3-Clause"
     },
     {
-     "name": "onnx",
-     "version": "1.20.1",
-     "license": "Apache-2.0"
-    },
-    {
      "name": "onnxruntime-directml",
      "version": "1.23.0",
      "license": "MIT"
     },
     {
-     "name": "opencv-python",
-     "version": "4.13.0.92",
-     "license": "Apache-2.0"
-    },
-    {
      "name": "opencv-python-headless",
      "version": "4.13.0.92",
-     "license": "Apache-2.0"
-    },
-    {
-     "name": "optimum",
-     "version": "2.1.0",
-     "license": "Apache-2.0"
-    },
-    {
-     "name": "optimum-onnx",
-     "version": "0.1.0",
      "license": "Apache-2.0"
     },
     {
@@ -382,21 +352,6 @@
      "license": "Apache-2.0"
     },
     {
-     "name": "scikit-learn",
-     "version": "1.7.2",
-     "license": "BSD-3-Clause"
-    },
-    {
-     "name": "scipy",
-     "version": "1.15.3",
-     "license": "BSD-3-Clause"
-    },
-    {
-     "name": "sentence-transformers",
-     "version": "5.2.3",
-     "license": "Apache-2.0"
-    },
-    {
      "name": "sentry-sdk",
      "version": "2.53.0",
      "license": "MIT"
@@ -424,11 +379,6 @@
     {
      "name": "sympy",
      "version": "1.14.0",
-     "license": "BSD-3-Clause"
-    },
-    {
-     "name": "threadpoolctl",
-     "version": "3.6.0",
      "license": "BSD-3-Clause"
     },
     {
@@ -499,8 +449,8 @@
    ],
    "summary": {
     "MIT": 33,
-    "BSD-3-Clause": 25,
-    "Apache-2.0": 19,
+    "BSD-3-Clause": 21,
+    "Apache-2.0": 13,
     "MPL-2.0": 2,
     "ISC": 2,
     "Unlicense": 1,
@@ -1105,17 +1055,17 @@
     },
     {
      "name": "getrandom",
-     "version": "0.3.4",
-     "license": "Apache-2.0"
-    },
-    {
-     "name": "getrandom",
      "version": "0.2.17",
      "license": "Apache-2.0"
     },
     {
      "name": "getrandom",
      "version": "0.4.4",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "getrandom",
+     "version": "0.3.4",
      "license": "Apache-2.0"
     },
     {
@@ -1170,12 +1120,12 @@
     },
     {
      "name": "hashbrown",
-     "version": "0.12.3",
+     "version": "0.17.2",
      "license": "Apache-2.0"
     },
     {
      "name": "hashbrown",
-     "version": "0.17.2",
+     "version": "0.12.3",
      "license": "Apache-2.0"
     },
     {
@@ -1295,12 +1245,12 @@
     },
     {
      "name": "indexmap",
-     "version": "1.9.3",
+     "version": "2.15.0",
      "license": "Apache-2.0"
     },
     {
      "name": "indexmap",
-     "version": "2.15.0",
+     "version": "1.9.3",
      "license": "Apache-2.0"
     },
     {
@@ -1455,12 +1405,12 @@
     },
     {
      "name": "miniz_oxide",
-     "version": "0.8.9",
+     "version": "0.9.1",
      "license": "Apache-2.0"
     },
     {
      "name": "miniz_oxide",
-     "version": "0.9.1",
+     "version": "0.8.9",
      "license": "Apache-2.0"
     },
     {
@@ -2070,12 +2020,12 @@
     },
     {
      "name": "system-deps",
-     "version": "9.0.1",
+     "version": "7.0.8",
      "license": "Apache-2.0"
     },
     {
      "name": "system-deps",
-     "version": "7.0.8",
+     "version": "9.0.1",
      "license": "Apache-2.0"
     },
     {
@@ -2175,12 +2125,12 @@
     },
     {
      "name": "thiserror",
-     "version": "1.0.69",
+     "version": "2.0.21",
      "license": "Apache-2.0"
     },
     {
      "name": "thiserror",
-     "version": "2.0.21",
+     "version": "1.0.69",
      "license": "Apache-2.0"
     },
     {
@@ -2535,12 +2485,12 @@
     },
     {
      "name": "windows-sys",
-     "version": "0.45.0",
+     "version": "0.61.2",
      "license": "Apache-2.0"
     },
     {
      "name": "windows-sys",
-     "version": "0.61.2",
+     "version": "0.45.0",
      "license": "Apache-2.0"
     },
     {

@@ -205,7 +205,7 @@ def main():
             "title": "Embedding model",
             "items": [
                 {
-                    "name": "CLIP ViT-L-14 (OpenCLIP weights, loaded via sentence-transformers)",
+                    "name": "CLIP ViT-L-14 (OpenCLIP weights, loaded via transformers CLIPModel)",
                     "version": "laion/CLIP-ViT-L-14",
                     "license": "MIT",
                     "url": "https://github.com/mlfoundations/open_clip",

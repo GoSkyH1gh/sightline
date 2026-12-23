@@ -1,55 +1,8 @@
 from abc import ABC, abstractmethod
+from pathlib import Path
 import numpy as np
 from PIL import Image
 from typing import List
-
-
-def _patch_transformers_clip_config() -> None:
-    """transformers v5 moved CLIP's flat attributes under text_config/vision_config,
-    but sentence-transformers still reads config.hidden_size right after loading an
-    ONNX CLIP model (Transformer.get_word_embedding_dimension), which crashes with
-    AttributeError. Expose a read-only alias when the flat attribute is gone."""
-    try:
-        from transformers import CLIPConfig
-        if "hidden_size" not in CLIPConfig().to_dict() and not isinstance(
-            getattr(CLIPConfig, "hidden_size", None), property
-        ):
-            CLIPConfig.hidden_size = property(lambda self: self.text_config.hidden_size)
-    except Exception:
-        pass
-
-
-def _patch_optimum_onnxruntime_flag() -> None:
-    """optimum decides "onnxruntime available" from an allowlist of *distribution*
-    names, which does not include onnxruntime-directml -- even though the DirectML
-    build provides the onnxruntime module. Without this patch, exporting a model
-    that has no pre-exported ONNX (e.g. the laion CLIP repos) crashes in
-    fix_dynamic_axes with 'onnx and onnxruntime packages are necessary'."""
-    try:
-        import onnxruntime  # noqa: F401
-        import optimum.utils.import_utils as iu
-        if not iu._onnxruntime_available:
-            iu._onnxruntime_available = True
-    except Exception:
-        pass
-
-
-def _pick_providers(preferred_device: str) -> list:
-    """Intersect preferred providers with what onnxruntime actually has."""
-    try:
-        import onnxruntime
-        available = set(onnxruntime.get_available_providers())
-    except Exception:
-        available = {"CPUExecutionProvider"}
-    preference = {
-        "cuda": ["CUDAExecutionProvider", "CPUExecutionProvider"],
-        "directml": ["DmlExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"],
-        "cpu": ["CPUExecutionProvider"],
-    }.get(preferred_device, ["DmlExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"])
-    providers = [p for p in preference if p in available]
-    if not providers:
-        providers = ["CPUExecutionProvider"]
-    return providers
 
 
 class EmbeddingModel(ABC):
@@ -82,58 +35,118 @@ class EmbeddingModel(ABC):
         pass
 
 
-class CLIPModel(EmbeddingModel):
-    """CLIP model using the sentence-transformers ONNX backend.
+def _clip_dir(path: Path) -> Path:
+    """CLIP payload inside a sentence-transformers repo snapshot, if nested."""
+    inner = path / "0_CLIPModel"
+    return inner if inner.is_dir() else path
 
-    Execution provider is chosen automatically from what onnxruntime has
-    available (DirectML on Windows GPUs, CPU otherwise — the shipped wheel
-    is onnxruntime-directml, so no CUDA provider is present).
-    On first run the model is auto-exported to ONNX and cached locally;
-    subsequent runs load from cache instantly.
+
+def _find_snapshot(models_dir: Path, repo: str) -> Path | None:
+    snapshots = models_dir / ("models--" + repo.replace("/", "--")) / "snapshots"
+    if not snapshots.is_dir():
+        return None
+    cands = [s for s in snapshots.iterdir() if s.is_dir()]
+    cands.sort(key=lambda s: s.stat().st_mtime, reverse=True)
+    for snap in cands:
+        inner = snap / "0_CLIPModel"
+        if (inner / "config.json").is_file() or (snap / "config.json").is_file():
+            return _clip_dir(snap)
+    return None
+
+
+def _resolve_model_dir(source: str, cache_folder: str | None) -> str:
+    """Resolve the local snapshot directory for a model repo.
+
+    Official repos keep the transformers CLIP payload under 0_CLIPModel/; a
+    plain local directory or raw CLIP repo keeps it at the root. Loading from
+    this directory with local_files_only=True keeps app startup offline: the
+    model_store downloads files explicitly before loading.
+    """
+    p = Path(source)
+    if p.is_dir():
+        return str(_clip_dir(p))
+    if cache_folder:
+        local = _find_snapshot(Path(cache_folder), source)
+        if local is not None:
+            return str(local)
+    from huggingface_hub import snapshot_download
+    snap = snapshot_download(
+        source,
+        cache_dir=cache_folder,
+        local_files_only=bool(cache_folder),
+    )
+    return str(_clip_dir(Path(snap)))
+
+
+class CLIPModel(EmbeddingModel):
+    """CLIP image/text embeddings via transformers CLIPModel on CPU.
+
+    The model files come from the app's local Hugging Face cache (downloaded
+    and verified by model_store before loading).
     """
 
-    def __init__(self, model_name: str = "clip-ViT-B-32", device: str = "directml",
+    BATCH_SIZE = 128
+
+    def __init__(self, model_name: str = "clip-ViT-B-32", device: str = "cpu",
                  hf_repo: str | None = None, cache_folder: str | None = None):
         # Imported lazily so tests and tooling can run without torch installed.
-        from sentence_transformers import SentenceTransformer
-        _patch_optimum_onnxruntime_flag()
-        _patch_transformers_clip_config()
+        import torch
+        from transformers import CLIPModel as TransformersCLIPModel, CLIPProcessor
+
+        self._torch = torch
         self._model_name = model_name
         self.device = device
         self._dim: int | None = None
 
-        providers = _pick_providers(device)
-        print(f"Loading {model_name} (ONNX backend, providers={providers})...")
-        # optimum expects a single string as `provider` and a list as `providers`;
-        # passing the list as `provider` crashes the export path (it validates the
-        # list object itself against available providers)
-        kwargs = {"backend": "onnx", "model_kwargs": {"providers": providers}}
-        # hf_repo is the Hugging Face repo id (short names resolve to the
-        # sentence-transformers org); cache_folder keeps all model files inside
-        # the app's data dir so they can be inspected and deleted from the app
-        if cache_folder:
-            kwargs["cache_folder"] = cache_folder
-        self.model = SentenceTransformer(hf_repo or model_name, **kwargs)
-        print(f"[+] Model loaded on {providers[0]}")
+        source = hf_repo
+        if not source:
+            p = Path(model_name)
+            source = model_name if p.is_dir() or "/" in model_name else f"sentence-transformers/{model_name}"
+        print(f"Loading {model_name}...")
+        local_dir = _resolve_model_dir(source, cache_folder)
+        self._processor = CLIPProcessor.from_pretrained(local_dir, local_files_only=True)
+        self._model = TransformersCLIPModel.from_pretrained(local_dir, local_files_only=True)
+        self._model.eval()
+        print("[+] Model loaded")
+
+    @staticmethod
+    def _feature_tensor(out):
+        # transformers 4.x returns a tensor; tolerate structured outputs too.
+        if hasattr(out, "pooler_output"):
+            return out.pooler_output
+        if hasattr(out, "image_embeds"):
+            return out.image_embeds
+        if hasattr(out, "text_embeds"):
+            return out.text_embeds
+        return out
+
+    def _to_numpy(self, tensor) -> np.ndarray:
+        return tensor.detach().cpu().numpy().astype(np.float32, copy=False)
 
     def encode_images(self, images: List[Image.Image]) -> np.ndarray:
-        embeddings = self.model.encode(
-            images,
-            batch_size=128,
-            show_progress_bar=False,
-            convert_to_numpy=True,
-        )
-        return embeddings
+        if not images:
+            return np.empty((0, self.embedding_dim), dtype=np.float32)
+        chunks = []
+        with self._torch.inference_mode():
+            for start in range(0, len(images), self.BATCH_SIZE):
+                batch = images[start:start + self.BATCH_SIZE]
+                inputs = self._processor.image_processor(images=batch, return_tensors="pt")
+                feats = self._feature_tensor(self._model.get_image_features(**inputs))
+                chunks.append(self._to_numpy(feats))
+        return np.concatenate(chunks, axis=0)
 
     def encode_text(self, text: str) -> np.ndarray:
-        embedding = self.model.encode(
-            [text],
-            convert_to_numpy=True,
-        )
-        return embedding[0]
+        return self.encode_texts([text])[0]
 
     def encode_texts(self, texts: List[str]) -> np.ndarray:
-        return self.model.encode(texts, convert_to_numpy=True)
+        if not texts:
+            return np.empty((0, self.embedding_dim), dtype=np.float32)
+        with self._torch.inference_mode():
+            inputs = self._processor.tokenizer(
+                texts, padding=True, truncation=True, return_tensors="pt"
+            )
+            feats = self._feature_tensor(self._model.get_text_features(**inputs))
+            return self._to_numpy(feats)
 
     @property
     def model_name(self) -> str:
@@ -141,14 +154,7 @@ class CLIPModel(EmbeddingModel):
 
     @property
     def embedding_dim(self) -> int:
-        # the ONNX backend does not always expose get_sentence_embedding_dimension
-        # (it returns None there), which crashed startup with int(None); probe
-        # the real output shape once instead
-        dim = None
-        try:
-            dim = self.model.get_sentence_embedding_dimension()
-        except Exception:
-            dim = None
+        dim = getattr(getattr(self._model, "config", None), "projection_dim", None)
         if dim:
             return int(dim)
         if self._dim is None:
