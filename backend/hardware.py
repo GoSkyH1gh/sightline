@@ -43,9 +43,28 @@ def _ram_gb() -> float | None:
             return None
 
 
+def _no_window_kwargs() -> dict:
+    """Hide child helper windows on Windows.
+
+    The desktop app runs under the GUI subsystem, so spawning a console
+    process such as PowerShell opens a visible console window unless
+    CREATE_NO_WINDOW is passed. dxdiag is a GUI process and also needs
+    STARTF_USESHOWWINDOW + SW_HIDE. Elsewhere this is a no-op.
+    """
+    if os.name != "nt":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = subprocess.SW_HIDE
+    return {
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        "startupinfo": si,
+    }
+
+
 def _ps_json(script: str, timeout: int = 10) -> list | None:
     """Run a PowerShell snippet (base64-encoded to avoid quoting issues).
-    Tries Windows PowerShell first, then PowerShell 7 (pwsh) — some systems
+    Tries Windows PowerShell first, then PowerShell 7 (pwsh) - some systems
     only have one of them."""
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
     for exe in ("powershell", "pwsh"):
@@ -53,6 +72,7 @@ def _ps_json(script: str, timeout: int = 10) -> list | None:
             out = subprocess.run(
                 [exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
                 capture_output=True, text=True, timeout=timeout,
+                **_no_window_kwargs(),
             )
             if out.returncode != 0:
                 continue
@@ -77,7 +97,8 @@ def _dxdiag_vram() -> dict:
         with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as f:
             tmp = f.name
         try:
-            subprocess.run(["dxdiag", "/t", tmp], capture_output=True, timeout=45)
+            subprocess.run(["dxdiag", "/t", tmp], capture_output=True, timeout=45,
+                           **_no_window_kwargs())
             with open(tmp, encoding="utf-8", errors="ignore") as f:
                 text = f.read()
         finally:
