@@ -76,10 +76,11 @@ Assert-NativeExit { pnpm --dir (Join-Path $root "frontend") build }
 
 Write-Host "== 4/4 tauri build =="
 # tauri.bundle.json adds pyembed/ + backend/ (and the python DLLs next to the
-# exe) to the installer payload
-Push-Location (Join-Path $root "src-tauri")
+# exe) to the installer payload. Use the repo-pinned @tauri-apps/cli through
+# pnpm so CI runners do not need a globally installed cargo-tauri.
+Push-Location $root
 try {
-  Assert-NativeExit { cargo tauri build --config tauri.bundle.json }
+  Assert-NativeExit { pnpm exec tauri build --config src-tauri/tauri.bundle.json }
 } finally {
   Pop-Location
 }

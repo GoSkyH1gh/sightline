@@ -73,10 +73,17 @@ so an installer built without the staged runtime dies before `main()` with
 `scripts/build-release.ps1` has staged `src-tauri/pyembed` + `src-tauri/backend`.
 
 The release script is CI-friendly: every step is scripted and non-interactive
-(`uv python install`, `uv pip install`, `pnpm build`, `cargo tauri build`), and
-github-hosted `windows-latest` runners already ship Rust, Node, makensis (NSIS)
-and WebView2, so a workflow can just run this script and upload the installer
-from `src-tauri/target/release/bundle/nsis/` as an artifact or release asset.
+(`uv python install`, `uv pip install`, `pnpm build`, the pnpm-pinned Tauri CLI),
+and `.github/workflows/release.yml` builds the installer on `windows-latest`.
+Push a tag matching `v*` to publish a GitHub Release with the installer and its
+SHA-256 checksum; use the workflow's manual **Run workflow** action to build
+the installer artifact without cutting a release. The workflow requires no
+secrets beyond the automatic `GITHUB_TOKEN`.
+
+The installer is currently Windows-only (x64). The backend and UI are largely
+portable, but the shipped runtime, DirectML OCR provider, shell embedding paths
+and release script are Windows-specific; Linux and macOS would need a separate
+porting pass.
 
 The script prunes the staged runtime (`scripts/prune_pyembed.py`) before bundling,
 which cuts the installer from ~219 MB to ~158 MB and the installed size from
