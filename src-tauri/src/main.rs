@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Sightline desktop shell.
 //!
 //! Runs the Python indexing backend in-process (see embed.rs): no sidecar
@@ -103,7 +105,7 @@ fn main() {
                 Ok(d) => d.join("index_data"),
                 Err(e) => {
                     let msg = format!("Sightline couldn't find its data folder: {e}");
-                    eprintln!("[setup] {msg}");
+                    embed::err_line(&format!("[setup] {msg}"));
                     app.manage(AppState {
                         backend: Arc::new(Mutex::new(embed::BackendState::failed(0, msg))),
                         logs: Arc::new(embed::LogRing::new(400, None)),
@@ -117,7 +119,7 @@ fn main() {
                     "Sightline can't create its data folder {}: {e}",
                     data_dir.display()
                 );
-                eprintln!("[setup] {msg}");
+                embed::err_line(&format!("[setup] {msg}"));
                 app.manage(AppState {
                     backend: Arc::new(Mutex::new(embed::BackendState::failed(0, msg))),
                     logs: Arc::new(embed::LogRing::new(400, None)),
@@ -183,7 +185,7 @@ fn main() {
                 Ok(())
             })();
             if let Err(e) = tray {
-                eprintln!("[setup] tray unavailable, continuing without it: {e}");
+                embed::err_line(&format!("[setup] tray unavailable, continuing without it: {e}"));
             }
             Ok(())
         })

@@ -37,6 +37,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner()) // survive poisoning from a panicking thread
 }
 
+// Best-effort terminal output: a release build uses the Windows GUI subsystem
+// and normally has no console attached, so stdout/stderr writes fail. Ignore
+// the error rather than letting println!/eprintln! panic the app on startup.
+// Redirected output (the headless smoke test) still works.
+pub fn out_line(msg: &str) {
+    let _ = writeln!(std::io::stdout(), "{msg}");
+}
+
+pub fn err_line(msg: &str) {
+    let _ = writeln!(std::io::stderr(), "{msg}");
+}
+
 // ---------------------------------------------------------------- log capture
 
 pub struct LogRing {
@@ -571,7 +583,7 @@ threading.Thread(target=_run, name="uvicorn", daemon=True).start()
                         if let Some(body) = http_get(port, "/status", &token) {
                             if body.contains(&boot_id) {
                                 with_state(&state, |st| st.token = Some(token.clone()));
-                                println!("[backend] in-process server is up on port {port}");
+                                out_line(&format!("[backend] in-process server is up on port {port}"));
                                 return;
                             }
                         }
@@ -609,7 +621,7 @@ pub fn start_async(
         .name("backend-boot".into())
         .spawn(move || {
             if let Err(e) = start_with_state(&data_dir, &paths, log_ring, state2.clone()) {
-                eprintln!("[backend] start failed: {e}");
+                err_line(&format!("[backend] start failed: {e}"));
                 with_state(&state2, |st| st.error = Some(e));
             }
         });
@@ -655,7 +667,7 @@ pub fn run_headless() -> i32 {
     let state = match start(&data_dir, &paths, ring) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("EMBED_ERROR {e}");
+            err_line(&format!("EMBED_ERROR {e}"));
             return 2;
         }
     };
@@ -666,15 +678,15 @@ pub fn run_headless() -> i32 {
             (st.token.is_some(), st.base_url.clone(), st.error.clone())
         };
         if ready {
-            println!("EMBED_READY {base_url}");
+            out_line(&format!("EMBED_READY {base_url}"));
             break;
         }
         if let Some(e) = err {
-            eprintln!("EMBED_ERROR {e}");
+            err_line(&format!("EMBED_ERROR {e}"));
             return 3;
         }
         if Instant::now() > deadline {
-            eprintln!("EMBED_TIMEOUT");
+            err_line("EMBED_TIMEOUT");
             return 4;
         }
         thread::sleep(Duration::from_millis(200));
