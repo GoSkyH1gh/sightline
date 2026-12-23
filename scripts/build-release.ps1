@@ -54,6 +54,19 @@ Assert-NativeExit { uv pip install --python (Join-Path $pyHome "python.exe") --b
 # the installer payload stays small; runs with the staged runtime's own python
 Assert-NativeExit { & (Join-Path $pyHome "python.exe") (Join-Path $root "scripts\prune_pyembed.py") $pyHome }
 
+# The exe statically imports python310.dll, so the runtime DLLs must sit next to
+# sightline.exe at the install root as well as inside pyembed/python/. Stage
+# separate copies: the bundler keys resources by source path, so mapping
+# pyembed/python/<dll> both as part of the directory and to a bare root name
+# makes it drop four of the five root DLLs (installed exe then dies with
+# "python310.dll was not found"). tauri.bundle.json maps these copies to root.
+$rootDllDir = Join-Path $pyRoot "root"
+if (Test-Path $rootDllDir) { Remove-Item -Recurse -Force $rootDllDir }
+New-Item -ItemType Directory -Path $rootDllDir | Out-Null
+foreach ($dll in @("python310.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll")) {
+  Copy-Item (Join-Path $pyHome $dll) (Join-Path $rootDllDir $dll)
+}
+
 if (Test-Path $backendCopy) { Remove-Item -Recurse -Force $backendCopy }
 robocopy (Join-Path $root "backend") $backendCopy /E /XD .venv __pycache__ .pytest_cache .pytest-tmp index_data build-pyinstaller tests /XF *.pyc *.log nul > $null
 if ($LASTEXITCODE -ge 8) { throw "robocopy of backend failed with code $LASTEXITCODE" }

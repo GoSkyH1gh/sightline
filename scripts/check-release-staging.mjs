@@ -12,12 +12,27 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pyDir = path.join(root, "src-tauri", "pyembed", "python");
+const rootDllDir = path.join(root, "src-tauri", "pyembed", "root");
+const rootDlls = [
+  "python310.dll",
+  "python3.dll",
+  "vcruntime140.dll",
+  "vcruntime140_1.dll",
+  "vcruntime140_threads.dll",
+];
 
 const missing = [];
 if (!existsSync(pyDir) || !statSync(pyDir, { throwIfNoEntry: false })?.isDirectory()) {
   missing.push("src-tauri/pyembed/python/ (embedded Python runtime)");
 } else if (process.platform === "win32" && !existsSync(path.join(pyDir, "python310.dll"))) {
   missing.push("src-tauri/pyembed/python/python310.dll");
+}
+if (process.platform === "win32") {
+  for (const dll of rootDlls) {
+    if (!existsSync(path.join(rootDllDir, dll))) {
+      missing.push(`src-tauri/pyembed/root/${dll} (copy next to sightline.exe)`);
+    }
+  }
 }
 if (!existsSync(path.join(root, "src-tauri", "backend", "main.py"))) {
   missing.push("src-tauri/backend/main.py (backend source copy)");
