@@ -1,0 +1,6 @@
+# Point PyO3 at the backend's uv venv so the build links against its CPython 3.10
+# (the venv python is a trampoline to the uv-managed base install, which owns
+# python310.dll; build.rs resolves that via pyvenv.cfg to copy the DLLs next
+# to the exe for `cargo run`).
+[env]
+PYO3_PYTHON = { value = "../backend/.venv/Scripts/python.exe", relative = true }

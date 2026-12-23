@@ -1,5 +1,5 @@
 [project]
-name = "supa-search-backend"
+name = "sightline-backend"
 version = "0.1.0"
 description = "Sightline - Local Image Intelligence with CLIP and OCR"
 readme = "README.md"
@@ -9,18 +9,33 @@ dependencies = [
     "pillow",
     "faiss-cpu",
     "numpy",
-    "sentence-transformers>=3.0",
-    "optimum",                        # plain optimum — no [onnxruntime] extra to avoid CPU onnxruntime dep
+    "torch>=2.2,<3",
+    "transformers>=4.57,<5",
     "onnxruntime-directml",
-    # rapidocr-onnxruntime installed with --no-deps to avoid pulling in plain onnxruntime
-    # its actual deps are listed below:
+    # rapidocr-onnxruntime installed with --no-deps to avoid pulling in plain
+    # onnxruntime / non-headless OpenCV; its actual deps are listed below:
     "opencv-python-headless",
     "pyclipper",
     "shapely",
     "six",
     "watchdog",
-    "ml-dtypes>=0.5.4",
-    "onnx>=1.20.1",
-    "optimum-onnx>=0.1.0",
     "rapidocr-onnxruntime>=1.4.4",
+    # pypdfium2 (Apache-2.0) instead of pymupdf: pymupdf is AGPL-3.0 unless a
+    # commercial license is bought, which would complicate distributing the app
+    "pypdfium2>=4.30",
+]
+
+# onnxruntime-directml provides the `onnxruntime` module WITH the DirectML
+# provider; plain onnxruntime must not be installed alongside it (both wheels
+# write the same package dir and the CPU build would win, silently disabling
+# GPU). opencv-python-headless provides the same cv2 module without the GUI
+# payload; rapidocr-onnxruntime lists the non-headless wheel, so exclude it.
+[tool.uv]
+exclude-dependencies = ["onnxruntime", "opencv-python"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "pymupdf>=1.28.2",  # dev-only: tests use it to create sample PDFs
 ]

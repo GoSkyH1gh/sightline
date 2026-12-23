@@ -1,0 +1,17 @@
+{
+  "name": "sightline",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Sightline - local image search desktop app (Tauri shell + Python backend + React frontend)",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "frontend": "pnpm --dir frontend dev",
+    "backend": "pnpm --dir backend exec uv run python main.py",
+    "test": "pnpm --dir backend exec uv run pytest tests -q",
+    "lint": "pnpm --dir frontend lint"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

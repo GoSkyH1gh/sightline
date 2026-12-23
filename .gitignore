@@ -13,13 +13,29 @@ wheels/
 
 # Project Specific Data
 backend/index_data/
+backend/.pytest-tmp/
 
 # Frontend dependencies and builds
 frontend/node_modules/
 frontend/dist/
+node_modules/
+
+# Tauri / Rust
+src-tauri/target/
+src-tauri/gen/
 
 # IDE and OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+nul
+src-tauri/pyembed/
+src-tauri/backend/
+src-tauri/resources-dist/
+
+# UI test fixtures and artifacts (generated, never committed)
+frontend/tests/fixtures/
+frontend/tests/artifacts/
+frontend/playwright-report/
+frontend/test-results/
