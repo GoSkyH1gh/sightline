@@ -75,6 +75,9 @@ Write-Host "== 3/4 frontend build =="
 Assert-NativeExit { pnpm --dir (Join-Path $root "frontend") build }
 
 Write-Host "== 4/4 tauri build =="
+# PyO3 links against CPython 3.10. Point cargo at the staged runtime so CI does
+# not need backend/.venv and the build uses the exact Python that gets bundled.
+$env:PYO3_PYTHON = Join-Path $pyHome "python.exe"
 # tauri.bundle.json adds pyembed/ + backend/ (and the python DLLs next to the
 # exe) to the installer payload. Use the repo-pinned @tauri-apps/cli through
 # pnpm so CI runners do not need a globally installed cargo-tauri.
