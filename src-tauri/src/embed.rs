@@ -23,7 +23,7 @@ use std::net::TcpStream;
 use std::os::unix::io::AsRawFd;
 #[cfg(windows)]
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -144,6 +144,68 @@ mod tests {
         assert_eq!(ring.last_progress().as_deref(), Some("download|55|Downloading"));
         let (phase, pct, msg) = parse_progress(&ring.last_progress().unwrap()).unwrap();
         assert_eq!((phase.as_str(), pct, msg.as_str()), ("download", 55, "Downloading"));
+    }
+
+    #[test]
+    fn hard_exit_terminates_a_child_promptly() {
+        const CHILD_ENV: &str = "SIGHTLINE_HARD_EXIT_TEST_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            hard_exit(7);
+        }
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(exe)
+            .arg("hard_exit_terminates_a_child_promptly")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(7));
+                return;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("hard_exit child did not terminate promptly");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn armed_watchdog_terminates_a_stalled_child() {
+        const CHILD_ENV: &str = "SIGHTLINE_EXIT_WATCHDOG_TEST_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            arm_hard_exit(Duration::from_millis(100), 9);
+            thread::sleep(Duration::from_secs(60));
+            std::process::exit(1);
+        }
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(exe)
+            .arg("armed_watchdog_terminates_a_stalled_child")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(9));
+                return;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("stalled child was not terminated by the exit watchdog");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -643,6 +705,45 @@ pub fn stop(state: &Arc<Mutex<BackendState>>) {
             let _ = server.bind(py).setattr("should_exit", true);
         });
     }
+}
+
+static EXIT_WATCHDOG_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Terminate the process without running C-runtime atexit handlers or DLL
+/// detach notifications. Normal process teardown (`std::process::exit`) can
+/// hang with the embedded PyTorch/DirectML/WebView2 DLLs loaded, leaving an
+/// invisible process holding the data-dir lock and GBs of RAM. SQLite WAL and
+/// the persistent queue tolerate an abrupt exit: the next launch resets a
+/// running job to pending and resumes it.
+pub fn hard_exit(code: i32) -> ! {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut core::ffi::c_void;
+            fn TerminateProcess(process: *mut core::ffi::c_void, exit_code: u32) -> i32;
+        }
+        // TerminateProcess returns only on failure.
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), code as u32);
+        }
+    }
+    // Fallback (and non-Windows): the ordinary exit path.
+    std::process::exit(code);
+}
+
+/// Last-resort watchdog for shutdown stalls after the exit event (for example
+/// inside Tauri cleanup): the process is killed by force after `grace`.
+pub fn arm_hard_exit(grace: Duration, code: i32) {
+    if EXIT_WATCHDOG_ARMED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("exit-watchdog".into())
+        .spawn(move || {
+            thread::sleep(grace);
+            hard_exit(code);
+        });
 }
 
 /// Headless mode for testing without a display: SIGHTLINE_EMBED_TEST=1 cargo run

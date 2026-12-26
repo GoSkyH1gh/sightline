@@ -200,11 +200,19 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Sightline");
 
-    app.run(|app, event| {
+    // run_return lets us finish Tauri cleanup and then terminate with
+    // hard_exit. App::run ends in std::process::exit, whose CRT atexit/DLL
+    // detach teardown can hang while the embedded Python/PyTorch/DirectML
+    // stack is loaded — the window closes but an invisible process keeps
+    // holding the data-dir lock and GBs of RAM until killed.
+    let exit_code = app.run_return(|app, event| {
         // also clean up on paths that skip CloseRequested
         if let tauri::RunEvent::Exit = event {
             let st = app.state::<AppState>();
             embed::stop(&st.backend);
+            // if cleanup before run_return itself stalls, kill after a grace period
+            embed::arm_hard_exit(std::time::Duration::from_secs(2), 0);
         }
     });
+    embed::hard_exit(exit_code);
 }
