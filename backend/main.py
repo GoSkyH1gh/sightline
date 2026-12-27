@@ -428,6 +428,7 @@ async def startup_event():
     queue = JobQueue(db)
     indexer = ImageIndexer(model, db, index_dir=str(DATA_DIR), use_ocr=use_ocr,
                            queue=queue)
+    watcher = FolderWatcher(indexer, queue=queue)
 
     # Job handlers: the indexer runs inside the persistent queue
     def _index_folder_job(payload, q):
@@ -439,9 +440,21 @@ async def startup_event():
         indexer.index_folder(
             payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id"),
             use_ocr=payload.get("ocr"))  # None -> indexer falls back to the ocr_default setting
+
+    def _remove_folder_job(payload, q):
+        folder_path = payload["folder_path"]
+        # the API already did this, but re-check at execution time: a model
+        # switch or boot catch-up could have re-armed the watch or queued an
+        # index job while this removal waited in line
+        if watcher:
+            watcher.remove_watch(folder_path)
+        db.cancel_pending_jobs("index_folder", "folder_path", folder_path)
+        indexer.remove_folder(folder_path, queue=q, job_id=q.snapshot().get("job_id"))
+        if watcher:
+            watcher.remove_watch(folder_path)
+
     queue.register("index_folder", _index_folder_job)
-    queue.register("remove_folder", lambda payload, q: indexer.remove_folder(
-        payload["folder_path"], queue=q, job_id=q.snapshot().get("job_id")))
+    queue.register("remove_folder", _remove_folder_job)
     queue.register("compact", lambda payload, q: indexer.compact())
 
     def _ensure_model_downloaded(name: str, q) -> None:
@@ -506,9 +519,13 @@ async def startup_event():
             indexer.reset_index()
             if not q.cancel_requested:  # a factory reset may have wiped settings
                 db.set_setting("model_name", name)
-            for folder in list(indexer.indexed_folders):
+            folders = [
+                f for f in indexer.indexed_folders
+                if not db.has_pending_job("remove_folder", "folder_path", f)
+            ]
+            for folder in folders:
                 q.enqueue("index_folder", {"folder_path": folder})
-            print(f"[model] Switched to {name} on {resolved}; re-indexing {len(indexer.indexed_folders)} folder(s)")
+            print(f"[model] Switched to {name} on {resolved}; re-indexing {len(folders)} folder(s)")
         except Exception:
             # roll the persisted choice back so a restart doesn't try to boot
             # the model that just failed — unless a cancel/factory-reset is in
@@ -519,7 +536,6 @@ async def startup_event():
 
     queue.register("download_model", _download_model)
     queue.register("switch_model", _switch_model)
-    watcher = FolderWatcher(indexer, queue=queue)
     # wire the dirty-set flush before the worker starts: a resumed job that
     # finishes immediately must not slip past the hook
     queue.on_finished = watcher.flush_dirty
@@ -528,9 +544,14 @@ async def startup_event():
     # catch-up scan of every registered folder at boot: files added/edited/
     # deleted while the app was closed produce no watcher events, and the
     # mtime-based incremental scan makes this cheap when nothing changed
-    # (the dedup makes it a no-op if a job is already pending)
+    # (the dedup makes it a no-op if a job is already pending). Folders with a
+    # removal still queued from the last session are left alone so the removal
+    # is not undone by a fresh index job.
     if indexer is not None:
-        folders = indexer.indexed_folders
+        folders = [
+            f for f in indexer.indexed_folders
+            if not db.has_pending_job("remove_folder", "folder_path", f)
+        ]
         if folders and not any(
             j["type"] == "index_folder" and j["status"] in ("pending", "running")
             for j in queue.db.list_jobs(200)
@@ -589,6 +610,10 @@ async def index_folder(request: IndexRequest):
     if (folder == data_resolved or data_resolved.is_relative_to(folder)
             or folder.is_relative_to(data_resolved)):
         raise HTTPException(status_code=400, detail="Sightline can't index its own data folder")
+    # re-adding a folder cancels a still-pending removal of it BEFORE
+    # registering/queueing: the worker could otherwise claim the index job
+    # while the removal is still marked pending and skip indexing it
+    db.cancel_pending_jobs("remove_folder", "folder_path", str(folder))
     # register the folder right away: remove-folder 404s on the folders table,
     # and without this an add-then-instantly-remove would 404 while the index
     # job is still queued (and the folder would then get indexed anyway)
@@ -601,9 +626,6 @@ async def index_folder(request: IndexRequest):
     if request.ocr is not None:
         payload["ocr"] = request.ocr
     job_id, created = queue.enqueue("index_folder", payload)
-    # re-adding a folder cancels a still-pending removal of it, so the two jobs
-    # can't run back-to-back and leave the folder unindexed
-    db.cancel_pending_jobs("remove_folder", "folder_path", str(folder))
     if not created:
         return {"status": "already_queued", "job_id": job_id}
     if watcher and settings_mod.load_all(db).get("auto_watch", True):

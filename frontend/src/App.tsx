@@ -128,6 +128,20 @@ function applyFilters(results: SearchResult[], f: Filters): SearchResult[] {
   return out
 }
 
+/** True when filePath lives inside folder (path-boundary aware, so /photos2 is not under /photos). */
+function isPathInFolder(filePath: string, folder: string): boolean {
+  const root = folder.replace(/[\\/]+$/, '')
+  if (!root) return false
+  if (filePath === root) return true
+  return filePath.length > root.length && filePath.startsWith(root)
+    && (filePath[root.length] === '/' || filePath[root.length] === '\\')
+}
+
+function isInRemovedFolder(filePath: string, folders: Set<string>): boolean {
+  for (const f of folders) if (isPathInFolder(filePath, f)) return true
+  return false
+}
+
 /** Fullscreen overlay (Settings, Duplicates): truly modal — focus moves in, Tab is trapped, Esc closes, focus returns to the trigger. */
 function Overlay({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -173,6 +187,7 @@ export default function App() {
   const libraryRef = useRef(library)
   useEffect(() => { libraryRef.current = library }, [library])
   const loadMoreUsedRef = useRef(false)
+  const libSeqRef = useRef(0)
   const numImagesRef = useRef(0)
   const libraryLenRef = useRef(0)
   const libraryCursorRef = useRef<string | null>(null)
@@ -211,9 +226,12 @@ export default function App() {
   const searchSeqRef = useRef(0)
   const visualBusyRef = useRef(false) // one similar/visual search in flight at a time
   const removedPathsRef = useRef(new Set<string>()) // remove-from-index: in-flight or already done
+  const removedFoldersRef = useRef(new Set<string>()) // folders removed this session: filter stale responses
   const settingsSeqRef = useRef(0) // only the newest settings PUT applies its response
   const modelBusyRef = useRef(new Set<string>()) // model download/delete in flight per model
   const tickInFlightRef = useRef(false) // never run two status polls at once
+  const dataEpochRef = useRef(0) // bumped when a folder removal lands; discards in-flight stale polls
+  const pollNowRef = useRef<(() => void) | null>(null)
   const lastCountRef = useRef(-1)
   const lastTimelineRef = useRef(0)
   const queryRef = useRef('')
@@ -318,6 +336,7 @@ export default function App() {
   const settingsLoadedRef = useRef(false)
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const storageLoadedRef = useRef(false)
+  const storageSeqRef = useRef(0)
   useEffect(() => {
     if (!ready || !status) return
     let cancelled = false
@@ -340,9 +359,15 @@ export default function App() {
         })
     }
     if (settingsOpen && !storageLoadedRef.current) {
+      const seq = ++storageSeqRef.current
       api.getStorage()
-        .then((s) => { if (!cancelled) { storageLoadedRef.current = true; setStorage(s); setStorageError(null) } })
-        .catch((e) => { if (!cancelled) setStorageError(e as Error) })
+        .then((s) => {
+          if (cancelled || seq !== storageSeqRef.current) return
+          storageLoadedRef.current = true
+          setStorage(s)
+          setStorageError(null)
+        })
+        .catch((e) => { if (!cancelled && seq === storageSeqRef.current) setStorageError(e as Error) })
     }
     if (!hardwareRef.current && hwTick < 6) {
       api.getHardware()
@@ -357,15 +382,27 @@ export default function App() {
     if (!ready) return
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
-    const schedule = (ms: number) => { if (!cancelled) timer = setTimeout(tick, ms) }
+    const schedule = (ms: number) => {
+      if (cancelled) return
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(tick, ms)
+    }
     const tick = async () => {
       if (tickInFlightRef.current) return
       tickInFlightRef.current = true
       try {
         if (document.hidden && statusRef.current) { schedule(30000); return }
         try {
+          const epoch = dataEpochRef.current
           const [s, j] = await Promise.all([api.getStatus(), api.getJobs()])
           if (cancelled) return
+          if (epoch !== dataEpochRef.current) {
+            // a folder removal completed while this poll was in flight: the
+            // response still lists the removed folder/photos, so discard it
+            // and re-poll right away instead of letting stale state win
+            schedule(50)
+            return
+          }
           failCountRef.current = 0
           noStatusSinceRef.current = null
           setBackendDown(false)
@@ -377,6 +414,7 @@ export default function App() {
             try {
               const tl = await api.getTimeline()
               if (cancelled) return
+              if (epoch !== dataEpochRef.current) { schedule(50); return }
               setMonths(tl.map((b) => b.ym))
               lastCountRef.current = s.num_images
               lastTimelineRef.current = Date.now()
@@ -397,10 +435,20 @@ export default function App() {
         tickInFlightRef.current = false
       }
     }
+    pollNowRef.current = () => {
+      if (tickInFlightRef.current) return // the in-flight tick reschedules itself
+      if (timer) { clearTimeout(timer); timer = null }
+      void tick()
+    }
     tick()
     const onVis = () => { if (!document.hidden) tick() }
     document.addEventListener('visibilitychange', onVis)
-    return () => { cancelled = true; clearTimeout(timer ?? undefined); document.removeEventListener('visibilitychange', onVis) }
+    return () => {
+      cancelled = true
+      clearTimeout(timer ?? undefined)
+      if (pollNowRef.current) pollNowRef.current = null
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [ready])
 
   // announce indexing status transitions (not every 2.5 s poll) to screen
@@ -454,10 +502,12 @@ export default function App() {
         signal: ac.signal,
       })
       if (seq !== searchSeqRef.current) return // a newer search already started
+      // a file or folder removed from the index mid-flight must not come back
+      // when this in-flight response lands
+      results = results.filter((r) =>
+        !removedPathsRef.current.has(r.image_path)
+        && !isInRemovedFolder(r.image_path, removedFoldersRef.current))
       rawResultsRef.current = results
-      // a file removed from the index mid-flight must not come back when
-      // this in-flight response lands
-      results = results.filter((r) => !removedPathsRef.current.has(r.image_path))
       results = applyFilters(results, f)
       setSearch({ query, results, loading: false, error: null })
       setLiveMsg(`${results.length} match${results.length === 1 ? '' : 'es'} for \u201C${query}\u201D`)
@@ -518,8 +568,11 @@ export default function App() {
       lastVisualRef.current = { kind: 'file', file }
       setSearch({ query: '', results: null, loading: true, error: null })
       try {
-        const results = await api.searchImageFile(file, { topK: 100, signal: ac.signal })
+        let results = await api.searchImageFile(file, { topK: 100, signal: ac.signal })
         if (seq !== searchSeqRef.current) return
+        results = results.filter((r) =>
+          !removedPathsRef.current.has(r.image_path)
+          && !isInRemovedFolder(r.image_path, removedFoldersRef.current))
         rawResultsRef.current = results
         setSearch({ query: '', results, loading: false, error: null })
         setLiveMsg(`${results.length} similar photos`)
@@ -548,8 +601,11 @@ export default function App() {
       lastVisualRef.current = { kind: 'similar', path: item.image_path }
       setSearch((s) => ({ ...s, query: '', loading: true, error: null }))
       try {
-        const results = await api.searchSimilar(item.image_path, { topK: 100, signal: ac.signal })
+        let results = await api.searchSimilar(item.image_path, { topK: 100, signal: ac.signal })
         if (seq !== searchSeqRef.current) return
+        results = results.filter((r) =>
+          !removedPathsRef.current.has(r.image_path)
+          && !isInRemovedFolder(r.image_path, removedFoldersRef.current))
         rawResultsRef.current = results
         setSearch({ query: '', results, loading: false, error: null })
         setLiveMsg(`${results.length} similar photos`)
@@ -572,20 +628,33 @@ export default function App() {
   useEffect(() => {
     if (!ready) return
     const ac = new AbortController()
+    const seq = ++libSeqRef.current
+    // a new first page invalidates any in-flight Load more from the previous
+    // filter/list so stale rows can never be appended or overwrite total
+    loadMoreAbortRef.current?.abort()
+    loadMoreAbortRef.current = null
+    setLoadingMore(false)
+    loadMoreUsedRef.current = false
+    libraryCursorRef.current = null
     setLibrary((l) => ({ ...l, loading: true, error: null }))
     setLibFailed(null)
     api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: 0, signal: ac.signal })
       .then((r) => {
+        if (seq !== libSeqRef.current) return
         libraryCursorRef.current = r.next_cursor ?? null
         setLibrary({ files: r.files, total: r.total, loading: false, error: null })
       })
-      .catch((e) => { if ((e as Error).name !== 'AbortError') { setLibrary((l) => ({ ...l, loading: false, error: e as Error })); setLibFailed({ message: (e as Error).message }) } })
+      .catch((e) => {
+        if ((e as Error).name === 'AbortError' || seq !== libSeqRef.current) return
+        setLibrary((l) => ({ ...l, loading: false, error: e as Error }))
+        setLibFailed({ message: (e as Error).message })
+      })
     return () => ac.abort()
   }, [ready, libFolder, libMonth, libKind, libRefresh])
 
   // the index growing (a new folder's first batch landing, indexing finishing)
   // must refresh the first page — but never collapse a list the user has
-  // already scrolled past page 1
+  // already scrolled past page 1 (folder removal forces its own refresh)
   useEffect(() => {
     if (!ready) return
     const n = status?.num_images ?? 0
@@ -602,21 +671,29 @@ export default function App() {
     loadMoreAbortRef.current?.abort()
     const ac = new AbortController()
     loadMoreAbortRef.current = ac
+    const seq = libSeqRef.current
     try {
       // keyset cursor when available: deep OFFSET pages are O(offset) on the
       // backend, the cursor is O(limit)
       const before = libraryCursorRef.current
       const r = await api.listFiles({ folder: libFolder, month: libMonth, kind: libKind, limit: 200, offset: before ? 0 : libraryLenRef.current, before, signal: ac.signal })
-      libraryCursorRef.current = r.next_cursor ?? libraryCursorRef.current
+      if (seq !== libSeqRef.current || ac.signal.aborted) return // filter/list changed mid-flight
+      libraryCursorRef.current = r.next_cursor ?? null
       setLibrary((l) => {
         const seen = new Set(l.files.map((f) => f.id))
-        const fresh = r.files.filter((f) => !seen.has(f.id))
+        const fresh = r.files.filter((f) =>
+          !seen.has(f.id) && !isInRemovedFolder(f.image_path, removedFoldersRef.current))
         return { ...l, files: [...l.files, ...fresh], total: r.total }
       })
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') toast.error(`Could not load more: ${(e as Error).message}`)
+      if ((e as Error).name !== 'AbortError' && seq === libSeqRef.current) {
+        toast.error(`Could not load more: ${(e as Error).message}`)
+      }
     } finally {
-      if (!ac.signal.aborted) setLoadingMore(false)
+      if (loadMoreAbortRef.current === ac) {
+        loadMoreAbortRef.current = null
+        setLoadingMore(false)
+      }
     }
   }, [libFolder, libMonth, libKind, loadingMore])
 
@@ -630,11 +707,52 @@ export default function App() {
     } catch { /* next poll retries */ }
   }, [])
 
+  const refreshStatus = useCallback(async () => {
+    try {
+      const s = await api.getStatus()
+      setStatus((prev) => (JSON.stringify(prev) === JSON.stringify(s) ? prev : s))
+    } catch { /* next poll retries */ }
+  }, [])
+
+  const refreshStorage = useCallback(async () => {
+    const seq = ++storageSeqRef.current
+    try {
+      const s = await api.getStorage()
+      if (seq !== storageSeqRef.current) return
+      storageLoadedRef.current = true
+      setStorage(s)
+      setStorageError(null)
+    } catch (e) {
+      if (seq === storageSeqRef.current) setStorageError(e as Error)
+    }
+  }, [])
+
+  // The queue runs folder removal in the background; wait for that job to
+  // reach a terminal state instead of treating the enqueue response as done.
+  const waitForJob = useCallback(async (jobId: number): Promise<Job | null> => {
+    for (;;) {
+      const list = await api.getJobs()
+      const job = list.find((j) => j.id === jobId)
+      if (!job) return null // dropped out of the recent-jobs window: it finished
+      if (job.status === 'done' || job.status === 'failed' || job.status === 'cancelled') return job
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    }
+  }, [])
+
+  const forgetRemovedFolder = useCallback((folder: string) => {
+    const norm = (s: string) => s.replace(/[\\/]+$/, '')
+    const target = norm(folder)
+    for (const f of Array.from(removedFoldersRef.current)) {
+      if (norm(f) === target) removedFoldersRef.current.delete(f)
+    }
+  }, [])
+
   const handleAddFolder = useCallback(async (path: string, ocr = true) => {
     if (folderBusyRef.current.has(path)) return
     folderBusyRef.current.add(path)
     try {
       const r = await api.indexFolder(path, ocr)
+      forgetRemovedFolder(path)
       setFolderInput('')
       if (r.status === 'registered') {
         // no model installed yet: the folder is registered but nothing can index it
@@ -653,29 +771,81 @@ export default function App() {
     } finally {
       folderBusyRef.current.delete(path)
     }
-  }, [refreshJobs])
+  }, [refreshJobs, forgetRemovedFolder])
 
   const handleRemoveFolder = useCallback(async (folder: string) => {
     if (folderBusyRef.current.has(folder)) return
     folderBusyRef.current.add(folder)
     try {
-      await api.removeFolder(folder)
-      toast.success('Folder removed from the index.')
+      const res = await api.removeFolder(folder)
+      if (typeof res.job_id === 'number') {
+        const job = await waitForJob(res.job_id)
+        if (job && job.status === 'failed') {
+          toast.error(`Couldn't remove that folder from the index. Try again.`)
+          void refreshJobs()
+          void refreshStatus()
+          return
+        }
+        if (job && job.status === 'cancelled') {
+          toast.info('Folder removal was cancelled, so the folder stays in the index.')
+          void refreshJobs()
+          void refreshStatus()
+          return
+        }
+      }
+      // the removal job finished: drop the folder and its rows from every UI surface
+      dataEpochRef.current += 1
+      removedFoldersRef.current.add(folder)
+      setStatus((prev) => prev ? {
+        ...prev,
+        indexed_folders: prev.indexed_folders.filter((f) => f !== folder),
+      } : prev)
+      setLibrary((l) => {
+        const files = l.files.filter((f) => !isPathInFolder(f.image_path, folder))
+        const dropped = l.files.length - files.length
+        return { ...l, files, total: Math.max(files.length, l.total - dropped) }
+      })
+      setSearch((s) => {
+        if (!s.results) return s
+        return { ...s, results: s.results.filter((r) => !isPathInFolder(r.image_path, folder)) }
+      })
+      if (rawResultsRef.current) {
+        rawResultsRef.current = rawResultsRef.current.filter((r) => !isPathInFolder(r.image_path, folder))
+      }
+      // old cursor belongs to the pre-removal list and any in-flight first
+      // page or Load more response is stale now
+      libSeqRef.current += 1
+      loadMoreAbortRef.current?.abort()
+      loadMoreAbortRef.current = null
+      setLoadingMore(false)
+      loadMoreUsedRef.current = false
+      libraryCursorRef.current = null
+      setLibRefresh((x) => x + 1)
       if (filtersRef.current.folder === folder) {
         setFilters((f) => ({ ...f, folder: '' }))
+      } else if (queryRef.current) {
+        runSearchRef.current?.(queryRef.current)
       }
+      void refreshJobs()
+      void refreshStatus()
+      void refreshStorage()
+      pollNowRef.current?.()
+      toast.success('Folder removed from the index.')
     } catch {
       toast.error(`Couldn't remove that folder from the index. Try again.`)
+      void refreshJobs()
+      void refreshStatus()
     } finally {
       folderBusyRef.current.delete(folder)
     }
-  }, [])
+  }, [waitForJob, refreshJobs, refreshStatus, refreshStorage])
 
   const handleReindexFolder = useCallback(async (folder: string) => {
     if (folderBusyRef.current.has(folder)) return
     folderBusyRef.current.add(folder)
     try {
       const r = await api.indexFolder(folder, ocrOnIndex)
+      forgetRemovedFolder(folder)
       if (r.status === 'registered') {
         toast.info('Choose a search model in Settings to start indexing this folder.')
       } else {
@@ -686,7 +856,7 @@ export default function App() {
     } finally {
       folderBusyRef.current.delete(folder)
     }
-  }, [ocrOnIndex])
+  }, [ocrOnIndex, forgetRemovedFolder])
 
   const clearSearch = useCallback(() => {
     abortRef.current?.abort()
@@ -948,15 +1118,6 @@ export default function App() {
   }, [])
 
   // ------------------------------------------------------------------ settings
-
-  const refreshStorage = useCallback(async () => {
-    try {
-      setStorage(await api.getStorage())
-      setStorageError(null)
-    } catch (e) {
-      setStorageError(e as Error)
-    }
-  }, [])
 
   const [models, setModels] = useState<ModelsResponse | null>(null)
   const modelsRef = useRef<ModelsResponse | null>(null)

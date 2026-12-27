@@ -70,6 +70,8 @@ class FolderWatcher:
             pass
         if auto:
             for folder in self.indexer.indexed_folders:
+                if self._pending_removal(folder):
+                    continue
                 self.add_watch(folder)
 
     def stop(self):
@@ -80,9 +82,18 @@ class FolderWatcher:
         self.observer.stop()
         self.observer.join()
 
+    def _pending_removal(self, folder_path: str) -> bool:
+        """True when a remove_folder job for this root is still queued or running."""
+        try:
+            return self.indexer.db.has_pending_job("remove_folder", "folder_path", folder_path)
+        except Exception:
+            return False
+
     def add_watch(self, folder_path: str):
         path = Path(folder_path).resolve()
         with self._debounce_lock:
+            if self._pending_removal(str(path)):
+                return
             if not path.exists() or str(path) in self.watches:
                 return
             handler = FolderWatchHandler(
@@ -110,6 +121,8 @@ class FolderWatcher:
 
     def resume_all(self):
         for folder in self.indexer.indexed_folders:
+            if self._pending_removal(folder):
+                continue
             self.add_watch(folder)
         print(f"[watcher] Auto-watch resumed on {len(self.watches)} folders")
 

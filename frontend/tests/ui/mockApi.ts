@@ -76,6 +76,9 @@ export interface MockOptions {
   registeredFolders?: string[] // folders registered but not indexed (no model): only meaningful with empty:true
   settingsPutFail?: number // first N PUT /api/settings fail with a 500
   weirdName?: boolean // rename the first row to a ~250-char emoji filename
+  removeFolderDelay?: number // ms the queued remove_folder job stays pending before completing (default 120)
+  removeFolderFail?: boolean // the queued remove_folder job fails instead of removing rows
+  loadMoreDelay?: number // ms to hold /api/files requests that page past the first (before cursor)
 }
 
 interface Row {
@@ -146,7 +149,9 @@ function toRow(f: FixtureEntry, id: number): Row {
 }
 
 function json(route: Route, body: unknown, status = 200): void {
-  route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  void route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {
+    /* the page may have aborted the request or closed (e.g. a stale Load more) */
+  })
 }
 
 const MIME: Record<string, string> = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp', '.pdf': 'application/pdf' }
@@ -374,6 +379,9 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
         return d !== 0 ? d : b.id - a.id
       })
       const total = out.length // full filter match, before the cursor narrows it
+      if ((before || offset > 0) && opts.loadMoreDelay) {
+        await new Promise((r) => setTimeout(r, opts.loadMoreDelay))
+      }
       if (before) {
         const [bd, bi] = before.split('|')
         const bid = Number(bi)
@@ -484,7 +492,7 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
       return json(route, {
         data_dir: 'C:/fixture-data', db_bytes: 1_000_000, vector_bytes: 5_000_000, thumbs_bytes: 800_000,
         models_bytes: 2_330_000_000, total_bytes: 9_130_000_000, num_files: state.rows.length,
-        num_folders: folders.length, num_tombstones: 0, vector_count: state.rows.length,
+        num_folders: (state.status.indexed_folders as string[]).length, num_tombstones: 0, vector_count: state.rows.length,
       })
     }
     if (p === '/index' && method === 'POST') {
@@ -504,10 +512,38 @@ export async function installMock(page: Page, opts: MockOptions = {}): Promise<M
     }
     if (p === '/api/remove-folder' && method === 'POST') {
       const folderPath = String(body.folder_path ?? '')
-      const f = state.status.indexed_folders as string[]
-      const i = f.indexOf(folderPath)
-      if (i >= 0) f.splice(i, 1)
-      return json(route, { status: 'queued', job_id: state.jobs.length + 1 })
+      // like the real backend: enqueue a remove_folder job and let it run
+      // asynchronously, so the UI must wait for completion before refreshing
+      const id = state.jobs.reduce((m, j) => Math.max(m, Number(j.id) || 0), 0) + 1
+      const job: Record<string, unknown> = {
+        id, type: 'remove_folder', payload: { folder_path: folderPath },
+        status: 'pending', phase: 'Queued', phase_args: null, total: 0, processed: 0,
+        error: null, created_at: '', updated_at: '',
+      }
+      state.jobs.push(job)
+      const complete = () => {
+        if (job.status === 'cancelled') return
+        if (opts.removeFolderFail) {
+          job.status = 'failed'
+          job.phase = 'failed'
+          job.error = 'index files are locked by another process'
+          return
+        }
+        const f = state.status.indexed_folders as string[]
+        const i = f.indexOf(folderPath)
+        if (i >= 0) f.splice(i, 1)
+        const root = folderPath.replace(/[\\/]+$/, '')
+        state.rows = state.rows.filter((r) => !(r.folder === root || r.folder === folderPath
+          || (r.image_path.startsWith(root + '/') || r.image_path.startsWith(root + '\\'))))
+        state.status.num_images = state.rows.length
+        state.status.indexed = state.rows.length > 0
+        job.status = 'done'
+        job.phase = 'done'
+      }
+      const delay = opts.removeFolderDelay ?? 120
+      if (delay <= 0) complete()
+      else setTimeout(complete, delay)
+      return json(route, { status: 'accepted', job_id: id })
     }
     if (p === '/api/stop-indexing' && method === 'POST') {
       backend.stopIndexing()

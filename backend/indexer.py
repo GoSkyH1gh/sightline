@@ -365,6 +365,11 @@ class ImageIndexer:
         folder_str = str(folder_path)
 
         with self.lock:
+            # a removal queued before this job (model switch catch-up, boot
+            # scan) must win: indexing would re-register the folder and its rows
+            if self.db.has_pending_job("remove_folder", "folder_path", folder_str):
+                print(f"[index] Skipped (folder is being removed): {folder_str}")
+                return 0
             self.db.add_folder(folder_str)
 
         self._progress(job_id, phase="scanning", total=0, processed=0)
