@@ -1,5 +1,5 @@
 {
- "generated": "2026-12-23",
+ "generated": "2026-12-27",
  "groups": [
   {
    "id": "model",
@@ -393,7 +393,17 @@
     },
     {
      "name": "torch",
-     "version": "2.10.0",
+     "version": "2.4.1",
+     "license": "BSD-3-Clause"
+    },
+    {
+     "name": "torch-directml",
+     "version": "0.2.5.dev240914",
+     "license": "MIT"
+    },
+    {
+     "name": "torchvision",
+     "version": "0.19.1",
      "license": "BSD-3-Clause"
     },
     {
@@ -448,8 +458,8 @@
     }
    ],
    "summary": {
-    "MIT": 33,
-    "BSD-3-Clause": 21,
+    "MIT": 34,
+    "BSD-3-Clause": 22,
     "Apache-2.0": 13,
     "MPL-2.0": 2,
     "ISC": 2,
@@ -990,12 +1000,12 @@
     },
     {
      "name": "foldhash",
-     "version": "0.2.0",
+     "version": "0.1.5",
      "license": "Zlib"
     },
     {
      "name": "foldhash",
-     "version": "0.1.5",
+     "version": "0.2.0",
      "license": "Zlib"
     },
     {
@@ -1105,17 +1115,17 @@
     },
     {
      "name": "getrandom",
+     "version": "0.2.17",
+     "license": "Apache-2.0"
+    },
+    {
+     "name": "getrandom",
      "version": "0.4.4",
      "license": "Apache-2.0"
     },
     {
      "name": "getrandom",
      "version": "0.3.4",
-     "license": "Apache-2.0"
-    },
-    {
-     "name": "getrandom",
-     "version": "0.2.17",
      "license": "Apache-2.0"
     },
     {
@@ -1185,12 +1195,12 @@
     },
     {
      "name": "hashbrown",
-     "version": "0.15.5",
+     "version": "0.17.2",
      "license": "Apache-2.0"
     },
     {
      "name": "hashbrown",
-     "version": "0.17.2",
+     "version": "0.15.5",
      "license": "Apache-2.0"
     },
     {
@@ -1315,12 +1325,12 @@
     },
     {
      "name": "indexmap",
-     "version": "1.9.3",
+     "version": "2.15.0",
      "license": "Apache-2.0"
     },
     {
      "name": "indexmap",
-     "version": "2.15.0",
+     "version": "1.9.3",
      "license": "Apache-2.0"
     },
     {
@@ -1820,12 +1830,12 @@
     },
     {
      "name": "quick-xml",
-     "version": "0.42.0",
+     "version": "0.41.0",
      "license": "MIT"
     },
     {
      "name": "quick-xml",
-     "version": "0.41.0",
+     "version": "0.42.0",
      "license": "MIT"
     },
     {
@@ -1835,12 +1845,12 @@
     },
     {
      "name": "r-efi",
-     "version": "7.2.0",
+     "version": "5.3.0",
      "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
     },
     {
      "name": "r-efi",
-     "version": "5.3.0",
+     "version": "7.2.0",
      "license": "MIT OR Apache-2.0 OR LGPL-2.1-or-later"
     },
     {
@@ -2230,12 +2240,12 @@
     },
     {
      "name": "thiserror-impl",
-     "version": "2.0.21",
+     "version": "1.0.69",
      "license": "Apache-2.0"
     },
     {
      "name": "thiserror-impl",
-     "version": "1.0.69",
+     "version": "2.0.21",
      "license": "Apache-2.0"
     },
     {
@@ -2600,12 +2610,12 @@
     },
     {
      "name": "windows-link",
-     "version": "0.2.1",
+     "version": "0.101.0",
      "license": "Apache-2.0"
     },
     {
      "name": "windows-link",
-     "version": "0.101.0",
+     "version": "0.2.1",
      "license": "Apache-2.0"
     },
     {

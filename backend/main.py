@@ -427,7 +427,7 @@ async def startup_event():
     boot_progress("load-index", -1, "Loading your search index")
     queue = JobQueue(db)
     indexer = ImageIndexer(model, db, index_dir=str(DATA_DIR), use_ocr=use_ocr,
-                           queue=queue)
+                           queue=queue, device=resolved_device)
     watcher = FolderWatcher(indexer, queue=queue)
 
     # Job handlers: the indexer runs inside the persistent queue
@@ -515,6 +515,7 @@ async def startup_event():
             else:
                 new_model = _load_clip_model(name, resolved)
             indexer.set_model(new_model)
+            indexer.set_device(resolved)
             model = new_model
             indexer.reset_index()
             if not q.cancel_requested:  # a factory reset may have wiped settings

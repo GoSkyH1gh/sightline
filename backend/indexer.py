@@ -48,6 +48,18 @@ def _is_reparse_link(p: Path) -> bool:
     return bool(getattr(st, "st_reparse_tag", 0) & 0xA0000000)  # SYMLINK | MOUNT_POINT
 
 
+def _new_ocr_reader(use_dml: bool):
+    """Create a RapidOCR reader on DirectML or CPU. Returns (reader, used_dml)
+    so a DirectML init failure falls back to CPU and reports which ran."""
+    from rapidocr_onnxruntime import RapidOCR
+    if use_dml:
+        try:
+            return RapidOCR(det_use_dml=True, cls_use_dml=True, rec_use_dml=True), True
+        except Exception:
+            pass
+    return RapidOCR(), False
+
+
 class ImageIndexer:
     IMAGE_FORMATS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".jfif", ".tif", ".tiff"}
     DOC_FORMATS = {".pdf", ".txt", ".md", ".docx"}
@@ -71,10 +83,13 @@ class ImageIndexer:
         return "doc"
 
     def __init__(self, model: EmbeddingModel, db: Database, index_dir: str = "./index_data",
-                 use_ocr: bool = True, queue=None):
+                 use_ocr: bool = True, queue=None, device: str = "cpu"):
         self.model = model
         self.db = db
         self.queue = queue
+        # resolved runtime from the device setting: "directml" lets OCR use the
+        # GPU too, "cpu" keeps it off the GPU (matching the embedding model)
+        self.device = device
         # RLock: compound operations (remove_vector_ids -> compact, reset) re-enter;
         # every FAISS index access and every DB+index mutation pair happens under it
         self.lock = threading.RLock()
@@ -779,30 +794,29 @@ class ImageIndexer:
 
     # ------------------------------------------------------------- OCR
 
+    def set_device(self, device: str) -> None:
+        """Apply a changed resolved device; the cached OCR reader is rebuilt on
+        next use so it switches between DirectML and CPU with the setting."""
+        if device != self.device:
+            self.device = device
+            self.ocr_reader = None
+
     def _get_ocr_reader(self):
         if self.ocr_reader is None:
-            from rapidocr_onnxruntime import RapidOCR
             print("Loading RapidOCR ...")
-            try:
-                self.ocr_reader = RapidOCR(det_use_dml=True, cls_use_dml=True, rec_use_dml=True)
-            except Exception:
-                self.ocr_reader = RapidOCR()
-            print("[+] RapidOCR loaded")
+            self.ocr_reader, used_dml = _new_ocr_reader(self.device == "directml")
+            print(f"[+] RapidOCR loaded ({'GPU' if used_dml else 'CPU'})")
         return self.ocr_reader
 
     def estimate_ocr_ms(self, device: str = "directml") -> Optional[float]:
         """Time one OCR pass over a synthetic page of text so the setup screen can
         quote a per-image cost measured on this machine. Cached per provider."""
         from PIL import ImageDraw, ImageFont
-        from rapidocr_onnxruntime import RapidOCR
         key = "dml" if device == "directml" else "cpu"
         if key in self._ocr_estimate_cache:
             return self._ocr_estimate_cache[key]
-        try:
-            reader = (RapidOCR(det_use_dml=True, cls_use_dml=True, rec_use_dml=True)
-                      if key == "dml" else RapidOCR())
-        except Exception:
-            reader = RapidOCR()
+        reader, used_dml = _new_ocr_reader(key == "dml")
+        if key == "dml" and not used_dml:
             key = "cpu"
             if key in self._ocr_estimate_cache:
                 return self._ocr_estimate_cache[key]

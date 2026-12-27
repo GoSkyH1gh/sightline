@@ -10,6 +10,10 @@ dependencies = [
     "faiss-cpu",
     "numpy",
     "torch>=2.2,<3",
+    # DirectML GPU backend for CLIP on Windows (AMD, NVIDIA, Intel DX12 GPUs).
+    # torch-directml pins torch==2.4.1; it is the only vendor-neutral PyTorch
+    # GPU path on Windows, and both CLIP and OCR then share DirectML.
+    "torch-directml; sys_platform == 'win32'",
     "transformers>=4.57,<5",
     "onnxruntime-directml",
     # rapidocr-onnxruntime installed with --no-deps to avoid pulling in plain

@@ -176,7 +176,16 @@ def _gpu() -> dict | None:
 def _directml_available() -> bool:
     try:
         import onnxruntime
-        return "DmlExecutionProvider" in set(onnxruntime.get_available_providers())
+        if "DmlExecutionProvider" not in set(onnxruntime.get_available_providers()):
+            return False
+    except Exception:
+        return False
+    # CLIP runs on DirectML through torch-directml while OCR uses onnxruntime;
+    # require both so "directml" never resolves when embeddings would silently
+    # stay on the CPU.
+    try:
+        import torch_directml
+        return bool(torch_directml.is_available())
     except Exception:
         return False
 
