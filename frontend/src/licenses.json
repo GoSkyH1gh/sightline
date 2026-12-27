@@ -1180,12 +1180,12 @@
     },
     {
      "name": "hashbrown",
-     "version": "0.15.5",
+     "version": "0.12.3",
      "license": "Apache-2.0"
     },
     {
      "name": "hashbrown",
-     "version": "0.12.3",
+     "version": "0.15.5",
      "license": "Apache-2.0"
     },
     {
@@ -1315,12 +1315,12 @@
     },
     {
      "name": "indexmap",
-     "version": "2.15.0",
+     "version": "1.9.3",
      "license": "Apache-2.0"
     },
     {
      "name": "indexmap",
-     "version": "1.9.3",
+     "version": "2.15.0",
      "license": "Apache-2.0"
     },
     {
@@ -1475,12 +1475,12 @@
     },
     {
      "name": "miniz_oxide",
-     "version": "0.9.1",
+     "version": "0.8.9",
      "license": "Apache-2.0"
     },
     {
      "name": "miniz_oxide",
-     "version": "0.8.9",
+     "version": "0.9.1",
      "license": "Apache-2.0"
     },
     {
@@ -1820,12 +1820,12 @@
     },
     {
      "name": "quick-xml",
-     "version": "0.41.0",
+     "version": "0.42.0",
      "license": "MIT"
     },
     {
      "name": "quick-xml",
-     "version": "0.42.0",
+     "version": "0.41.0",
      "license": "MIT"
     },
     {
@@ -2095,12 +2095,12 @@
     },
     {
      "name": "syn",
-     "version": "3.0.10",
+     "version": "2.0.119",
      "license": "Apache-2.0"
     },
     {
      "name": "syn",
-     "version": "2.0.119",
+     "version": "3.0.10",
      "license": "Apache-2.0"
     },
     {
@@ -2220,12 +2220,12 @@
     },
     {
      "name": "thiserror",
-     "version": "1.0.69",
+     "version": "2.0.21",
      "license": "Apache-2.0"
     },
     {
      "name": "thiserror",
-     "version": "2.0.21",
+     "version": "1.0.69",
      "license": "Apache-2.0"
     },
     {
@@ -2600,12 +2600,12 @@
     },
     {
      "name": "windows-link",
-     "version": "0.101.0",
+     "version": "0.2.1",
      "license": "Apache-2.0"
     },
     {
      "name": "windows-link",
-     "version": "0.2.1",
+     "version": "0.101.0",
      "license": "Apache-2.0"
     },
     {
