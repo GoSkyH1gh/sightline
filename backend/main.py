@@ -717,7 +717,8 @@ async def search_images(request: SearchRequest):
         # domain error (e.g. index was reset between the check and the call)
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        print(f"[!] search failed: {e}")
+        import traceback
+        print(f"[!] search failed: {type(e).__name__}: {e}\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail="Search didn't finish. Try again.")
 
 
@@ -1031,7 +1032,8 @@ async def search_by_image(file: UploadFile = File(...), top_k: int = Query(100, 
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        print(f"[!] image search failed: {e}")
+        import traceback
+        print(f"[!] image search failed: {type(e).__name__}: {e}\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail="Search didn't finish. Try again.")
 
 
@@ -1056,7 +1058,8 @@ async def search_similar(request: SimilarSearchRequest):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        print(f"[!] search-similar failed: {e}")
+        import traceback
+        print(f"[!] search-similar failed: {type(e).__name__}: {e}\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail="Couldn't find similar images right now")
 
 

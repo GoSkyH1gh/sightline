@@ -737,6 +737,9 @@ class ImageIndexer:
             self.model = model
             if self.index is None and model is not None:
                 self.index = self._new_index(model.embedding_dim)
+        # cached query embeddings belong to the old model's embedding space
+        with self._model_lock:
+            self._query_cache.clear()
 
     def _cleanup_thumbs(self, hashes: list) -> None:
         """Delete thumbnail files whose content hash is no longer referenced."""
@@ -1154,15 +1157,18 @@ class ImageIndexer:
             raise ValueError("Nothing is indexed yet. Add a folder to start.")
         query = query[:512]  # defense in depth: huge queries explode FTS/regex (sec22)
         # re-typing the same query (debounce, filter tweaks) would re-encode for
-        # nothing; keep a small LRU of query embeddings
+        # nothing; keep a small LRU of query embeddings keyed by the model too,
+        # so vectors from a previous model are never reused (different
+        # embedding space/dim makes FAISS raise a bare AssertionError)
         with self._model_lock:
+            model = self.model
             cache = self._query_cache
-            key = (query, use_hybrid)
+            key = (model, query, use_hybrid)
             if key in cache:
                 cache.move_to_end(key)
                 emb = cache[key]
             else:
-                emb = self.model.encode_text(query)
+                emb = model.encode_text(query)
                 cache[key] = emb
                 if len(cache) > 64:
                     cache.popitem(last=False)

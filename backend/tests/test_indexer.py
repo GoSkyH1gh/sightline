@@ -163,6 +163,23 @@ def test_model_change_wipes_index(indexer, photo_folder, db, data_dir, model):
     assert indexer2.num_images() == 0
 
 
+def test_query_cache_not_reused_after_model_switch(indexer, photo_folder):
+    """Regression: a cached query embedding from the old model was reused after
+    switching models; with a different dimension FAISS raised a bare
+    AssertionError (empty message), failing every repeat of that query."""
+    from testing import FakeModel
+    indexer.index_folder(photo_folder)
+    assert len(indexer.search("red", top_k=10)) == 4
+    new_model = FakeModel(dim=128, name="fake-color-128")
+    indexer.set_model(new_model)
+    indexer.reset_index()
+    indexer.index_folder(photo_folder)
+    results = indexer.search("red", top_k=10)
+    assert len(results) == 4
+    assert indexer._query_cache
+    assert all(key[0] is new_model for key in indexer._query_cache)
+
+
 def test_job_queue_processes_and_resumes(db, queue, photo_folder):
     processed = []
 
