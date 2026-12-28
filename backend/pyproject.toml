@@ -1,6 +1,6 @@
 [project]
 name = "sightline-backend"
-version = "0.1.0"
+version = "1.0.0"
 description = "Sightline - Local Image Intelligence with CLIP and OCR"
 readme = "README.md"
 requires-python = ">=3.10,<3.11"
